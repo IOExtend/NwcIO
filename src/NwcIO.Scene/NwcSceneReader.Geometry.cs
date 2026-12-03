@@ -54,7 +54,7 @@ public static partial class NwcSceneReader
             if (groups.Count == 0)
             {
                 diagnostics.Add(new SceneDiagnostic(SceneSeverity.Info, "empty-mesh",
-                    $"Mesh {mesh.Id} has no triangles and no line segments; it has no geometry in the scene.", node.Element?.ElementGuid?.ToString("D")));
+                    $"Mesh {mesh.Id} has no triangles, line segments or points; it has no geometry in the scene.", node.Element?.ElementGuid?.ToString("D")));
                 continue;
             }
 
@@ -96,11 +96,19 @@ public static partial class NwcSceneReader
         return placed;
     }
 
-    // The geometries of one geometry key with the colour of their instances: the triangles, then one line geometry per segment colour.
+    // One point geometry for a point set. Other meshes get their triangles, then one line geometry per segment colour.
     private static List<(int Id, RgbaColor? Color)> AddGeometries(SceneDocument scene, NwcMesh mesh, object key, double metresPerUnit, List<SceneDiagnostic> diagnostics)
     {
         var result = new List<(int Id, RgbaColor? Color)>();
         Vector3d[] vertices = [.. mesh.Vertices.Select(v => new Vector3d(v.X * metresPerUnit, v.Y * metresPerUnit, v.Z * metresPerUnit))];
+        if (mesh.IsPointSet && vertices.Length > 0)
+        {
+            int id = scene.Geometries.Count + 1;
+            scene.Geometries.Add(new SceneGeometry { Id = id, Topology = SceneTopology.Points, Vertices = vertices });
+            result.Add((id, null));
+            return result;
+        }
+
         if (mesh.Indices.Count > 0)
         {
             int id = scene.Geometries.Count + 1;

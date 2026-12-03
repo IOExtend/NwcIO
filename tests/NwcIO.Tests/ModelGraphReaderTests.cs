@@ -38,10 +38,7 @@ public class ModelGraphReaderTests
     [InlineData(false)]
     public void Open_PointRecord_KeepsPointsAndPlacement(bool tree)
     {
-        var pointRecord = new LcGraphWriter().Int(100).Int(96).Int(101).Int(60).Int(2).Int(6)
-            .Float(0).Float(0).Float(0).Float(1).Float(2).Float(3).Int(0).Int(0).Int(0).Int(0).ToArray();
-        byte[] fragments = SyntheticFragments.Build(new Frag(2, new(10, 0, 0), 1, 2, 2, Rec: 1, MaxY: 2, MaxZ: 3));
-        byte[] file = SyntheticNwcFile.Build(FormatVectors.H1, fragments, [pointRecord], [pointRecord.Length]);
+        byte[] file = SyntheticNwcFile.PointSet();
 
         var doc = NwcDocument.Open(new MemoryStream(file), new NwcReaderOptions { BuildSceneTree = tree });
 

@@ -400,6 +400,21 @@ public sealed class NwcSceneReaderTests
     }
 
     [Fact]
+    public void Read_Class96Points_KeepsWorldPositions()
+    {
+        var result = Scene(SyntheticNwcFile.PointSet(), new() { ModelKey = "points", LengthUnit = NwcLengthUnit.Meters });
+
+        Assert.DoesNotContain(result.Diagnostics, d => d.Code == "empty-mesh");
+        var geometry = Assert.Single(result.Document.Geometries);
+        Assert.Equal(SceneTopology.Points, geometry.Topology);
+        Assert.Empty(geometry.Indices);
+        var instance = Assert.Single(result.Document.Instances);
+        Assert.Equal(geometry.Id, instance.GeometryId);
+        var transform = Assert.IsType<Transform3d>(instance.Transform);
+        Assert.Equal([new Vector3d(10, 0, 0), new(11, 2, 3)], geometry.Vertices.Select(transform.Apply));
+    }
+
+    [Fact]
     public void Read_EmptyMesh_HasNoGeometryAndIsReported()
     {
         var result = SceneOf(new NwcMesh { Id = 0, Vertices = [], Indices = [] });
