@@ -244,7 +244,7 @@ public class GeometryRecordParserTests
     [InlineData("R1", 92, "C0", "lead byte is undefined")]                              // undefined NTOK lead
     [InlineData("R1", 112, "01000040", "unused packed bit is set")]                     // unused packed bit
     [InlineData("R1", 76, "67000000", "slot id is out of order")]                       // N id 103: id order
-    [InlineData("R1", 4, "60000000", "class is not 94 or 95")]                          // class 96
+    [InlineData("R1", 4, "61000000", "class 97 is not 94, 95 or 96")]                   // unknown class 97
     [InlineData("R1", -1, "0000000000000000", "record does not end at its TOC length")] // -1 = append: end != TOC length
     [InlineData("R2", 122, "01", "pad byte is not zero")]                               // non-zero pad4
     [InlineData("R2", 84, "D5", "lead byte is undefined")]                              // axis code outside N

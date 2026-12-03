@@ -4,10 +4,11 @@ using NwcIO.Model;
 
 namespace NwcIO.Internal.Parsing;
 
-/// <summary>A decoded geometry record: triangles (class 94) or lines (class 95).</summary>
+/// <summary>A decoded geometry record: triangles (class 94), lines (class 95) or points (class 96).</summary>
 internal sealed class GeometryRecord
 {
     public required bool IsLines { get; init; }
+    public bool IsPoints { get; init; }
 
     /// <summary>Render vertices: render vertex r sits at position VMap[r].</summary>
     public required Vector3d[] Vertices { get; init; }
@@ -27,10 +28,13 @@ internal sealed class GeometryRecord
     /// <summary>One colour per render vertex for lines; null for triangles.</summary>
     public RgbaColor[]? LineColors { get; init; }
 
+    /// <summary>One colour per point when stored.</summary>
+    public RgbaColor[]? PointColors { get; init; }
+
     /// <summary>Axis-aligned bounds of the stored positions.</summary>
     public required BoundingBox3d Bounds { get; init; }
 
-    public int PrimitiveCount => IsLines ? LineIndices.Length / 2 : Indices.Length / 3;
+    public int PrimitiveCount => IsPoints ? Vertices.Length : IsLines ? LineIndices.Length / 2 : Indices.Length / 3;
 }
 
 /// <summary>
@@ -56,9 +60,9 @@ internal static class GeometryRecordParser
         Expect(record, ref pos, 100, "record id is not 100");
         int at = pos;
         int cls = ReadInt32(record, ref pos);
-        if (cls is not (94 or 95))
+        if (cls is not (94 or 95 or 96))
         {
-            throw Fail("class is not 94 or 95", at);
+            throw Fail($"class {cls} is not 94, 95 or 96", at);
         }
 
         bool lines = cls == 95;
@@ -214,7 +218,7 @@ internal static class GeometryRecordParser
         at = pos;
         id = ReadInt32(record, ref pos);
         bool hasColour = id != 0;
-        RgbaColor[]? lineColors = null;
+        RgbaColor[]? colors = null;
         if (hasColour)
         {
             ExpectId(id, ref nextId, at);
@@ -240,16 +244,31 @@ internal static class GeometryRecordParser
                 palette[k] = new RgbaColor(record[pos + 3] / 255f, record[pos + 2] / 255f, record[pos + 1] / 255f, record[pos] / 255f);
             }
 
-            lineColors = cpal == p1
+            colors = cpal == p1
                 ? palette
                 : Array.ConvertAll(Tokens(record, ref pos, p1, cpal, false), k => palette[k]);
         }
 
-        // The colour slot is optional in both classes (seen in .nwd files saved by Navisworks 2026): triangles may carry one, which is
-        // read for length and dropped, and lines may come without one, so their mesh falls back to its material colour.
-        if (lines ? hasUv || normals is not null : normals is null)
+        if (cls == 94 ? normals is null : hasUv || normals is not null)
         {
             throw Fail("slot set does not match the class", pos);
+        }
+
+        if (cls == 96)
+        {
+            Expect(record, ref pos, 0, "point record terminator is not zero");
+            CheckEnd(record, ref pos);
+            return new GeometryRecord
+            {
+                IsLines = false,
+                IsPoints = true,
+                Vertices = vertices,
+                Indices = [],
+                LineIndices = [],
+                Normals = null,
+                PointColors = colors,
+                Bounds = bounds,
+            };
         }
 
         at = pos;
@@ -316,11 +335,7 @@ internal static class GeometryRecordParser
             throw Fail("line index count is above the array limit", at);
         }
 
-        Pad(record, ref pos, 8);
-        if (pos != record.Length)
-        {
-            throw Fail("record does not end at its TOC length", pos);
-        }
+        CheckEnd(record, ref pos);
 
         int[] indices = [], lineIndices = [];
         int start = 0;
@@ -366,9 +381,18 @@ internal static class GeometryRecordParser
             LineIndices = lineIndices,
             Normals = normals,
             TexCoords = texCoords,
-            LineColors = lines ? lineColors : null,
+            LineColors = lines ? colors : null,
             Bounds = bounds,
         };
+    }
+
+    private static void CheckEnd(ReadOnlySpan<byte> record, ref int pos)
+    {
+        Pad(record, ref pos, 8);
+        if (pos != record.Length)
+        {
+            throw Fail("record does not end at its TOC length", pos);
+        }
     }
 
     private static Vector2 ReadUv(ReadOnlySpan<byte> data, int offset)

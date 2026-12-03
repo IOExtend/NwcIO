@@ -44,6 +44,7 @@ public class PartitionPropsTests
     [InlineData("noSegment", "LcOpNwdLogicalHierarchy at byte ", ": the header names 1 LcOaPartitionProps roots, but the file has no LcOaPartitionProps segment")]
     [InlineData("streamCount", "LcOaPartitionProps: 2 root streams, but the hierarchy header names 1", "")]
     [InlineData("rootClass52", "LcOaPartitionProps stream 0 at byte ", ": class 52, which this slot does not allow")]
+    [InlineData("stringKeyNull", "LcOaPartitionProps stream 0 at byte ", ": null pointer in a slot that needs an object")]
     [InlineData("rootNull", "LcOaPartitionProps stream 0 at byte ", ": null pointer in a slot that needs an object")]
     [InlineData("name66", "LcOaPartitionProps stream 0 at byte ", ": class-66 name is not null")]
     [InlineData("flags66", "LcOaPartitionProps stream 0 at byte ", ": class-66 flags 00000001 are not 01000000 or 00020000")]
@@ -132,6 +133,27 @@ public class PartitionPropsTests
         var property = Assert.Single(tab.Properties);
         Assert.Equal("LcRevitId", tab.InternalName);
         Assert.Equal("1001", property.Value);
+    }
+
+    [Fact]
+    public void Open_StringPropertyRoot_KeepsItsValueAndFollowingRoot()
+    {
+        const string value = "0GS8QqTlP7bh1kkovqD1OQ";
+        var props = P(w =>
+        {
+            w.New(70);
+            w.Str(value);
+            HierarchyParserTests.Username(w, "IFC ID", "LcATFIFCId");
+            w.Int(0x01000000);
+            Id66(w);
+        });
+        byte[] file = SyntheticNwcFile.Build(H([2], 2), null, [], [], partitionProps: [props]);
+
+        var leaf = NwcDocument.Open(new MemoryStream(file)).RootNode!.Children[0].Children[0];
+        Assert.Equal(["LcATFIFCId", "LcRevitId"], leaf.PropertyTabs.Select(tab => tab.InternalName));
+        var property = Assert.Single(leaf.PropertyTabs[0].Properties);
+        Assert.Equal(("IFC ID", "LcATFIFCId", 4, value),
+            (property.Name, property.InternalName, property.ValueType, property.Value));
     }
 
     [Theory]
@@ -276,6 +298,11 @@ public class PartitionPropsTests
         "noSegment" => HierarchyParser.Read(H([1], 1), "Model", true, null, null),
         "streamCount" => Read(H([1], 1), [OneTab, P(_ => { })]),
         "rootClass52" => Read(H([1], 1), [P(p => HierarchyParserTests.Username(p, "K", "lcK"))]),
+        "stringKeyNull" => Read(H([1], 1), [P(p =>
+        {
+            p.New(70);
+            p.Str("Text").Null().Int(0x01000000);
+        })]),
         "rootNull" => Read(H([1], 1), [P(p => p.Null())]),
         "name66" => Read(H([1], 1), [P(p => Id66(p, name: "x"))]),
         "flags66" => Read(H([1], 1), [P(p => Id66(p, flags: 1))]),

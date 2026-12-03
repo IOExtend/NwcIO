@@ -4,6 +4,10 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 
 ## [Unreleased]
 
+### Fixed
+
+- Read IFC string properties and class-96 point geometry in Navisworks model files (#291).
+
 ## [0.18.0] - 2026-11-23
 
 ### Added

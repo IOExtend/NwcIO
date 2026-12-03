@@ -3,8 +3,7 @@ using System.Numerics;
 namespace NwcIO.Model;
 
 /// <summary>
-/// A 3D polygon mesh extracted from Navisworks geometry streams,
-/// composed of 3D vertices, triangle indices, and local/world bounding boxes.
+/// Triangle, polyline or point geometry extracted from Navisworks geometry streams.
 /// </summary>
 public sealed class NwcMesh
 {
@@ -41,6 +40,12 @@ public sealed class NwcMesh
     /// Meshes that share a geometry record share the list.
     /// </summary>
     public IReadOnlyList<RgbaColor>? LineColors { get; init; }
+
+    /// <summary>Whether each vertex is a point primitive with no triangle or line indices.</summary>
+    public bool IsPointSet { get; init; }
+
+    /// <summary>One colour per point in <see cref="Vertices"/>, when stored.</summary>
+    public IReadOnlyList<RgbaColor>? PointColors { get; init; }
 
     /// <summary>
     /// 0-based index of the geometry record this mesh was read from; -1 for meshes not read from a model file.

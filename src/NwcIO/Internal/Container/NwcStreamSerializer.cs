@@ -114,6 +114,11 @@ internal static class NwcStreamSerializer
                 }
             }
 
+            if (mesh.IsPointSet)
+            {
+                throw new ArgumentException($"Mesh {mesh.Id.ToString(CultureInfo.InvariantCulture)} holds point primitives, which the .nwc writer cannot store.", nameof(doc));
+            }
+
             if (mesh.LineIndices.Count > 0)
             {
                 throw new ArgumentException($"Mesh {mesh.Id.ToString(CultureInfo.InvariantCulture)} holds line segments, which the .nwc writer cannot store.", nameof(doc));

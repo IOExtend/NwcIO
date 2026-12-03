@@ -33,7 +33,7 @@ internal static class HierarchyParser
 
     private static ReadOnlySpan<int> ExtraClasses => [185];
 
-    private static ReadOnlySpan<int> PartitionRootClasses => [86, 79, 66];
+    private static ReadOnlySpan<int> PartitionRootClasses => [86, 79, 66, 70];
 
     private static ReadOnlySpan<int> KnownClasses => [53, 22, 32, 52, 86, 31, 40, 41, 39, 79, 200, 185];
 
@@ -307,6 +307,7 @@ internal static class HierarchyParser
             200 => ReadExtra(),
             185 => ReadMaterialJson(_reader),
             66 => ReadElementId(),
+            70 => ReadStringProperty(),
             _ => throw new InvalidOperationException($"class {classId} has no body reader"),
         };
 
@@ -524,6 +525,20 @@ internal static class HierarchyParser
                 throw _reader.Fail($"class-66 value {value} is outside 1..{int.MaxValue}");
             }
 
+            return SingleProperty(key, 2, value.ToString(CultureInfo.InvariantCulture));
+        }
+
+        // Class 70 stores a string value in the name field, followed by its key and flags.
+        private NwcPropertyTab ReadStringProperty()
+        {
+            string? value = _reader.ReadString();
+            var key = ReadUsername();
+            _reader.ReadInt32();
+            return SingleProperty(key, 4, value);
+        }
+
+        private static NwcPropertyTab SingleProperty(Username key, int valueType, string? value)
+        {
             string name = key.Display ?? "";
             var record = new NwcPropertyRecord
             {
@@ -531,8 +546,8 @@ internal static class HierarchyParser
                 Tag = 52,
                 Name = name,
                 Class = name,
-                ValueType = 2,
-                Value = value.ToString(CultureInfo.InvariantCulture),
+                ValueType = valueType,
+                Value = value,
                 TabInternalName = key.Internal,
                 InternalName = key.Internal,
             };
