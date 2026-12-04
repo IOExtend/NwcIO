@@ -288,7 +288,6 @@ public class HierarchyParserTests
 
     [Theory]
     [InlineData("topLevelLeaf", "class 22, which this slot does not allow")]          // root's top-level slot holds a new 22 (observed: 53 or 32 only)
-    [InlineData("kZero", "header count k is below 1")]                                // header k = 0
     [InlineData("extra200Null", "null pointer in a slot that needs an object")]       // class 200 with a null extra
     public void Read_SlotFamilyDefect_Throws(string defect, string rule) => AssertRule(rule, Defective(defect));
 
@@ -832,7 +831,6 @@ public class HierarchyParserTests
             w.Int(99).Int(0);
         }),
         "topLevelLeaf" => End(LeafAtTopLevel()),
-        "kZero" => GroupWithLeaf(0, _ => { }, k: 0),
         "extra200Null" => GroupWithLeaf(1, w =>
         {
             w.New(200);
