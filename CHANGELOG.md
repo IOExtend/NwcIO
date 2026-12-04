@@ -6,6 +6,7 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 
 ### Added
 
+- Read class-104 parametric disks and class-105 cylinder sides as triangle geometry (#291).
 - Expose the original IFC element identifier as `NwcNode.SourceIfcGlobalId` and `sourceIfcGlobalId` in scene-tree JSON (#291).
 
 ### Fixed

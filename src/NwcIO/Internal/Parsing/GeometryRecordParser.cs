@@ -6,11 +6,12 @@ using NwcIO.Model;
 
 namespace NwcIO.Internal.Parsing;
 
-/// <summary>A decoded geometry record: triangles (class 94), lines (class 95) or points (class 96).</summary>
+/// <summary>A decoded triangle, line, point, text or parametric geometry record.</summary>
 internal sealed class GeometryRecord
 {
     public required bool IsLines { get; init; }
     public bool IsPoints { get; init; }
+    public bool IsParametric { get; init; }
     public string? Text { get; init; }
     public int? TextStyleIndex { get; init; }
 
@@ -35,7 +36,7 @@ internal sealed class GeometryRecord
     /// <summary>One colour per point when stored.</summary>
     public RgbaColor[]? PointColors { get; init; }
 
-    /// <summary>Axis-aligned bounds of the stored positions.</summary>
+    /// <summary>Axis-aligned bounds in local geometry coordinates.</summary>
     public required BoundingBox3d Bounds { get; init; }
 
     public int PrimitiveCount => IsPoints ? Vertices.Length : IsLines ? LineIndices.Length / 2 : Indices.Length / 3;
@@ -69,9 +70,14 @@ internal static class GeometryRecordParser
             return ReadText(record, pos);
         }
 
+        if (cls is 104 or 105)
+        {
+            return ReadParametric(record, pos, hasSide: cls == 105);
+        }
+
         if (cls is not (94 or 95 or 96))
         {
-            throw Fail($"class {cls} is not 94, 95, 96 or 103", at);
+            throw Fail($"class {cls} is not 94, 95, 96, 103, 104 or 105", at);
         }
 
         bool lines = cls == 95;
@@ -398,6 +404,107 @@ internal static class GeometryRecordParser
         };
     }
 
+    private static GeometryRecord ReadParametric(ReadOnlySpan<byte> record, int pos, bool hasSide)
+    {
+        Expect(record, ref pos, hasSide ? 0x00030003 : 3, "unsupported parametric geometry flags");
+        Vector3d start = ReadParametricVector(record, ref pos);
+        Vector3d end = hasSide ? ReadParametricVector(record, ref pos) : start;
+        int basisOffset = pos;
+        Vector3d u = ReadParametricVector(record, ref pos);
+        Vector3d v = ReadParametricVector(record, ref pos);
+        int radiusOffset = pos;
+        double radius = ReadFiniteSingle(record, ref pos, "parametric radius is not finite");
+        if (radius <= 0)
+        {
+            throw Fail("parametric radius is not positive", radiusOffset);
+        }
+
+        CheckEnd(record, ref pos);
+        const double basisTolerance = 1e-4;
+        if (Math.Abs(u.LengthSquared - 1) > basisTolerance || Math.Abs(v.LengthSquared - 1) > basisTolerance ||
+            Math.Abs(Vector3d.Dot(u, v)) > basisTolerance)
+        {
+            throw Fail("parametric basis is not orthonormal", basisOffset);
+        }
+
+        var normal = Vector3d.Cross(u, v).Normalize();
+        if (hasSide)
+        {
+            var axis = end - start;
+            double alignment = Vector3d.Dot(normal, axis) / axis.Length;
+            if (!double.IsFinite(alignment) || Math.Abs(alignment) < 1 - basisTolerance)
+            {
+                throw Fail("cylinder axis is not perpendicular to its cross section", basisOffset);
+            }
+
+            if (alignment < 0)
+            {
+                v = -v;
+            }
+        }
+
+        // The fragment counts for these records are 32 triangles for a disk and 64 for a cylinder side.
+        const int segments = 32;
+        var vertices = new Vector3d[segments + (hasSide ? segments : 1)];
+        var normals = new Vector3d[vertices.Length];
+        var indices = new int[segments * (hasSide ? 6 : 3)];
+        for (int i = 0; i < segments; i++)
+        {
+            var (sin, cos) = Math.SinCos(Math.Tau * i / segments);
+            var radial = u * cos + v * sin;
+            var offset = radial * radius;
+            vertices[i] = start + offset;
+            int next = (i + 1) % segments;
+            if (hasSide)
+            {
+                vertices[i + segments] = end + offset;
+                normals[i] = normals[i + segments] = radial.Normalize();
+                int corner = 6 * i;
+                indices[corner] = i;
+                indices[corner + 1] = next;
+                indices[corner + 2] = i + segments;
+                indices[corner + 3] = next;
+                indices[corner + 4] = next + segments;
+                indices[corner + 5] = i + segments;
+            }
+            else
+            {
+                normals[i] = normal;
+                indices[3 * i] = segments;
+                indices[3 * i + 1] = i;
+                indices[3 * i + 2] = next;
+            }
+        }
+
+        if (!hasSide)
+        {
+            vertices[segments] = start;
+            normals[segments] = normal;
+        }
+
+        var radiusBounds = radius * new Vector3d(Math.Sqrt(u.X * u.X + v.X * v.X), Math.Sqrt(u.Y * u.Y + v.Y * v.Y),
+            Math.Sqrt(u.Z * u.Z + v.Z * v.Z));
+        var min = new Vector3d(Math.Min(start.X, end.X), Math.Min(start.Y, end.Y), Math.Min(start.Z, end.Z)) - radiusBounds;
+        var max = new Vector3d(Math.Max(start.X, end.X), Math.Max(start.Y, end.Y), Math.Max(start.Z, end.Z)) + radiusBounds;
+        return new GeometryRecord
+        {
+            IsLines = false,
+            IsParametric = true,
+            Vertices = vertices,
+            Normals = normals,
+            Indices = indices,
+            LineIndices = [],
+            Bounds = new BoundingBox3d(min, max),
+        };
+    }
+
+    private static Vector3d ReadParametricVector(ReadOnlySpan<byte> record, ref int pos)
+    {
+        const string nonFinite = "parametric geometry value is not finite";
+        return new(ReadFiniteSingle(record, ref pos, nonFinite), ReadFiniteSingle(record, ref pos, nonFinite),
+            ReadFiniteSingle(record, ref pos, nonFinite));
+    }
+
     private static GeometryRecord ReadText(ReadOnlySpan<byte> record, int pos)
     {
         int lengthOffset = pos;
@@ -444,10 +551,13 @@ internal static class GeometryRecordParser
         };
     }
 
-    private static float ReadTextNumber(ReadOnlySpan<byte> record, ref int pos)
+    private static float ReadTextNumber(ReadOnlySpan<byte> record, ref int pos) =>
+        ReadFiniteSingle(record, ref pos, "text geometry value is not finite");
+
+    private static float ReadFiniteSingle(ReadOnlySpan<byte> record, ref int pos, string error)
     {
         float value = BitConverter.Int32BitsToSingle(ReadInt32(record, ref pos));
-        return float.IsFinite(value) ? value : throw Fail("text geometry value is not finite", pos - 4);
+        return float.IsFinite(value) ? value : throw Fail(error, pos - 4);
     }
 
     private static void CheckEnd(ReadOnlySpan<byte> record, ref int pos)

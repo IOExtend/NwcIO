@@ -25,6 +25,8 @@ internal static class HierarchyParser
     // Slot families as observed (docs/format-notes.md §2.2).
     private static ReadOnlySpan<int> TopLevelClasses => [53, 32];
 
+    private static ReadOnlySpan<int> TopLevelClassesWithoutPropertyStreams => [22, 53, 32];
+
     private static ReadOnlySpan<int> ChildClasses => [22, 53];
 
     private static ReadOnlySpan<int> UsernameClasses => [52];
@@ -301,11 +303,6 @@ internal static class HierarchyParser
         public (Node[] Top, long Total) ReadStream()
         {
             int k = _reader.ReadCount(4);
-            if (k < 1)
-            {
-                throw _reader.Fail("header count k is below 1");
-            }
-
             var rootCounts = new int[k];
             for (int i = 0; i < k; i++)
             {
@@ -314,7 +311,7 @@ internal static class HierarchyParser
 
             _roots = new PartitionRoots(_reader, rootCounts, _partitionProps!);
             _reader.ReadImplicitRoot();
-            var top = ReadNodes(TopLevelClasses);
+            var top = ReadNodes(k == 0 ? TopLevelClassesWithoutPropertyStreams : TopLevelClasses);
             var (total, _, _) = Measure(top, 0);
             if (_reader.ReadInt32() != 1)
             {

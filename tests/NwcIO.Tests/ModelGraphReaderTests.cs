@@ -77,6 +77,60 @@ public class ModelGraphReaderTests
     }
 
     [Fact]
+    public void Open_ParametricDiskAndCylinder_BuildsPlacedTriangles()
+    {
+        using var file = new MemoryStream(ParametricModel(2.25f));
+        var doc = NwcDocument.Open(file);
+
+        var disk = doc.Meshes[0];
+        var side = doc.Meshes[1];
+        Assert.Equal(2, doc.Meshes.Count);
+        Assert.NotNull(disk.Node);
+        Assert.Same(disk.Node, side.Node);
+        Assert.Equal(32, disk.TriangleCount);
+        Assert.Equal(64, side.TriangleCount);
+        Assert.Equal(new BoundingBox3d(new(10, 0, 0), new(12, 2, 0)), disk.GetWorldBoundingBox());
+        Assert.Equal(new BoundingBox3d(new(10, 0, 0), new(12, 2, 3)), side.GetWorldBoundingBox());
+        Assert.All(doc.Meshes, mesh =>
+        {
+            for (int i = 0; i < mesh.Indices.Count; i += 3)
+            {
+                var a = mesh.Indices[i];
+                var b = mesh.Indices[i + 1];
+                var c = mesh.Indices[i + 2];
+                var face = Vector3d.Cross(mesh.Vertices[b] - mesh.Vertices[a], mesh.Vertices[c] - mesh.Vertices[a]);
+                Assert.True(Vector3d.Dot(face, mesh.Normals![a]) > 0);
+            }
+        });
+    }
+
+    [Fact]
+    public void Open_ParametricCylinder_RejectsAFragmentBoxThatCutsItsGeometry()
+    {
+        using var file = new MemoryStream(ParametricModel(1.75f));
+        Assert.Contains("bounding box differs from the record's", Assert.Throws<InvalidDataException>(() => NwcDocument.Open(file)).Message);
+    }
+
+    private static byte[] ParametricModel(float sideMaxX)
+    {
+        var disk = new LcGraphWriter().Int(100).Int(104).Int(3)
+            .Float(1).Float(1).Float(0)
+            .Float(1).Float(0).Float(0).Float(0).Float(1).Float(0)
+            .Float(1).ToArray();
+        var side = new LcGraphWriter().Int(100).Int(105).Int(0x00030003)
+            .Float(1).Float(1).Float(0).Float(1).Float(1).Float(3)
+            .Float(1).Float(0).Float(0).Float(0).Float(1).Float(0)
+            .Float(1).ToArray();
+        var fragments = SyntheticFragments.Build(
+            new Frag(1, new(10, 0, 0), 1, 32, 0, Rec: 1, MaxX: 2, MaxY: 2),
+            new Frag(1, new(10, 0, 0), 1, 64, 0, Rec: 2, MaxX: sideMaxX, MaxY: 2, MaxZ: 3));
+        var hierarchy = HierarchyParserTests.Begin(k: 0);
+        HierarchyParserTests.Leaf(hierarchy, 0, _ => { });
+        return SyntheticNwcFile.Build(HierarchyParserTests.End(hierarchy), fragments, [[.. disk, .. side]],
+            [disk.Length, side.Length]);
+    }
+
+    [Fact]
     public void Open_TranslationOnlyPose_PlacesMeshAtTheTranslation()
     {
         byte[] fragments = SyntheticFragments.Build(new Frag(2, new(1, 2, 3), 1, 2, 4, Rec: 1, TranslationOnly: true));

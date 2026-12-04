@@ -478,7 +478,7 @@ internal static class ModelGraphReader
             }
 
             var record = records[fragment.Record - 1];
-            if (fragment.Bounds != record.Bounds)
+            if (fragment.Bounds != record.Bounds && !(record.IsParametric && EnclosesParametricBounds(fragment.Bounds, record.Bounds)))
             {
                 throw Link(k, "bounding box differs from the record's");
             }
@@ -489,6 +489,15 @@ internal static class ModelGraphReader
                 throw Link(k, "primitive count differs from the record's");
             }
         }
+    }
+
+    // Parametric primitives may have conservative fragment boxes stored with single-precision rounding.
+    private static bool EnclosesParametricBounds(BoundingBox3d stored, BoundingBox3d actual)
+    {
+        double rounding = Math.Max(actual.Min.Length, actual.Max.Length) * 1e-6;
+        var tolerance = new Vector3d(rounding, rounding, rounding);
+        var enclosing = new BoundingBox3d(stored.Min - tolerance, stored.Max + tolerance);
+        return enclosing.Contains(actual.Min) && enclosing.Contains(actual.Max);
     }
 
     private static InvalidDataException Entry(string segment, NwcDbCacheEntry entry, string rule) =>
