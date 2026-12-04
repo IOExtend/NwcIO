@@ -32,6 +32,7 @@ internal static class HierarchyParser
     private static ReadOnlySpan<int> AttributeClasses => [86, 31, 40, 41, 39, 79, 200];
 
     private static ReadOnlySpan<int> ExtraClasses => [185];
+    private static ReadOnlySpan<int> PartitionLightClasses => [27];
 
     private static ReadOnlySpan<int> PartitionRootClasses => [86, 79, 66, 70];
 
@@ -300,6 +301,7 @@ internal static class HierarchyParser
             52 => ReadUsernameBody(),
             86 => ReadPropertyTab(),
             31 => ReadMaterial(),
+            27 => ReadPartitionLight(),
             40 => ReadTransform(doubles: 3),
             41 => ReadTransform(doubles: 7),
             39 => ReadMatrix(),
@@ -384,8 +386,7 @@ internal static class HierarchyParser
             return new Node(classId, name ?? username.Display ?? "", username.Internal ?? "", x, hidden, materialName, transform, tabs, hyperlinks, ownProperties, children, size, propertyReferences, height);
         }
 
-        // The NODE32 trailer (docs/format-notes.md §2.2), read and dropped: [i32 2][i32] 3 x f64 [i32][str loader plugin][i32 format version]
-        // [i32][i32] 6 x f64 [i32][str][i32][str source path] 3 x f64, then 4 x f64 (the source's plan box), [i32][i32]. It holds no objects.
+        // The NODE32 trailer starts with its light objects, then holds the source file metadata (docs/format-notes.md §2.2).
         private void ReadPartitionTrailer()
         {
             if (_reader.ReadInt32() != 2)
@@ -393,7 +394,13 @@ internal static class HierarchyParser
                 throw _reader.Fail("partition trailer does not start with 2");
             }
 
-            _reader.ReadInt32();
+            // A new light takes at least 120 bytes: its pointer, marker, selector and thirteen doubles.
+            int lightCount = _reader.ReadCount(120);
+            for (int i = 0; i < lightCount; i++)
+            {
+                _reader.ReadPointer(PartitionLightClasses, _readBody, allowNull: false, allowBackReference: false);
+            }
+
             SkipDoubles(3);
             _reader.ReadInt32();
             _reader.ReadString();
@@ -408,6 +415,27 @@ internal static class HierarchyParser
             SkipDoubles(7);
             _reader.ReadInt32();
             _reader.ReadInt32();
+        }
+
+        private object ReadPartitionLight()
+        {
+            if (_reader.ReadInt32() != 1)
+            {
+                throw _reader.Fail("class-27 light marker is not 1");
+            }
+
+            // A built-in light has a selector. A light with an asset has a class-185 object in its place.
+            if (_reader.PeekInt32() is 0 or 1)
+            {
+                _reader.ReadInt32();
+            }
+            else
+            {
+                _reader.ReadPointer(ExtraClasses, _readBody, allowNull: false, allowBackReference: false);
+            }
+
+            SkipDoubles(13);
+            return Dropped;
         }
 
         private void SkipDoubles(int count)
