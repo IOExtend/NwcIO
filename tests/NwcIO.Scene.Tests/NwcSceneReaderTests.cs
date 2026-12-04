@@ -399,10 +399,12 @@ public sealed class NwcSceneReaderTests
         Assert.Null(result.Document.Geometries[0].Normals);   // no stored normals
     }
 
-    [Fact]
-    public void Read_Class96Points_KeepsWorldPositions()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void Read_Class96Points_KeepsWorldPositions(int flag)
     {
-        var result = Scene(SyntheticNwcFile.PointSet(), new() { ModelKey = "points", LengthUnit = NwcLengthUnit.Meters });
+        var result = Scene(SyntheticNwcFile.PointSet(flag), new() { ModelKey = "points", LengthUnit = NwcLengthUnit.Meters });
 
         Assert.DoesNotContain(result.Diagnostics, d => d.Code == "empty-mesh");
         var geometry = Assert.Single(result.Document.Geometries);
@@ -412,6 +414,16 @@ public sealed class NwcSceneReaderTests
         Assert.Equal(geometry.Id, instance.GeometryId);
         var transform = Assert.IsType<Transform3d>(instance.Transform);
         Assert.Equal([new Vector3d(10, 0, 0), new(11, 2, 3)], geometry.Vertices.Select(transform.Apply));
+    }
+
+    [Fact]
+    public void Read_TextAnnotation_ReportsThatItHasNoSceneGeometry()
+    {
+        var result = Scene(SyntheticNwcFile.TextAnnotation(), new() { ModelKey = "text", LengthUnit = NwcLengthUnit.Meters });
+        Assert.Empty(result.Document.Geometries);
+        Assert.Empty(result.Document.Instances);
+        Assert.Single(result.Diagnostics, d => d.Code == "text-not-rendered");
+        Assert.DoesNotContain(result.Diagnostics, d => d.Code == "empty-mesh");
     }
 
     [Fact]

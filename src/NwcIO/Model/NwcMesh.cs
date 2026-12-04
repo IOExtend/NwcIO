@@ -3,7 +3,7 @@ using System.Numerics;
 namespace NwcIO.Model;
 
 /// <summary>
-/// Triangle, polyline or point geometry extracted from Navisworks geometry streams.
+/// Triangle, polyline, point or text geometry extracted from Navisworks geometry streams.
 /// </summary>
 public sealed class NwcMesh
 {
@@ -46,6 +46,12 @@ public sealed class NwcMesh
 
     /// <summary>One colour per point in <see cref="Vertices"/>, when stored.</summary>
     public IReadOnlyList<RgbaColor>? PointColors { get; init; }
+
+    /// <summary>Text of a CAD annotation. A text record has bounds and a placement but no mesh primitives.</summary>
+    public string? Text { get; init; }
+
+    /// <summary>File-local style index stored by a text record.</summary>
+    public int? TextStyleIndex { get; init; }
 
     /// <summary>
     /// 0-based index of the geometry record this mesh was read from; -1 for meshes not read from a model file.
@@ -106,7 +112,19 @@ public sealed class NwcMesh
             }
         }
 
-        var worldVerts = getVertices is null ? GetWorldVertices() : getVertices(this);
+        IReadOnlyList<Vector3d> worldVerts;
+        if (Text is not null && BoundingBox is { IsEmpty: false } textBounds)
+        {
+            var (a, b) = (textBounds.Min, textBounds.Max);
+            worldVerts = TransformVertices(
+                [a, new(b.X, a.Y, a.Z), new(a.X, b.Y, a.Z), new(a.X, a.Y, b.Z),
+                    new(a.X, b.Y, b.Z), new(b.X, a.Y, b.Z), new(b.X, b.Y, a.Z), b],
+                cancellationToken);
+        }
+        else
+        {
+            worldVerts = getVertices is null ? GetWorldVertices() : getVertices(this);
+        }
         if (worldVerts.Count == 0)
         {
             _cachedWorldBounds = BoundingBox3d.Empty;
@@ -139,26 +157,29 @@ public sealed class NwcMesh
     /// </summary>
     public IReadOnlyList<Vector3d> GetWorldVertices() => TransformVertices(default);
 
-    internal IReadOnlyList<Vector3d> TransformVertices(CancellationToken cancellationToken)
+    internal IReadOnlyList<Vector3d> TransformVertices(CancellationToken cancellationToken) =>
+        TransformVertices(Vertices, cancellationToken);
+
+    private IReadOnlyList<Vector3d> TransformVertices(IReadOnlyList<Vector3d> vertices, CancellationToken cancellationToken)
     {
         if (Transform is null)
         {
-            return Vertices;
+            return vertices;
         }
 
         double[] m = Transform.ToMatrix4x4();
-        var world = new Vector3d[Vertices.Count];
-        for (int i = 0; i < Vertices.Count; i++)
+        var world = new Vector3d[vertices.Count];
+        for (int i = 0; i < vertices.Count; i++)
         {
             if ((i & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
-            var v = Vertices[i];
+            var v = vertices[i];
             double wx = v.X * m[0] + v.Y * m[4] + v.Z * m[8] + m[12];
             double wy = v.X * m[1] + v.Y * m[5] + v.Z * m[9] + m[13];
             double wz = v.X * m[2] + v.Y * m[6] + v.Z * m[10] + m[14];
 
             if (!double.IsFinite(wx) || !double.IsFinite(wy) || !double.IsFinite(wz))
             {
-                return Vertices;
+                return vertices;
             }
 
             world[i] = new Vector3d(wx, wy, wz);

@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
 using System.Numerics;
+using System.Text;
+using System.Text.Unicode;
 using NwcIO.Model;
 
 namespace NwcIO.Internal.Parsing;
@@ -9,6 +11,8 @@ internal sealed class GeometryRecord
 {
     public required bool IsLines { get; init; }
     public bool IsPoints { get; init; }
+    public string? Text { get; init; }
+    public int? TextStyleIndex { get; init; }
 
     /// <summary>Render vertices: render vertex r sits at position VMap[r].</summary>
     public required Vector3d[] Vertices { get; init; }
@@ -60,9 +64,14 @@ internal static class GeometryRecordParser
         Expect(record, ref pos, 100, "record id is not 100");
         int at = pos;
         int cls = ReadInt32(record, ref pos);
+        if (cls == 103)
+        {
+            return ReadText(record, pos);
+        }
+
         if (cls is not (94 or 95 or 96))
         {
-            throw Fail($"class {cls} is not 94, 95 or 96", at);
+            throw Fail($"class {cls} is not 94, 95, 96 or 103", at);
         }
 
         bool lines = cls == 95;
@@ -256,7 +265,10 @@ internal static class GeometryRecordParser
 
         if (cls == 96)
         {
-            Expect(record, ref pos, 0, "point record terminator is not zero");
+            if (ReadInt32(record, ref pos) is not (0 or 1))
+            {
+                throw Fail("point record flag is neither 0 nor 1", pos - 4);
+            }
             CheckEnd(record, ref pos);
             return new GeometryRecord
             {
@@ -384,6 +396,58 @@ internal static class GeometryRecordParser
             LineColors = lines ? colors : null,
             Bounds = bounds,
         };
+    }
+
+    private static GeometryRecord ReadText(ReadOnlySpan<byte> record, int pos)
+    {
+        int lengthOffset = pos;
+        int length = ReadInt32(record, ref pos);
+        if (length < 0)
+        {
+            throw Fail("text byte length is negative", lengthOffset);
+        }
+
+        int start = pos;
+        Skip(record, ref pos, length, "text passes the end");
+        var bytes = record[start..pos];
+        if (!Utf8.IsValid(bytes))
+        {
+            throw Fail("text is not valid UTF-8", start);
+        }
+
+        Pad(record, ref pos, 4);
+        for (int i = 0; i < 6; i++)
+        {
+            ReadTextNumber(record, ref pos);
+        }
+
+        var min = new Vector3d(ReadTextNumber(record, ref pos), ReadTextNumber(record, ref pos), ReadTextNumber(record, ref pos));
+        var max = new Vector3d(ReadTextNumber(record, ref pos), ReadTextNumber(record, ref pos), ReadTextNumber(record, ref pos));
+        var bounds = new BoundingBox3d(min, max);
+        if (bounds.IsEmpty)
+        {
+            throw Fail("text bounding box is inverted", pos - 24);
+        }
+
+        int style = ReadInt32(record, ref pos);
+        CheckEnd(record, ref pos);
+        return new GeometryRecord
+        {
+            IsLines = false,
+            Text = Encoding.UTF8.GetString(bytes),
+            TextStyleIndex = style,
+            Vertices = [],
+            Indices = [],
+            LineIndices = [],
+            Normals = null,
+            Bounds = bounds,
+        };
+    }
+
+    private static float ReadTextNumber(ReadOnlySpan<byte> record, ref int pos)
+    {
+        float value = BitConverter.Int32BitsToSingle(ReadInt32(record, ref pos));
+        return float.IsFinite(value) ? value : throw Fail("text geometry value is not finite", pos - 4);
     }
 
     private static void CheckEnd(ReadOnlySpan<byte> record, ref int pos)

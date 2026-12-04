@@ -36,17 +36,31 @@ internal sealed class LcObjectReader
     public int PeekInt32() => BinaryPrimitives.TryReadInt32LittleEndian(_data.AsSpan(Position), out int value)
         ? value : throw Fail("i32 passes the end of the data");
 
-    public int ReadInt32() => BinaryPrimitives.ReadInt32LittleEndian(Take(4, "i32"));
-
-    public bool TryReadSharedIndex(out int index)
+    public bool NextIsPointer(int classId)
     {
-        if (BinaryPrimitives.TryReadInt32LittleEndian(_data.AsSpan(Position), out index) && index is >= 2 and < FirstId)
+        if (_data.Length - Position < 8)
         {
-            Position += 4;
-            return true;
+            return false;
         }
-        return false;
+
+        var span = _data.AsSpan(Position);
+        int lead = BinaryPrimitives.ReadInt32LittleEndian(span);
+        int next = BinaryPrimitives.ReadInt32LittleEndian(span[4..]);
+        if (lead == Next)
+        {
+            return next == classId;
+        }
+
+        if (lead != 1 || next < FirstId || next >= Next)
+        {
+            return false;
+        }
+
+        var reference = _objects[next - FirstId];
+        return reference.Body is not null && reference.ClassId == classId;
     }
+
+    public int ReadInt32() => BinaryPrimitives.ReadInt32LittleEndian(Take(4, "i32"));
 
     public float ReadSingle() => BinaryPrimitives.ReadSingleLittleEndian(Take(4, "f32"));
 

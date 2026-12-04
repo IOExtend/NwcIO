@@ -56,7 +56,7 @@ A value is written as text under its key by the stored value type:
 | Value type | Text |
 | --- | --- |
 | 1 (number) | The number, invariant culture, six significant digits. |
-| 2, 4, 8, 9 (integer, string, other text types) | The stored text unchanged. |
+| 2, 4, 8, 9, 15 (integer, string, other text types) | The stored text unchanged. |
 | 3 (boolean) | `0` for a stored 0, otherwise `1`. |
 | 6 (length) | Feet converted to millimetres, six significant digits, suffix ` mm`. |
 | 10 (area) | Square feet converted to square metres, suffix ` m²`. |
@@ -73,6 +73,7 @@ A property with no text, a non-finite number, numeric text that does not parse, 
 | --- | --- | --- |
 | `no-source-id` | Info | Leaf nodes outside any Revit element have no `SourceId` (one aggregated entry with the count). |
 | `empty-mesh` | Info | A mesh has no triangles, line segments or points. The entry includes the element's GUID when available. |
+| `text-not-rendered` | Info | CAD text annotations are retained in the source document. Their glyphs do not appear in scene geometry. One entry gives the number of affected placements. |
 | `unit-unknown` | Warning | The length unit is unknown (the file does not name it and `LengthUnit` is not set, or `LengthUnit` is `Unknown`): geometry, grid lines and length, area, volume and angle values are left out. |
 | `line-colour-mixed` | Warning | Per geometry record: line segments join vertices of different colours and are drawn with the material colour. |
 | `line-colours-capped` | Warning | Per geometry record: the record has more than 64 line colours; segments of the further colours are drawn with the material colour. |

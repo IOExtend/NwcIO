@@ -39,7 +39,7 @@ internal static class FragmentParser
 
     private static ReadOnlySpan<int> GeometryClasses => [93];
 
-    public static Fragment[] Read(byte[] data, byte[]? sharedNodes = null, bool readTextures = false)
+    public static Fragment[] Read(byte[] data, SharedNodeTable? sharedNodes = null, bool readTextures = false)
     {
         bool paddedCount = data.Length >= 16 && BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(4)) == 0 &&
             BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(8)) == 100 && BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(12)) == 13;
@@ -57,11 +57,10 @@ internal static class FragmentParser
 
         private readonly LcObjectReader _reader;
         private readonly Func<int, object> _readBody;
-        private readonly byte[]? _sharedNodes;
+        private readonly SharedNodeTable? _sharedNodes;
         private readonly bool _readTextures;
-        private string?[]? _sharedTextures;
 
-        public Parser(LcObjectReader reader, byte[]? sharedNodes, bool readTextures)
+        public Parser(LcObjectReader reader, SharedNodeTable? sharedNodes, bool readTextures)
         {
             _reader = reader;
             _readBody = ReadBody;
@@ -142,14 +141,7 @@ internal static class FragmentParser
             var look = (FragmentLook)_reader.ReadPointer(MaterialClasses, _readBody, allowNull: false)!;
             if ((flags & 32) == 0) return look;
 
-            string? texturePath;
-            if (_sharedNodes is not null && _reader.TryReadSharedIndex(out int index))
-            {
-                _sharedTextures ??= ReadSharedTextures(_sharedNodes, _readTextures);
-                if (index >= _sharedTextures.Length) throw _reader.Fail("appearance shared index is outside LcOpSharedNodes");
-                texturePath = _sharedTextures[index];
-            }
-            else
+            if (_sharedNodes?.TryReadMaterial(_reader, out string? texturePath) != true)
             {
                 texturePath = _reader.ReadPointer(ExtraClasses, _readBody) as string;
             }
@@ -160,18 +152,6 @@ internal static class FragmentParser
                 throw _reader.Fail("appearance flag 0x71 has a nonzero trailing word");
             }
             return look with { DiffuseTexturePath = texturePath };
-        }
-
-        private static string?[] ReadSharedTextures(byte[] data, bool readTextures)
-        {
-            var reader = new LcObjectReader(data, "LcOpSharedNodes");
-            var textures = new string?[reader.ReadCount(8)];
-            for (int i = 0; i < textures.Length; i++)
-            {
-                textures[i] = reader.ReadPointer(ExtraClasses, _ => HierarchyParser.ReadMaterialJson(reader, readTextures)) as string;
-            }
-            reader.ReadEnd();
-            return textures;
         }
 
         // Class 54: 14 x f32: ambient 0-2, diffuse 3-5, specular 6-8, emissive 9-11, shininess 12, transparency 13.

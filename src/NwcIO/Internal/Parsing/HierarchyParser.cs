@@ -52,11 +52,12 @@ internal static class HierarchyParser
         bool includeProperties = true,
         IReadOnlyList<Guid>? guids = null,
         Func<IReadOnlyList<byte[]>?>? partitionProps = null,
-        int maxExpandedPropertyReferences = DefaultMaxExpandedPropertyReferences)
+        int maxExpandedPropertyReferences = DefaultMaxExpandedPropertyReferences,
+        SharedNodeTable? sharedNodes = null)
     {
         guids ??= [];
         var (top, total) = new Parser(new LcObjectReader(data, Segment), guids.Count, partitionProps ?? (() => null),
-            maxExpandedPropertyReferences).ReadStream();
+            maxExpandedPropertyReferences, sharedNodes).ReadStream();
         return Expand(top, rootName, total, includeProperties, guids);
     }
 
@@ -243,6 +244,7 @@ internal static class HierarchyParser
         private readonly LcObjectReader _reader;
         private readonly int _guidCount;
         private readonly int _maxExpandedPropertyReferences;
+        private readonly SharedNodeTable? _sharedNodes;
 
         // Null in a parser of one LcOaPartitionProps stream, which holds roots and no nodes.
         private readonly Func<IReadOnlyList<byte[]>?>? _partitionProps;
@@ -252,11 +254,12 @@ internal static class HierarchyParser
         private PartitionRoots? _roots;
 
         public Parser(LcObjectReader reader, int guidCount, Func<IReadOnlyList<byte[]>?>? partitionProps,
-            int maxExpandedPropertyReferences = DefaultMaxExpandedPropertyReferences)
+            int maxExpandedPropertyReferences = DefaultMaxExpandedPropertyReferences, SharedNodeTable? sharedNodes = null)
         {
             _reader = reader;
             _guidCount = guidCount;
             _maxExpandedPropertyReferences = maxExpandedPropertyReferences;
+            _sharedNodes = sharedNodes;
             _partitionProps = partitionProps;
             _readBody = ReadBody;
         }
@@ -429,7 +432,7 @@ internal static class HierarchyParser
             {
                 _reader.ReadInt32();
             }
-            else
+            else if (_sharedNodes?.TryReadMaterial(_reader, out _) != true)
             {
                 _reader.ReadPointer(ExtraClasses, _readBody, allowNull: false, allowBackReference: false);
             }
@@ -503,6 +506,7 @@ internal static class HierarchyParser
             {
                 var key = ReadUsername();
                 int type = _reader.ReadInt32();
+                long? wideInteger = type == 15 ? _reader.ReadInt64() : null;
                 string? value = type switch
                 {
                     0 => null,
@@ -513,6 +517,7 @@ internal static class HierarchyParser
                     8 => ReadUsername().Display,
                     12 => string.Create(CultureInfo.InvariantCulture, $"({_reader.ReadDouble()}, {_reader.ReadDouble()}, {_reader.ReadDouble()})"),
                     13 => string.Create(CultureInfo.InvariantCulture, $"({_reader.ReadDouble()}, {_reader.ReadDouble()})"),
+                    15 => wideInteger?.ToString(CultureInfo.InvariantCulture),
                     _ => throw _reader.Fail($"property value type {type} is unknown"),
                 };
                 records.Add(new NwcPropertyRecord
@@ -523,6 +528,7 @@ internal static class HierarchyParser
                     Class = tab,
                     ValueType = type,
                     Value = value,
+                    IntValue = wideInteger,
                     TabInternalName = username.Internal,
                     InternalName = key.Internal,
                 });
@@ -542,18 +548,22 @@ internal static class HierarchyParser
 
             var key = ReadUsername();
             int flags = _reader.ReadInt32();
-            if (flags is not (0x01000000 or 0x00020000))
+            bool dwgHandle = key.Internal == "LcOpDwgEntityAttrib";
+            bool legacyFlags = flags is 0x01000000 or 0x00020000;
+            if (!legacyFlags && !(dwgHandle && flags is (0 or 0x02000000 or 0x03000000)))
             {
                 throw _reader.Fail($"class-66 flags {flags:X8} are not 01000000 or 00020000");
             }
 
             long value = _reader.ReadInt64();
-            if (value is < 1 or > int.MaxValue)
+            bool fitsLegacyRange = value is >= 1 and <= int.MaxValue;
+            if (!dwgHandle && !fitsLegacyRange)
             {
                 throw _reader.Fail($"class-66 value {value} is outside 1..{int.MaxValue}");
             }
 
-            return SingleProperty(key, 2, value.ToString(CultureInfo.InvariantCulture));
+            bool wideHandle = dwgHandle && !(legacyFlags && fitsLegacyRange);
+            return SingleProperty(key, wideHandle ? 15 : 2, value.ToString(CultureInfo.InvariantCulture), wideHandle ? value : null);
         }
 
         // Class 70 stores a string value in the name field, followed by its key and flags.
@@ -565,7 +575,7 @@ internal static class HierarchyParser
             return SingleProperty(key, 4, value);
         }
 
-        private static NwcPropertyTab SingleProperty(Username key, int valueType, string? value)
+        private static NwcPropertyTab SingleProperty(Username key, int valueType, string? value, long? intValue = null)
         {
             string name = key.Display ?? "";
             var record = new NwcPropertyRecord
@@ -576,19 +586,30 @@ internal static class HierarchyParser
                 Class = name,
                 ValueType = valueType,
                 Value = value,
+                IntValue = intValue,
                 TabInternalName = key.Internal,
                 InternalName = key.Internal,
             };
             return new NwcPropertyTab { Name = name, InternalName = key.Internal, Properties = [record] };
         }
 
-        // Class 31: [str name][15 x f64]; the doubles are dropped.
+        // The DWG form inserts a username and a zero word before its fourteen doubles.
         private Material ReadMaterial()
         {
             var material = new Material(_reader.ReadString());
-            for (int i = 0; i < 15; i++)
+            if (_reader.NextIsPointer(52))
             {
-                _reader.ReadDouble();
+                ReadUsername();
+                if (_reader.ReadInt32() != 0)
+                {
+                    throw _reader.Fail("class-31 material marker is not 0");
+                }
+
+                SkipDoubles(14);
+            }
+            else
+            {
+                SkipDoubles(15);
             }
 
             return material;
@@ -766,13 +787,17 @@ internal static class HierarchyParser
             return list;
         }
 
-        // Class 200: [str name][i32 X][i32 Y][ptr extra], the extra a class 185 in every file that has class 200.
+        // Class 200: [str name][i32 X][i32 Y] followed by an inline or shared class-185 asset.
         private object ReadExtra()
         {
             _reader.ReadString();
             _reader.ReadInt32();
             _reader.ReadInt32();
-            _reader.ReadPointer(ExtraClasses, _readBody, allowNull: false);
+            if (_sharedNodes?.TryReadMaterial(_reader, out _) != true)
+            {
+                _reader.ReadPointer(ExtraClasses, _readBody, allowNull: false);
+            }
+
             return Dropped;
         }
     }
