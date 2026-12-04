@@ -7,7 +7,7 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 ### Fixed
 
 - Read IFC string properties and class-96 point geometry in Navisworks model files. The scene adapter preserves point geometry (#291).
-- Read the scene tree of NWD files that store lights in the partition trailer.
+- Read the scene tree of NWD files that store lights or references to earlier lights in the partition trailer.
 - Open mixed IFC/DWG NWD files with named materials, shared assets, 64-bit properties and CAD text geometry. Preserve CAD annotation text, bounds and placement in the read model.
 
 ## [0.18.0] - 2026-11-23
