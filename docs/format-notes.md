@@ -77,8 +77,9 @@ SEGMENT := [int32 0]  ZSTREAM{k}  ZTOC          contiguous zlib streams from off
 ZTOC    := [int32 k] [k x int32 compressed length of ZSTREAM i] zero pad to 8      (length roundup8(4 + 4k))
 HIERARCHY HEADER := [int32 k >= 1] [k x int32 n_i]          n_i = number of roots in ZSTREAM i
 ZSTREAM i := ROOT{n_i} zero pad to 8                          ids from 100 per stream, no implicit root
-ROOT      := a new object (never null, never a back-reference) of class 86, 79 or 66; nested objects are class 52
+ROOT      := a new object (never null, never a back-reference) of class 86, 79, 66 or 70; nested objects are class 52
 66        := [str name = null] [ptr 52 key, internal "LcRevitId"] [i32 flags = 0x01000000 or 0x00020000] PAD8 [i64 value in 1..2^31-1]
+70        := [str value] [ptr 52 key] [i32 flags]
 LINK      := the n-th null attribute slot of a hierarchy node, in byte order, takes the n-th root of ZSTREAM 0 ‖ ZSTREAM 1 ‖ ...
 ```
 
@@ -136,7 +137,7 @@ In Revit NWC caches this is a single zlib stream holding a tree in preorder. Eac
 Each record is a strict grammar that ends exactly at its TOC length. `int` is a little-endian `int32`; every pad byte and unused packed bit is 0.
 
 ```text
-RECORD := [100][cls] V UVSLOT NSLOT CSLOT P SFIELD? pad8
+RECORD := [100][cls] V UVSLOT NSLOT CSLOT (P SFIELD? | [0] for points) pad8
 V      := [101][60][p1][p2][p2 x f32 xyz] VMAP?      (npos = p2/3; VMAP iff p1 != npos)
 UVSLOT := 0 | [id][61] UVBODY
 NSLOT  := 0 | [id][100][-p1][pal] PACKED(3*pal, B) NTOK?   (NTOK iff pal != p1)
@@ -149,8 +150,8 @@ UVBODY := [p1][fc][fc x f32] TOKENS(p1, fc/2)?        (raw; tokens iff fc/2 != p
 ```
 
 - **Colour palette**: entries are `[A=0xFF][B][G][R]` (a little-endian `uint32` `0xRRGGBBAA`). Evidence: a level's line colour equals its type's colour parameter (a Revit colour int, red in the low byte) in 218 of 218 level lines that are not black; the 95 whose colour tells the orders apart all match this order. A line record can carry several colours, per vertex.
-- **Class**: `94` triangles, `95` lines. Class 94 always has a normal slot; class 95 never has a UV or normal slot. The colour slot is optional in both (`.nwd` files saved by Navisworks 2026 have triangle records with one and line records without one): a triangle record's colours are read for length and dropped, and a line record without colours falls back to its material colour. Object ids run 100, 101, then 102, 103 over the slots present.
-- **`p1` is the render-vertex count**, not the position count. `p2/3` positions are stored; `VMAP` maps each render vertex to a position and is the identity when absent. Quantised positions (negative `p1`) and point records (class 96) are not supported.
+- **Class**: `94` triangles, `95` lines, `96` points. Class 94 always has a normal slot; classes 95 and 96 never have a UV or normal slot. The colour slot is optional (`.nwd` files saved by Navisworks 2026 have triangle records with one and line records without one): a triangle record's colours are read for length and dropped, and a line record without colours falls back to its material colour. Object ids run 100, 101, then 102, 103 over the slots present.
+- **`p1` is the render-vertex count**, not the position count. `p2/3` positions are stored; `VMAP` maps each render vertex to a position and is the identity when absent. Quantised positions (negative `p1`) are not supported.
 - **PACKED(count, w)**: bit `j` of the stream is bit `31 - j%32` of little-endian word `j/32`; value `k` occupies bits `k*w` to `k*w+w-1`, most significant first.
 - **TOKENS(count, fresh)**: one byte code for every map. State: `out = []`, `next = 0`; read lead bytes until `count` values exist.
 
@@ -167,6 +168,7 @@ UVBODY := [p1][fc][fc x f32] TOKENS(p1, fc/2)?        (raw; tokens iff fc/2 != p
 - **Normals** (class 94): a palette entry is three two's-complement values of width `B`, divided by `2^(B-1)-1` and normalised; a zero vector means no normal. `B` is not stored in the record: it is the width under which every record of the file parses (16 for `.nwc`, 8 for `.nwd`). Render vertex `r` takes `palette[NIdx[r]]`, or an axis vector for an axis code (`D0` +X, `D1` -X, `D2` +Y, `D3` -Y, `D4` +Z, `D5` -Z).
 - **Triangles** (class 94): corners are `0..p1-1` when `S = 0`, otherwise `TOKENS(S, p1)`. They are split by `L` into consecutive strips; in each strip, triangle `i` is `(c[i], c[i+1], c[i+2])` for even `i` and `(c[i+1], c[i], c[i+2])` for odd `i`. Parity restarts in every strip. The triangle count is the sum of `L-2`. Front faces are counter-clockwise.
 - **Polylines** (class 95): render vertices `0..p1-1` are split by `L` into open polylines; the segment count is the sum of `L-1`. There is no implicit closing segment.
+- **Points** (class 96): each render vertex is one point. A zero int follows the attribute slots and precedes the pad to 8.
 - **UVBODY**: the raw form stores interleaved `f32` U/V pairs. The quantised form stores `[U0 bits][V0 bits][U1 bits][V1 bits]…` using `PACKED`. The widths are `bu = w & 0xFF` and `bv = (w >> 8) & 0xFF`. A nonzero-width code `q` represents `min + q/(2^bits - 1) × (max - min)`; width zero takes that axis's minimum. Both widths may be zero for a constant pair. The token stream maps each of the `p1` render vertices to a stored pair, independently of the position map. U/V use the lower-left origin, as confirmed by converting a synthetic OBJ with asymmetric coordinates in Navisworks.
 - **Writer records**: `NwcWriter` emits its own simplified record, `[id][94][0][60][p1][p2][p2 x f32 xyz]`, followed by the trailer `["NWCI"][indexCount][indexCount x i32][Id i32][nameLength][UTF-8 name][pad4]`. The fallback mesh parser (§2.5) restores the exact triangle indices, `Id` and `Name` from the trailer; records without it keep the rebuilt strip and the synthesized `Mesh_{index}` identity. The trailer is writer-specific: it is not part of the documented Navisworks grammar.
 

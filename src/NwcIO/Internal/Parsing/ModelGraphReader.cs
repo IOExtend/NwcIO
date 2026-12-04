@@ -192,6 +192,8 @@ internal static class ModelGraphReader
                         TexCoords = record.TexCoords,
                         LineIndices = record.LineIndices,
                         LineColors = record.LineColors,
+                        IsPointSet = record.IsPoints,
+                        PointColors = record.PointColors,
                         GeometryIndex = fragment.Record - 1,
                         BoundingBox = record.Bounds,
                         Transform = transform,

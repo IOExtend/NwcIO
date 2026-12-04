@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Text;
+using System.Text.Json;
 using NwcIO.Internal.Container;
 using NwcIO.Model;
 using Xunit;
@@ -30,6 +31,29 @@ public class ModelGraphReaderTests
         Assert.Equal([1, 3, 5, 7], Preorder(doc.RootNode!).Where(n => n.Transform != null).Select(n => n.Id));
         Assert.All(Preorder(doc.RootNode!).Where(n => n.Transform != null), n => Assert.Equal(new Vector3d(1, 2, 3), n.Transform!.Translation));
         Assert.Equal(3, doc.DbCache!.Entries.Count);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Open_PointRecord_KeepsPointsAndPlacement(bool tree)
+    {
+        byte[] file = SyntheticNwcFile.PointSet();
+
+        var doc = NwcDocument.Open(new MemoryStream(file), new NwcReaderOptions { BuildSceneTree = tree });
+
+        var mesh = Assert.Single(doc.Meshes);
+        Assert.True(mesh.IsPointSet);
+        Assert.Empty(mesh.Indices);
+        Assert.Empty(mesh.LineIndices);
+        Assert.Equal([new Vector3d(10, 0, 0), new(11, 2, 3)], mesh.GetWorldVertices());
+        Assert.Equal(tree, mesh.Node is not null);
+        using var json = JsonDocument.Parse(doc.ToJson(new NwcJsonExportOptions { IncludeMeshes = true }));
+        Assert.Equal(2, json.RootElement.GetProperty("meshes")[0].GetProperty("pointCount").GetInt32());
+
+        using var output = new MemoryStream();
+        Assert.Contains("holds point primitives", Assert.Throws<ArgumentException>(() => doc.Save(output)).Message);
+        Assert.Equal(0, output.Length);
     }
 
     [Fact]

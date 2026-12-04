@@ -171,6 +171,12 @@ internal static class JsonExporter
                 writer.WriteString("name", mesh.Name);
                 writer.WriteNumber("vertexCount", mesh.Vertices.Count);
                 writer.WriteNumber("triangleCount", mesh.TriangleCount);
+
+                if (mesh.IsPointSet)
+                {
+                    writer.WriteNumber("pointCount", mesh.Vertices.Count);
+                }
+
                 if (mesh.Material is not null)
                 {
                     writer.WriteString("material", mesh.Material.Name);
