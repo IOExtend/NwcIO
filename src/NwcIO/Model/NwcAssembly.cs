@@ -439,6 +439,7 @@ public sealed partial class NwcAssembly
                 Class = source.Class,
                 IsHidden = source.IsHidden,
                 Parent = parent,
+                SourceIfcGlobalId = source.SourceIfcGlobalId,
             };
             copy.Properties.AddRange(source.Properties);
             foreach (var child in source.Children)

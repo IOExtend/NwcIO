@@ -4,6 +4,10 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 
 ## [Unreleased]
 
+### Added
+
+- Expose the original IFC element identifier as `NwcNode.SourceIfcGlobalId` and `sourceIfcGlobalId` in scene-tree JSON (#291).
+
 ### Fixed
 
 - Read IFC string properties and class-96 point geometry in Navisworks model files. The scene adapter preserves point geometry (#291).

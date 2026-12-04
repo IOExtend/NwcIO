@@ -385,6 +385,11 @@ internal static class JsonExporter
             writer.WriteString("guid", guid.ToString("D"));
         }
 
+        if (node.SourceIfcGlobalId is { } sourceIfcGlobalId)
+        {
+            writer.WriteString("sourceIfcGlobalId", sourceIfcGlobalId);
+        }
+
         if (node.Transform is { } transform)
         {
             writer.WriteStartObject("transform");
