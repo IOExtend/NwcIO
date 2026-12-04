@@ -446,6 +446,40 @@ public class HierarchyParserTests
     }
 
     [Theory]
+    [InlineData(1)]
+    [InlineData(8)]
+    public void Read_SharedPartitionLights_ResolvesEarlierLightObjects(int count)
+    {
+        var w = Begin(n: 2);
+        int lightId = 0;
+        Partition(w, "A", 0, _ => { }, lights:
+        [
+            p =>
+            {
+                lightId = p.Next;
+                PartitionLight(p);
+            },
+        ]);
+        Action<LcGraphWriter>[] references = Enumerable.Repeat<Action<LcGraphWriter>>(p => p.Ref(lightId), count).ToArray();
+        Partition(w, "B", 1, p => Leaf(p, 0, _ => { }), lights: references);
+
+        var nodes = HierarchyParser.Read(End(w), "Model");
+        Assert.Equal(["Model", "A", "B", "L"], nodes.Select(node => node.Name));
+        Assert.Same(nodes[2], nodes[3].Parent);
+    }
+
+    [Fact]
+    public void Read_PartitionLightReferenceToOtherClass_Throws()
+    {
+        var w = Begin(n: 2);
+        int partitionId = w.Next;
+        Partition(w, "A", 0, _ => { });
+        Partition(w, "B", 0, _ => { }, lights: [p => p.Ref(partitionId)]);
+
+        AssertRule("back-reference to class 32, which this slot does not allow", End(w));
+    }
+
+    [Theory]
     [InlineData(0, null, "class-27 light marker is not 1")]
     [InlineData(1, 86, "class 86, which this slot does not allow")]
     public void Read_InvalidPartitionLight_Throws(int marker, int? assetClass, string rule)

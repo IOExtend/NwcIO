@@ -397,11 +397,11 @@ internal static class HierarchyParser
                 throw _reader.Fail("partition trailer does not start with 2");
             }
 
-            // A new light takes at least 120 bytes: its pointer, marker, selector and thirteen doubles.
-            int lightCount = _reader.ReadCount(120);
+            // A shared light takes only the two words of its back-reference.
+            int lightCount = _reader.ReadCount(8);
             for (int i = 0; i < lightCount; i++)
             {
-                _reader.ReadPointer(PartitionLightClasses, _readBody, allowNull: false, allowBackReference: false);
+                _reader.ReadPointer(PartitionLightClasses, _readBody, allowNull: false);
             }
 
             SkipDoubles(3);
