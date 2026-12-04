@@ -107,6 +107,37 @@ internal static class HierarchyParser
     private static bool IsIfcGlobalId(string? text) =>
         text is { Length: 22 } && text[0] is >= '0' and <= '3' && text.All(c => c is (>= '0' and <= '9') or (>= 'A' and <= 'Z') or (>= 'a' and <= 'z') or '_' or '$');
 
+    private static string? FindSourceIfcGlobalId(List<NwcPropertyTab> tabs)
+    {
+        string? id = null;
+        foreach (var tab in tabs)
+        {
+            // Type and property-set tabs also use the GlobalId key for their own IFC objects.
+            if (tab.InternalName != "lcatfconsumer_Element_tab")
+            {
+                continue;
+            }
+
+            foreach (var record in tab.Properties)
+            {
+                if (record.InternalName is not ("lcatfconsumer_parameter_GlobalId" or "lcatfconsumer_parameter_IfcGUID") ||
+                    record.ValueType is not (4 or 9) || !IsIfcGlobalId(record.Value))
+                {
+                    continue;
+                }
+
+                if (id is not null && id != record.Value)
+                {
+                    return null;
+                }
+
+                id = record.Value;
+            }
+        }
+
+        return id;
+    }
+
     internal static string FormatUnixSeconds(long unixSeconds)
     {
         try
@@ -144,6 +175,7 @@ internal static class HierarchyParser
                 Parent = parent,
                 MaterialName = node.MaterialName ?? parent.MaterialName,
                 Transform = node.Transform,
+                SourceIfcGlobalId = node.SourceIfcGlobalId,
             };
             if (includeProperties)
             {
@@ -225,6 +257,7 @@ internal static class HierarchyParser
         bool IsHidden,
         string? MaterialName,
         NwcTransform? Transform,
+        string? SourceIfcGlobalId,
         List<NwcPropertyTab> Tabs,
         List<NwcHyperlink> Hyperlinks,
         long OwnProperties,
@@ -386,7 +419,8 @@ internal static class HierarchyParser
             }
 
             var (size, propertyReferences, height) = Measure(children, ownProperties);
-            return new Node(classId, name ?? username.Display ?? "", username.Internal ?? "", x, hidden, materialName, transform, tabs, hyperlinks, ownProperties, children, size, propertyReferences, height);
+            var sourceIfcGlobalId = FindSourceIfcGlobalId(tabs);
+            return new Node(classId, name ?? username.Display ?? "", username.Internal ?? "", x, hidden, materialName, transform, sourceIfcGlobalId, tabs, hyperlinks, ownProperties, children, size, propertyReferences, height);
         }
 
         // The NODE32 trailer starts with its light objects, then holds the source file metadata (docs/format-notes.md §2.2).

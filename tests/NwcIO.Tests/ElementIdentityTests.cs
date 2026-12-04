@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Globalization;
+using System.Text.Json;
 using NwcIO.Model;
 using Xunit;
 
@@ -7,6 +8,10 @@ namespace NwcIO.Tests;
 
 public class ElementIdentityTests
 {
+    private const string SourceId = "3Ax9$kQwz0Bf8cYp2LmN4r";
+    private const string OtherSourceId = "1x35fEForB6foERLzEFlcn";
+    private const string IfcElementTab = "lcatfconsumer_Element_tab";
+
     private static readonly Guid G1 = Guid.Parse("7b0c5a4e-3f2d-4b1a-9c8e-6d5f4e3ef9b1");
     private static readonly Guid G2 = Guid.Parse("11111111-2222-4333-8444-555555555555");
 
@@ -189,6 +194,62 @@ public class ElementIdentityTests
     [Fact]
     public void Open_NonElementNodes_HaveNoIfcGlobalId() =>
         Assert.Null(Open([new("L", "LcRevitLayer", Children: [new("E", "LcRevitInstance", X: 1)])], [G1]).RootNode!.Children[0].IfcGlobalId);
+
+    [Theory]
+    [InlineData(SourceId, null, SourceId)]
+    [InlineData(null, SourceId, SourceId)]
+    [InlineData(SourceId, SourceId, SourceId)]
+    [InlineData("invalid", SourceId, SourceId)]
+    [InlineData("invalid", "also invalid", null)]
+    [InlineData(SourceId, OtherSourceId, null)]
+    public void Open_IfcSourceIdentity_RequiresOneValidValue(string? globalId, string? ifcGuid, string? expected)
+    {
+        var own = new Tab(null, "Élément", IfcElementTab,
+            new Prop("GlobalId", "lcatfconsumer_parameter_GlobalId", 4, globalId),
+            new Prop("IfcGUID", "lcatfconsumer_parameter_IfcGUID", 4, ifcGuid),
+            new Prop("GlobalId", "unrelated", 4, OtherSourceId));
+        var type = new Tab("Element", null, "lcatfconsumer_Type_tab", new Prop("GlobalId", "lcatfconsumer_parameter_GlobalId", 4, OtherSourceId));
+        var top = new TreeNode("Parent", "Group", Children:
+        [
+            new("Imported object", "IfcProxy", Slots: [new HTab(type), new PTab(own)], Children: [new("Geometry", "Leaf")]),
+        ]);
+        var (hierarchy, props) = SyntheticTree.Write(1, top);
+        var file = SyntheticNwcFile.Build(hierarchy, null, [], [], partitionProps: props);
+        var doc = NwcDocument.Open(new MemoryStream(file));
+        var element = doc.RootNode!.Children[0].Children[0];
+
+        Assert.Equal(expected, element.SourceIfcGlobalId);
+        Assert.False(element.IsElement);
+        Assert.Null(element.Element);
+        Assert.Null(element.ElementGuid);
+        Assert.Null(element.IfcGlobalId);
+        Assert.Null(Assert.Single(element.Children).SourceIfcGlobalId);
+    }
+
+    [Fact]
+    public void Open_IfcAndRevitIds_StayIndependentInTheModelAndExports()
+    {
+        var own = new Tab("Element", null, IfcElementTab, new Prop("GlobalId", "lcatfconsumer_parameter_GlobalId", 9, SourceId));
+        var doc = Open([new("Group", "Group", Children: [new("Element", "LcRevitInstance", X: 1, Slots: [new HTab(own)])])],
+            [G1], new NwcReaderOptions { ReadPropertyRecords = false });
+        var node = doc.RootNode!.Children[0].Children[0];
+        Assert.Equal(SourceId, node.SourceIfcGlobalId);
+        Assert.Equal(OtherSourceId, node.IfcGlobalId);
+        Assert.Equal(G1, node.ElementGuid);
+        Assert.True(node.IsElement);
+        Assert.Empty(node.PropertyTabs);
+
+        var mesh = new NwcMesh { Id = 7, Node = node, Vertices = [], Indices = [] };
+        string meshId = Internal.Export.NwcElementGuid.ForMesh(mesh, "model");
+        Assert.Equal(Internal.IfcGuid.FromKey($"model:element:{OtherSourceId}:mesh:7"), meshId);
+
+        var combined = NwcAssembly.Create("Assembly", doc).ToDocument();
+        using var json = JsonDocument.Parse(combined.ToJson());
+        var root = json.RootElement.GetProperty("sceneTree");
+        var combinedNode = root.GetProperty("children")[0].GetProperty("children")[0].GetProperty("children")[0];
+        Assert.Equal(SourceId, combinedNode.GetProperty("sourceIfcGlobalId").GetString());
+        Assert.False(root.TryGetProperty("sourceIfcGlobalId", out _));
+    }
 
     private static NwcDocument Open(TreeNode[] top, Guid[] guids, NwcReaderOptions? o = null) =>
         NwcDocument.Open(new MemoryStream(SyntheticNwcFile.Build(SyntheticTree.Write(1, top).Hierarchy, null, [], [],

@@ -60,6 +60,12 @@ public sealed class NwcNode
     /// <summary>On a Revit element node: the GlobalId the Revit IFC export gives the element, its valid <c>IFC_GUID</c> parameter (tab <c>LcRevitData_Element</c>), else <see cref="ElementGuid"/> in the IFC base-64 form; null on other nodes.</summary>
     public string? IfcGlobalId { get; set; }
 
+    /// <summary>
+    /// GlobalId from this node's imported IFC element properties, when they contain a valid, unambiguous ID.
+    /// Available on DbCache models independently of <see cref="IsElement"/> and in addition to <see cref="IfcGlobalId"/>.
+    /// </summary>
+    public string? SourceIfcGlobalId { get; init; }
+
     /// <summary>3D spatial transformation (pose and bounding box) if present.</summary>
     public NwcTransform? Transform { get; set; }
 
