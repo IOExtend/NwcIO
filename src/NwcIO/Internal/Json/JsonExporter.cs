@@ -177,6 +177,15 @@ internal static class JsonExporter
                     writer.WriteNumber("pointCount", mesh.Vertices.Count);
                 }
 
+                if (mesh.Text is { } text)
+                {
+                    writer.WriteString("text", text);
+                    if (mesh.TextStyleIndex is int style)
+                    {
+                        writer.WriteNumber("textStyleIndex", style);
+                    }
+                }
+
                 if (mesh.Material is not null)
                 {
                     writer.WriteString("material", mesh.Material.Name);

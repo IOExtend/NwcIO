@@ -134,6 +134,89 @@ public class HierarchyParserTests
         Assert.Equal((9, "ID-9"), (leaf.Properties[0].ValueType, leaf.Properties[0].Value));
     }
 
+    [Theory]
+    [InlineData(0x02000000, 9_007_199_254_740_993L, 15, "9007199254740993")]
+    [InlineData(0x01000000, 9_007_199_254_740_993L, 15, "9007199254740993")]
+    [InlineData(0x01000000, 47L, 2, "47")]
+    public void Read_64BitPropertyAndDwgHandle_PreservesTheirValues(int flags, long handle, int handleType, string handleText)
+    {
+        const long value = 9_007_199_254_740_993;
+        var hierarchy = Begin(roots: [1]);
+        Group(hierarchy, 1);
+        Leaf(hierarchy, 2, w =>
+        {
+            w.New(86);
+            w.Str("T");
+            Username(w, "T", "lcT");
+            w.Int(0).Int(1);
+            Username(w, "K", "lcK");
+            w.Int(15).Long(-value);
+            w.Null();
+        });
+        var props = new LcGraphWriter();
+        props.New(66);
+        props.Str(null);
+        Username(props, "Handle", "LcOpDwgEntityAttrib");
+        props.Int(flags).Long(handle);
+        var leaf = HierarchyParser.Read(End(hierarchy), "Model", partitionProps: () => [props.ToArray()])[2];
+
+        Assert.Equal([(15, "-9007199254740993", (long?)-value), (handleType, handleText, handleType == 15 ? (long?)handle : null)],
+            leaf.Properties.Select(p => (p.ValueType, p.Value, p.IntValue)));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(4)]
+    public void Read_DwgMaterialUsernameBackReference_ConsumesMarkerAndKeepsNextAttribute(int markerOffset)
+    {
+        var w = Begin();
+        Group(w, 2);
+        int materialKey = 0;
+        Leaf(w, 1, leaf =>
+        {
+            leaf.New(31);
+            leaf.Str("Grey");
+            materialKey = Username(leaf, "Material", "LcOaMaterial");
+            leaf.Int(0);
+            Doubles(leaf, 14);
+        });
+        string expectedName = "";
+        Leaf(w, 2, leaf =>
+        {
+            leaf.New(31);
+            expectedName = leaf.ToArray(padTo8: false).Length % 8 == markerOffset ? "Blue" : "Green";
+            leaf.Str(expectedName).Ref(materialKey);
+            Assert.Equal(markerOffset, leaf.ToArray(padTo8: false).Length % 8);
+            leaf.Int(0);
+            Doubles(leaf, 14);
+            PropertyTab(leaf, 1);
+        });
+
+        var nodes = HierarchyParser.Read(End(w), "Model");
+        Assert.Equal("Grey", nodes[2].MaterialName);
+        Assert.Equal(expectedName, nodes[3].MaterialName);
+        Assert.Single(nodes[3].Properties);
+    }
+
+    [Fact]
+    public void Read_ExtraWithSharedMaterial_KeepsFollowingProperty()
+    {
+        var shared = new LcGraphWriter().Int(3).Null().Null();
+        shared.New(185);
+        shared.Str(null).Str(null).Int(0);
+        byte[] hierarchy = GroupWithLeaf(2, w =>
+        {
+            w.New(200);
+            w.Str(null).Int(0).Int(0).Int(2);
+            PropertyTab(w, 1);
+        });
+        var table = new SharedNodeTable(shared.ToArray(), readTextures: false);
+
+        var nodes = HierarchyParser.Read(hierarchy, "Model", sharedNodes: table);
+
+        Assert.Single(nodes[2].Properties);
+    }
+
     [Fact]
     public void Read_ValueType5_IsDateTimeFromUnixSeconds()
     {

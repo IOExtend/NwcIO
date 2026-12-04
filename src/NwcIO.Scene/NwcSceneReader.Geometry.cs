@@ -36,11 +36,18 @@ public static partial class NwcSceneReader
         var geometries = new Dictionary<object, List<(int Id, RgbaColor? Color)>>();   // by GeometryIndex, else by the mesh
         var materials = new Dictionary<NwcMaterial, int>(ReferenceEqualityComparer.Instance);
         int unplaced = 0;
+        int textAnnotations = 0;
         foreach (var mesh in document.Meshes)
         {
             if (mesh.Node is not { } node || !ids.TryGetValue(node, out long elementId))
             {
                 unplaced++;
+                continue;
+            }
+
+            if (mesh.Text is not null)
+            {
+                textAnnotations++;
                 continue;
             }
 
@@ -91,6 +98,12 @@ public static partial class NwcSceneReader
         {
             diagnostics.Add(new SceneDiagnostic(SceneSeverity.Warning, "unplaced-mesh",
                 $"{unplaced} meshes have no node in the scene tree (for example, the file was not read through its DbCache directory); they are not in the scene."));
+        }
+
+        if (textAnnotations > 0)
+        {
+            diagnostics.Add(new SceneDiagnostic(SceneSeverity.Info, "text-not-rendered",
+                $"{textAnnotations} CAD text annotations were read; the scene contains no geometry for them."));
         }
 
         return placed;

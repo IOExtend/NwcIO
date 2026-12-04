@@ -82,7 +82,7 @@ public static partial class NwcSceneReader
         double? metres = unit.GetMetresPerUnit();
         return record.ValueType switch
         {
-            2 or 4 or 8 or 9 => value,
+            2 or 4 or 8 or 9 or 15 => value,
             3 => value == "0" ? "0" : "1",
             1 => Number(value, 1, ""),
             6 when metres is double m => Number(value, m * 1000.0, " mm"),

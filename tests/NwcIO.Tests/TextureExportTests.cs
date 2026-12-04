@@ -19,9 +19,10 @@ public class TextureExportTests
         """;
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task OpenAndExport_ReadsUvAndRemappedDiffuseTexture(bool sharedAppearance)
+    [InlineData(null)]
+    [InlineData(2)]
+    [InlineData(100)]
+    public async Task OpenAndExport_ReadsUvAndRemappedDiffuseTexture(int? sharedIndex)
     {
         var extra = new List<(string, byte[])>
         {
@@ -31,16 +32,18 @@ public class TextureExportTests
                 """)),
         };
         var look = new Look(1, 1, 1, 0, 0, MaterialJson: Appearance);
-        if (sharedAppearance)
+        if (sharedIndex is { } index)
         {
-            var shared = new LcGraphWriter().Int(3);
-            for (int i = 0; i < 3; i++)
+            var shared = new LcGraphWriter().Int(index + 1);
+            shared.New(102);
+            shared.Str("Example").Double(1).Int(0).Int(0).Int(0).Int(0);
+            for (int i = 1; i <= index; i++)
             {
                 shared.New(185);
-                shared.Str(i == 2 ? Appearance : null).Str(null).Int(0);
+                shared.Str(i == index ? Appearance : null).Str(null).Int(0);
             }
             extra.Add(("LcOpSharedNodes", shared.ToArray()));
-            look = look with { MaterialJson = null, SharedMaterial = 2, EditedMaterial = true };
+            look = look with { MaterialJson = null, SharedMaterial = index, EditedMaterial = true };
         }
 
         var fragments = SyntheticFragments.Build(new Frag(2, Vector3d.Zero, 1, 2, 4, Rec: 1, Look: look),

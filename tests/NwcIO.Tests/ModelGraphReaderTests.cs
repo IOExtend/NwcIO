@@ -34,11 +34,12 @@ public class ModelGraphReaderTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void Open_PointRecord_KeepsPointsAndPlacement(bool tree)
+    [InlineData(true, 0)]
+    [InlineData(false, 0)]
+    [InlineData(true, 1)]
+    public void Open_PointRecord_KeepsPointsAndPlacement(bool tree, int flag)
     {
-        byte[] file = SyntheticNwcFile.PointSet();
+        byte[] file = SyntheticNwcFile.PointSet(flag);
 
         var doc = NwcDocument.Open(new MemoryStream(file), new NwcReaderOptions { BuildSceneTree = tree });
 
@@ -54,6 +55,25 @@ public class ModelGraphReaderTests
         using var output = new MemoryStream();
         Assert.Contains("holds point primitives", Assert.Throws<ArgumentException>(() => doc.Save(output)).Message);
         Assert.Equal(0, output.Length);
+    }
+
+    [Fact]
+    public void Open_TextRecord_PreservesContentAndPlacedBounds()
+    {
+        var doc = NwcDocument.Open(new MemoryStream(SyntheticNwcFile.TextAnnotation()));
+
+        var mesh = Assert.Single(doc.Meshes);
+        Assert.Same(mesh, Assert.Single(mesh.Node!.Meshes));
+        Assert.Equal("Étage 1", mesh.Text);
+        Assert.Equal(7, mesh.TextStyleIndex);
+        Assert.Empty(mesh.GetWorldVertices());
+        Assert.Empty(mesh.Indices);
+        Assert.Empty(mesh.LineIndices);
+        Assert.Equal(new BoundingBox3d(new(8, -4, -6), new(10, 0, 0)), mesh.GetWorldBoundingBox());
+        using var json = JsonDocument.Parse(doc.ToJson(new NwcJsonExportOptions { IncludeMeshes = true }));
+        var exported = json.RootElement.GetProperty("meshes")[0];
+        Assert.Equal("Étage 1", exported.GetProperty("text").GetString());
+        Assert.Equal(7, exported.GetProperty("textStyleIndex").GetInt32());
     }
 
     [Fact]

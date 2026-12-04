@@ -137,12 +137,21 @@ internal static class SyntheticNwcFile
         return [.. file];
     }
 
-    public static byte[] PointSet()
+    public static byte[] PointSet(int flag = 0)
     {
         var pointRecord = new LcGraphWriter().Int(100).Int(96).Int(101).Int(60).Int(2).Int(6)
-            .Float(0).Float(0).Float(0).Float(1).Float(2).Float(3).Int(0).Int(0).Int(0).Int(0).ToArray();
+            .Float(0).Float(0).Float(0).Float(1).Float(2).Float(3).Int(0).Int(0).Int(0).Int(flag).ToArray();
         byte[] fragments = SyntheticFragments.Build(new Frag(2, new(10, 0, 0), 1, 2, 2, Rec: 1, MaxY: 2, MaxZ: 3));
         return Build(FormatVectors.H1, fragments, [pointRecord], [pointRecord.Length]);
+    }
+
+    public static byte[] TextAnnotation()
+    {
+        var text = new LcGraphWriter().Int(100).Int(103).Str("Étage 1")
+            .Float(0).Float(0).Float(0).Float(1).Float(1).Float(0)
+            .Float(0).Float(0).Float(0).Float(1).Float(2).Float(3).Int(7).ToArray();
+        byte[] fragments = SyntheticFragments.Build(new Frag(2, new(10, 0, 0), -2, 9, 27, Rec: 1, MaxY: 2, MaxZ: 3));
+        return Build(FormatVectors.H1, fragments, [text], [text.Length]);
     }
 
     private static byte[] Zlib(byte[] data)
