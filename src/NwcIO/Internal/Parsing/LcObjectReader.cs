@@ -33,6 +33,9 @@ internal sealed class LcObjectReader
     /// <summary>The id the next new object takes; inside a body, the body's own id is <c>Next - 1</c> until it reads a pointer.</summary>
     public int Next => FirstId + _objects.Count;
 
+    public int PeekInt32() => BinaryPrimitives.TryReadInt32LittleEndian(_data.AsSpan(Position), out int value)
+        ? value : throw Fail("i32 passes the end of the data");
+
     public int ReadInt32() => BinaryPrimitives.ReadInt32LittleEndian(Take(4, "i32"));
 
     public bool TryReadSharedIndex(out int index)
