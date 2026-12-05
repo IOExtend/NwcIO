@@ -34,6 +34,31 @@ public class ModelGraphReaderTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Open_Class17Pose_PreservesAffineWorldPlacementAndWinding(bool tree)
+    {
+        var translation = new Vector3d(10, 20, 30);
+        byte[] fragments = SyntheticFragments.Build(
+            new Frag(2, translation, 1, 2, 4, Rec: 1, LinearPose: [0, -2, 0, -3, 0, 1, 0, 0, 4]),
+            new Frag(7, Vector3d.Zero, 1, 2, 4, Rec: 1, SharesGeometryOf: 0, SharesPoseOf: 0));
+        using var stream = new MemoryStream(SyntheticNwcFile.Build(FormatVectors.H1, fragments, [FormatVectors.R1], [120]));
+
+        var document = NwcDocument.Open(stream, new NwcReaderOptions { BuildSceneTree = tree });
+
+        Assert.Equal(2, document.Meshes.Count);
+        Assert.Equal(document.Transforms[0].Matrix, document.Transforms[1].Matrix);
+        Assert.All(document.Meshes, mesh =>
+        {
+            Assert.Equal(tree, mesh.Node is not null);
+            Assert.False(mesh.Transform!.IsUniform);
+            Assert.Equal(translation, mesh.Transform.Translation);
+            Assert.Equal([translation, new(10, 18, 30), new(7, 20, 31), new(7, 18, 31)], mesh.GetWorldVertices());
+            Assert.Equal([0, 2, 1, 2, 3, 1], mesh.GetWorldIndices());
+        });
+    }
+
+    [Theory]
     [InlineData(true, 0)]
     [InlineData(false, 0)]
     [InlineData(true, 1)]

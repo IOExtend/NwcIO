@@ -289,7 +289,7 @@ public class GeometryRecordParserTests
     [InlineData("R1", 108, "02000000", "second primitive count differs")]                      // second P count differs
     [InlineData("R1", 104, "00000000", "primitive length width is not in 1..31")]              // P bits = 0
     [InlineData("R1", 116, "FFFFFFFF", "corner count is negative")]                            // S < 0
-    [InlineData("R1", 4, "5F000000", "slot set does not match the class")]                     // class 95 with an N slot: slot set
+    [InlineData("R1", 4, "60000000", "slot set does not match the class")]                     // class 96 with an N slot: slot set
     [InlineData("R4", 80, "05000000", "UV count is neither p1 nor -p1")]                       // UV count neither p1 nor -p1
     [InlineData("R3", 92, "00000000", "colour palette size is not positive")]                  // colour palette size 0
     public void Parse_GrammarViolation_Throws(string vector, int offset, string bytes, string rule)
@@ -317,6 +317,22 @@ public class GeometryRecordParserTests
         Assert.Equal(r3.Vertices, g.Vertices);
         Assert.Equal(r3.LineIndices, g.LineIndices);
         Assert.Null(g.LineColors);
+    }
+
+    [Fact]
+    public void Parse_LinesWithNormals_PreservesNormalsAndSegments()
+    {
+        byte[] r3 = FormatVectors.R3;
+        // Six normals share the eight-bit (0, 0, 127) palette entry. Tokens select it for all six vertices.
+        byte[] record = [.. r3[..72], .. Words([102, 100, unchecked((uint)-6), 1, 0x00007F00, 0x00008400, 0]), .. r3[104..], 0, 0, 0, 0];
+
+        var geometry = GeometryRecordParser.Parse(record, 8);
+
+        Assert.True(geometry.IsLines);
+        Assert.Equal(GeometryRecordParser.Parse(r3, 16).LineIndices, geometry.LineIndices);
+        Assert.Equal(Enumerable.Repeat(new Vector3d(0, 0, 1), 6), geometry.Normals);
+        Assert.Null(geometry.TexCoords);
+        Assert.Null(geometry.LineColors);
     }
 
     [Fact]

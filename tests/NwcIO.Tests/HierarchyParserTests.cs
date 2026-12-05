@@ -198,6 +198,30 @@ public class HierarchyParserTests
         Assert.Single(nodes[3].Properties);
     }
 
+    [Theory]
+    [InlineData(0x80, true)]
+    [InlineData(0x00, false)]
+    public void Read_MaterialNameWithSurrogate_ReplacesOnlyTheSurrogate(int lastByte, bool validSurrogate)
+    {
+        byte[] hierarchy = GroupWithLeaf(2, w =>
+        {
+            w.New(31);
+            w.Int(5).Int(0xB0ED41 | (lastByte << 24)).Int('B');
+            Doubles(w, 15);
+            PropertyTab(w, 1);
+        });
+
+        if (!validSurrogate)
+        {
+            AssertRule("string is not valid UTF-8", hierarchy);
+            return;
+        }
+
+        var leaf = HierarchyParser.Read(hierarchy, "Model")[2];
+        Assert.Equal("A\uFFFDB", leaf.MaterialName);
+        Assert.Single(leaf.Properties);
+    }
+
     [Fact]
     public void Read_ExtraWithSharedMaterial_KeepsFollowingProperty()
     {
@@ -213,6 +237,21 @@ public class HierarchyParserTests
         var table = new SharedNodeTable(shared.ToArray(), readTextures: false);
 
         var nodes = HierarchyParser.Read(hierarchy, "Model", sharedNodes: table);
+
+        Assert.Single(nodes[2].Properties);
+    }
+
+    [Fact]
+    public void Read_ByLayerWithoutMaterialAsset_KeepsFollowingProperty()
+    {
+        byte[] hierarchy = GroupWithLeaf(2, w =>
+        {
+            w.New(200);
+            w.Str("ByLayer").Int(0).Int(0).Null();
+            PropertyTab(w, 1);
+        });
+
+        var nodes = HierarchyParser.Read(hierarchy, "Model");
 
         Assert.Single(nodes[2].Properties);
     }
@@ -442,6 +481,23 @@ public class HierarchyParserTests
 
         var nodes = HierarchyParser.Read(End(w), "Model");
         Assert.Equal(["Model", "A", "L", "B"], nodes.Select(node => node.Name));
+    }
+
+    [Fact]
+    public void Read_ShortAssetLightFollowedByNewLight_PreservesPartitionBoundaries()
+    {
+        var w = Begin(n: 2);
+        Partition(w, "A", 0, _ => { }, lights:
+        [
+            p => PartitionLight(p, assetClass: 185, tailDoubles: 12),
+            p => PartitionLight(p, assetClass: 185),
+        ]);
+        Partition(w, "B", 1, p => Leaf(p, 0, _ => { }));
+
+        var nodes = HierarchyParser.Read(End(w), "Model");
+
+        Assert.Equal(["A", "B"], nodes[0].Children.Select(n => n.Name));
+        Assert.Single(nodes[2].Children);
     }
 
     [Theory]
@@ -674,7 +730,7 @@ public class HierarchyParserTests
         return w.Int(1).Int(0);
     }
 
-    private static void PartitionLight(LcGraphWriter w, int marker = 1, int selector = 0, int? assetClass = null)
+    private static void PartitionLight(LcGraphWriter w, int marker = 1, int selector = 0, int? assetClass = null, int tailDoubles = 13)
     {
         w.New(27);
         w.Int(marker);
@@ -688,7 +744,7 @@ public class HierarchyParserTests
             w.Int(selector);
         }
 
-        Doubles(w, 13);
+        Doubles(w, tailDoubles);
     }
 
     // A group whose one leaf holds a three-item class-86 tab.

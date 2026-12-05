@@ -6,7 +6,7 @@ namespace NwcIO.Internal.Parsing;
 /// <summary>
 /// One class-13 fragment (docs/format-notes.md §2.4): <paramref name="Seq"/> is its leaf's expanded preorder index, <paramref name="Record"/>
 /// the 1-based geometry record (class-93 <c>rec</c>), <paramref name="PrimitiveCount"/> the fragment int <c>a</c>, <paramref name="Look"/>
-/// the colour of its appearance, and the pose places the record's positions as <c>Scale * R(Rotation) * v + Translation</c>.
+/// the colour of its appearance. The pose uses <paramref name="Matrix"/> when present, otherwise <c>Scale * R(Rotation) * v + Translation</c>.
 /// </summary>
 internal readonly record struct Fragment(
     int Seq,
@@ -16,7 +16,8 @@ internal readonly record struct Fragment(
     Quaterniond Rotation,
     double Scale,
     BoundingBox3d Bounds,
-    FragmentLook Look);
+    FragmentLook Look,
+    double[]? Matrix = null);
 
 /// <summary>The class-54 diffuse colour (floats 3, 4, 5) and transparency (float 13) of a fragment's appearance (docs/format-notes.md §2.4).</summary>
 internal readonly record struct FragmentLook(float R, float G, float B, float Transparency, string? DiffuseTexturePath = null);
@@ -29,7 +30,7 @@ internal static class FragmentParser
     // Slot families as observed (docs/format-notes.md §2.4).
     private static ReadOnlySpan<int> FragmentClasses => [13];
 
-    private static ReadOnlySpan<int> PoseClasses => [14, 15, 16];
+    private static ReadOnlySpan<int> PoseClasses => [14, 15, 16, 17];
 
     private static ReadOnlySpan<int> AppearanceClasses => [55];
 
@@ -46,7 +47,7 @@ internal static class FragmentParser
         return new Parser(new LcObjectReader(data, Segment), sharedNodes, readTextures).ReadStream(paddedCount);
     }
 
-    private sealed record Pose(Vector3d Translation, Quaterniond Rotation, double Scale);
+    private sealed record Pose(Vector3d Translation, Quaterniond Rotation, double Scale, double[]? Matrix = null);
 
     private sealed record GeometryReference(BoundingBox3d Bounds, int Record, Vector3d Centre);
 
@@ -88,6 +89,7 @@ internal static class FragmentParser
             14 => new Pose(ReadTranslation(), Quaterniond.Identity, 1.0),
             15 => ReadPose(scaled: false),
             16 => ReadPose(scaled: true),
+            17 => ReadMatrixPose(),
             55 => ReadAppearance(),
             54 => ReadMaterial(),
             93 => ReadGeometry(),
@@ -108,7 +110,7 @@ internal static class FragmentParser
             var look = (FragmentLook)_reader.ReadPointer(AppearanceClasses, _readBody, allowNull: false)!;
             var geometry = (GeometryReference)_reader.ReadPointer(GeometryClasses, _readBody, allowNull: false)!;
             pose ??= new Pose(geometry.Centre, Quaterniond.Identity, 1.0);
-            return new Fragment(seq, geometry.Record, primitiveCount, pose.Translation, pose.Rotation, pose.Scale, geometry.Bounds, look);
+            return new Fragment(seq, geometry.Record, primitiveCount, pose.Translation, pose.Rotation, pose.Scale, geometry.Bounds, look, pose.Matrix);
         }
 
         // Class 14: [3 f64 t], a translation.
@@ -128,6 +130,44 @@ internal static class FragmentParser
             return new Pose(translation, rotation, scale);
         }
 
+        // Class 17: three padded f32 basis rows, f32 homogeneous coordinate, aligned f64 translation.
+        private Pose ReadMatrixPose()
+        {
+            var x = ReadMatrixRow();
+            var y = ReadMatrixRow();
+            var z = ReadMatrixRow();
+            if (_reader.ReadSingle() != 1)
+            {
+                throw _reader.Fail("class-17 homogeneous coordinate is not 1");
+            }
+
+            var translation = ReadTranslation();
+            double orientation = Vector3d.Dot(x, Vector3d.Cross(y, z)) < 0 ? -1.0 : 1.0;
+            return new Pose(translation, Quaterniond.Identity, orientation,
+            [
+                x.X, x.Y, x.Z, 0.0,
+                y.X, y.Y, y.Z, 0.0,
+                z.X, z.Y, z.Z, 0.0,
+                translation.X, translation.Y, translation.Z, 1.0,
+            ]);
+        }
+
+        private Vector3d ReadMatrixRow()
+        {
+            var row = new Vector3d(_reader.ReadSingle(), _reader.ReadSingle(), _reader.ReadSingle());
+            if (!double.IsFinite(row.X) || !double.IsFinite(row.Y) || !double.IsFinite(row.Z))
+            {
+                throw _reader.Fail("pose value is not finite");
+            }
+
+            if (_reader.ReadSingle() != 0)
+            {
+                throw _reader.Fail("class-17 matrix row padding is not zero");
+            }
+
+            return row;
+        }
+
         private double ReadFinite()
         {
             double value = _reader.ReadDouble();
@@ -141,16 +181,25 @@ internal static class FragmentParser
             var look = (FragmentLook)_reader.ReadPointer(MaterialClasses, _readBody, allowNull: false)!;
             if ((flags & 32) == 0) return look;
 
+            bool newInlineAsset = false;
             if (_sharedNodes?.TryReadMaterial(_reader, out string? texturePath) != true)
             {
+                newInlineAsset = _reader.PeekInt32() == _reader.Next;
                 texturePath = _reader.ReadPointer(ExtraClasses, _readBody) as string;
             }
 
-            // Navisworks 2027 writes one more zero word for an appearance whose image was assigned in the material editor.
             if (flags == 0x71 && _reader.ReadInt32() != 0)
             {
                 throw _reader.Fail("appearance flag 0x71 has a nonzero trailing word");
             }
+
+            // Flag 0x61 can include a trailing zero. An inline asset can have one before a new geometry pointer.
+            if ((flags == 0x61 && _reader.PeekInt32() == 0) ||
+                (newInlineAsset && _reader.NextWordsAre([0, _reader.Next, 93])))
+            {
+                _reader.ReadInt32();
+            }
+
             return look with { DiffuseTexturePath = texturePath };
         }
 

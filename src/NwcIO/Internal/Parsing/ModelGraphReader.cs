@@ -174,6 +174,7 @@ internal static class ModelGraphReader
                         Translation = fragment.Translation,
                         Rotation = fragment.Rotation,
                         Scale = fragment.Scale,
+                        Matrix = fragment.Matrix,
                         BoundingBox = fragment.Bounds,
                     };
                     transforms.Add(transform);

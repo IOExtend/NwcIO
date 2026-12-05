@@ -36,7 +36,7 @@ internal static class HierarchyParser
     private static ReadOnlySpan<int> ExtraClasses => [185];
     private static ReadOnlySpan<int> PartitionLightClasses => [27];
 
-    private static ReadOnlySpan<int> PartitionRootClasses => [86, 79, 66, 70];
+    private static ReadOnlySpan<int> PartitionRootClasses => [86, 79, 66, 70, 76];
 
     private static ReadOnlySpan<int> KnownClasses => [53, 22, 32, 52, 86, 31, 40, 41, 39, 79, 200, 185];
 
@@ -334,7 +334,6 @@ internal static class HierarchyParser
             52 => ReadUsernameBody(),
             86 => ReadPropertyTab(),
             31 => ReadMaterial(),
-            27 => ReadPartitionLight(),
             40 => ReadTransform(doubles: 3),
             41 => ReadTransform(doubles: 7),
             39 => ReadMatrix(),
@@ -343,6 +342,7 @@ internal static class HierarchyParser
             185 => ReadMaterialJson(_reader),
             66 => ReadElementId(),
             70 => ReadStringProperty(),
+            76 => ReadTextProperty(),
             _ => throw new InvalidOperationException($"class {classId} has no body reader"),
         };
 
@@ -430,9 +430,12 @@ internal static class HierarchyParser
 
             // A shared light takes only the two words of its back-reference.
             int lightCount = _reader.ReadCount(8);
-            for (int i = 0; i < lightCount; i++)
+            int light = 0;
+            object ReadLight(int _) => ReadPartitionLight(hasFollowingLight: light + 1 < lightCount);
+            Func<int, object> readLight = ReadLight;
+            for (; light < lightCount; light++)
             {
-                _reader.ReadPointer(PartitionLightClasses, _readBody, allowNull: false);
+                _reader.ReadPointer(PartitionLightClasses, readLight, allowNull: false);
             }
 
             SkipDoubles(3);
@@ -451,7 +454,7 @@ internal static class HierarchyParser
             _reader.ReadInt32();
         }
 
-        private object ReadPartitionLight()
+        private object ReadPartitionLight(bool hasFollowingLight)
         {
             if (_reader.ReadInt32() != 1)
             {
@@ -459,7 +462,8 @@ internal static class HierarchyParser
             }
 
             // A built-in light has a selector. A light with an asset has a class-185 object in its place.
-            if (_reader.PeekInt32() is 0 or 1)
+            bool hasAsset = _reader.PeekInt32() is not (0 or 1);
+            if (!hasAsset)
             {
                 _reader.ReadInt32();
             }
@@ -468,7 +472,14 @@ internal static class HierarchyParser
                 _reader.ReadPointer(ExtraClasses, _readBody, allowNull: false, allowBackReference: false);
             }
 
-            SkipDoubles(13);
+            SkipDoubles(12);
+            // The short form is identified by the next new light's header and its new asset pointer.
+            int next = _reader.Next;
+            if (!hasAsset || !hasFollowingLight || !_reader.NextWordsAre([next, 27, 1, next + 1, 185]))
+            {
+                _reader.ReadDouble();
+            }
+
             return Dropped;
         }
 
@@ -606,9 +617,18 @@ internal static class HierarchyParser
             return SingleProperty(key, 4, value);
         }
 
-        private static NwcPropertyTab SingleProperty(Username key, int valueType, string? value, long? intValue = null)
+        // Class 76 keeps its optional label and its text value in separate strings.
+        private NwcPropertyTab ReadTextProperty()
         {
-            string name = key.Display ?? "";
+            string? label = _reader.ReadString();
+            var key = ReadUsername();
+            _reader.ReadInt32();
+            return SingleProperty(key, 4, _reader.ReadString(), label: label);
+        }
+
+        private static NwcPropertyTab SingleProperty(Username key, int valueType, string? value, long? intValue = null, string? label = null)
+        {
+            string name = label ?? key.Display ?? "";
             var record = new NwcPropertyRecord
             {
                 FirstInt = key.Id,
@@ -627,7 +647,7 @@ internal static class HierarchyParser
         // The DWG form inserts a username and a zero word before its fourteen doubles.
         private Material ReadMaterial()
         {
-            var material = new Material(_reader.ReadString());
+            var material = new Material(_reader.ReadString(replaceEncodedSurrogates: true));
             if (_reader.NextIsPointer(52))
             {
                 ReadUsername();
@@ -821,12 +841,13 @@ internal static class HierarchyParser
         // Class 200: [str name][i32 X][i32 Y] followed by an inline or shared class-185 asset.
         private object ReadExtra()
         {
-            _reader.ReadString();
-            _reader.ReadInt32();
-            _reader.ReadInt32();
+            string? name = _reader.ReadString();
+            int x = _reader.ReadInt32();
+            int y = _reader.ReadInt32();
             if (_sharedNodes?.TryReadMaterial(_reader, out _) != true)
             {
-                _reader.ReadPointer(ExtraClasses, _readBody, allowNull: false);
+                // A DWG cache can leave the implicit ByLayer material's asset empty.
+                _reader.ReadPointer(ExtraClasses, _readBody, allowNull: name == "ByLayer" && x == 0 && y == 0);
             }
 
             return Dropped;

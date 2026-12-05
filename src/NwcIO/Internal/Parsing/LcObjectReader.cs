@@ -60,6 +60,27 @@ internal sealed class LcObjectReader
         return reference.Body is not null && reference.ClassId == classId;
     }
 
+    public bool NextWordsAre(ReadOnlySpan<int> words)
+    {
+        var remaining = _data.AsSpan(Position);
+        if (words.Length > remaining.Length / sizeof(int))
+        {
+            return false;
+        }
+
+        foreach (int word in words)
+        {
+            if (BinaryPrimitives.ReadInt32LittleEndian(remaining) != word)
+            {
+                return false;
+            }
+
+            remaining = remaining[sizeof(int)..];
+        }
+
+        return true;
+    }
+
     public int ReadInt32() => BinaryPrimitives.ReadInt32LittleEndian(Take(4, "i32"));
 
     public float ReadSingle() => BinaryPrimitives.ReadSingleLittleEndian(Take(4, "f32"));
@@ -77,7 +98,7 @@ internal sealed class LcObjectReader
     }
 
     /// <summary>[len][UTF-8 bytes][zero pad to 4]; a length of -1 is null.</summary>
-    public string? ReadString()
+    public string? ReadString(bool replaceEncodedSurrogates = false)
     {
         int length = ReadInt32();
         if (length == -1)
@@ -88,12 +109,31 @@ internal sealed class LcObjectReader
         int start = Position;
         SkipPadded(length);
         var bytes = _data.AsSpan(start, length);
-        if (!Utf8.IsValid(bytes))
+        if (Utf8.IsValid(bytes))
         {
-            throw Fail("string is not valid UTF-8");
+            return Encoding.UTF8.GetString(bytes);
         }
 
-        return Encoding.UTF8.GetString(bytes);
+        if (replaceEncodedSurrogates)
+        {
+            // Some material names contain UTF-16 surrogate code units encoded as three bytes.
+            byte[] repaired = bytes.ToArray();
+            for (int i = 0; i < repaired.Length - 2; i++)
+            {
+                if (repaired[i] == 0xED && repaired[i + 1] is >= 0xA0 and <= 0xBF && repaired[i + 2] is >= 0x80 and <= 0xBF)
+                {
+                    "\uFFFD"u8.CopyTo(repaired.AsSpan(i));
+                    i += 2;
+                }
+            }
+
+            if (Utf8.IsValid(repaired))
+            {
+                return Encoding.UTF8.GetString(repaired);
+            }
+        }
+
+        throw Fail("string is not valid UTF-8");
     }
 
     /// <summary>Skips <paramref name="length"/> bytes and the zero pad after them to a multiple of 4.</summary>

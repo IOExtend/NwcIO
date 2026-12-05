@@ -20,7 +20,8 @@ public sealed class NwcTransform
     /// <summary>
     /// Uniform scale applied before the rotation: world = Scale·R(Rotation)·v + Translation.
     /// A negative value mirrors; world-space consumers must reverse triangle winding.
-    /// For non-uniform or general transforms, see <see cref="Matrix"/> and <see cref="ToMatrix4x4"/>.
+    /// For a parsed general affine transform, this value carries the orientation sign. Use <see cref="Matrix"/>
+    /// or <see cref="ToMatrix4x4"/> for the full transform.
     /// </summary>
     public double Scale { get; init; } = 1.0;
 

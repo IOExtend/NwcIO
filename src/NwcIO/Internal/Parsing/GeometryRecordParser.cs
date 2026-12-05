@@ -264,7 +264,13 @@ internal static class GeometryRecordParser
                 : Array.ConvertAll(Tokens(record, ref pos, p1, cpal, false), k => palette[k]);
         }
 
-        if (cls == 94 ? normals is null : hasUv || normals is not null)
+        bool invalidSlots = cls switch
+        {
+            94 => normals is null,
+            95 => hasUv,
+            _ => hasUv || normals is not null,
+        };
+        if (invalidSlots)
         {
             throw Fail("slot set does not match the class", pos);
         }
