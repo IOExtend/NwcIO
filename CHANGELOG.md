@@ -14,6 +14,7 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 
 - Read line normals, class-76 text properties, short asset lights and additional fragment appearance records. Replace encoded surrogate code units in material names (#291).
 - Open DWG caches whose implicit ByLayer material has an empty asset slot.
+- Read named material selectors and additional fragment appearance trailers. Replace encoded surrogate code units throughout object-graph strings (#291).
 - Read IFC string properties and class-96 point geometry in Navisworks model files. The scene adapter preserves point geometry (#291).
 - Read the scene tree of NWD files that store lights or references to earlier lights in the partition trailer.
 - Open mixed IFC/DWG NWD files with named materials, shared assets, 64-bit properties and CAD text geometry. Preserve CAD annotation text, bounds and placement in the read model.

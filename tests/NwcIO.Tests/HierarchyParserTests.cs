@@ -199,14 +199,15 @@ public class HierarchyParserTests
     }
 
     [Theory]
-    [InlineData(0x80, true)]
-    [InlineData(0x00, false)]
-    public void Read_MaterialNameWithSurrogate_ReplacesOnlyTheSurrogate(int lastByte, bool validSurrogate)
+    [InlineData(0x80, 'B', true)]
+    [InlineData(0x00, 'B', false)]
+    [InlineData(0x80, '\u00FF', false)]
+    public void Read_MaterialNameWithSurrogate_ReplacesOnlyTheSurrogate(int lastByte, char suffixByte, bool validSurrogate)
     {
         byte[] hierarchy = GroupWithLeaf(2, w =>
         {
             w.New(31);
-            w.Int(5).Int(0xB0ED41 | (lastByte << 24)).Int('B');
+            w.Int(5).Int(0xB0ED41 | (lastByte << 24)).Int(suffixByte);
             Doubles(w, 15);
             PropertyTab(w, 1);
         });
@@ -254,6 +255,68 @@ public class HierarchyParserTests
         var nodes = HierarchyParser.Read(hierarchy, "Model");
 
         Assert.Single(nodes[2].Properties);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void Read_Class200Selector_PreservesFollowingPartitionProperty(int selector)
+    {
+        var hierarchy = Begin(roots: [1]);
+        Partition(hierarchy, "P", 1, w => Leaf(w, 3, leaf =>
+        {
+            leaf.New(200);
+            leaf.Str("Finish").Int(0).Int(0).Int(selector);
+            leaf.Null();
+            PropertyTab(leaf, 2);
+        }));
+        var props = new LcGraphWriter();
+        PropertyTab(props, 1);
+
+        var nodes = HierarchyParser.Read(End(hierarchy), "Model", partitionProps: () => [props.ToArray()]);
+
+        Assert.Equal([1, 2], nodes[2].PropertyTabs.Select(tab => tab.Properties.Count));
+    }
+
+    [Fact]
+    public void Read_Class200WithAssetBackReference_PreservesFollowingProperty()
+    {
+        byte[] hierarchy = GroupWithLeaf(3, w =>
+        {
+            w.New(200);
+            w.Str("Finish").Int(0).Int(0);
+            int asset = w.New(185);
+            w.Str("{}").Str(null).Int(0);
+            w.New(200);
+            w.Str("Alternate finish").Int(0).Int(0).Ref(asset);
+            PropertyTab(w, 1);
+        });
+
+        Assert.Single(HierarchyParser.Read(hierarchy, "Model")[2].Properties);
+    }
+
+    [Fact]
+    public void Read_EncodedSurrogates_InNodeAndPartitionProperty()
+    {
+        var hierarchy = Begin(roots: [1]);
+        Group(hierarchy, 1);
+        hierarchy.New(22);
+        hierarchy.Int(5).Int(unchecked((int)0x80B0ED41)).Int('B');
+        Username(hierarchy, "Leaf", "LcTestLeaf");
+        hierarchy.Int(0).Int(0).Int(1).Null();
+
+        var props = new LcGraphWriter();
+        props.New(86);
+        props.Str("Details");
+        int key = Username(props, "Note", "LcNote");
+        props.Int(0).Int(2);
+        props.Ref(key).Int(4).Int(6).Int(unchecked((int)0x80B0ED41)).Int(0xA9C3); // A, encoded low surrogate, é
+        props.Ref(key).Int(4).Str("Following value");
+
+        var leaf = HierarchyParser.Read(End(hierarchy), "Model", partitionProps: () => [props.ToArray()])[2];
+
+        Assert.Equal("A\uFFFDB", leaf.Name);
+        Assert.Equal(["A\uFFFDé", "Following value"], leaf.Properties.Select(p => p.Value));
     }
 
     [Fact]
@@ -327,7 +390,8 @@ public class HierarchyParserTests
 
     [Theory]
     [InlineData("topLevelLeaf", "class 22, which this slot does not allow")]          // root's top-level slot holds a new 22 (observed: 53 or 32 only)
-    [InlineData("extra200Null", "null pointer in a slot that needs an object")]       // class 200 with a null extra
+    [InlineData("extra200NullWithFlags", "null pointer in a slot that needs an object")]
+    [InlineData("extra200UnknownAsset", "back-reference to unknown id 999")]
     public void Read_SlotFamilyDefect_Throws(string defect, string rule) => AssertRule(rule, Defective(defect));
 
     [Fact]
@@ -887,10 +951,15 @@ public class HierarchyParserTests
             w.Int(99).Int(0);
         }),
         "topLevelLeaf" => End(LeafAtTopLevel()),
-        "extra200Null" => GroupWithLeaf(1, w =>
+        "extra200NullWithFlags" => GroupWithLeaf(1, w =>
         {
             w.New(200);
-            w.Str("j").Int(0).Int(0).Null();
+            w.Str("j").Int(1).Int(0).Null();
+        }),
+        "extra200UnknownAsset" => GroupWithLeaf(1, w =>
+        {
+            w.New(200);
+            w.Str("j").Int(0).Int(0).Ref(999);
         }),
         _ => throw new ArgumentOutOfRangeException(nameof(defect)),
     };

@@ -122,10 +122,11 @@ public class FragmentParserTests
         Assert.Equal(FragmentParser.Read(FormatVectors.F1), FragmentParser.Read(BuildF1(variant)));
 
     [Theory]
-    [InlineData(0x61, true)]
-    [InlineData(0x61, false)]
-    [InlineData(0x71, true)]
-    public void Read_AppearanceWithMaterialAsset_ConsumesTrailingWord(int flags, bool useSharedAsset)
+    [InlineData(0x61, true, 0)]
+    [InlineData(0x61, false, 0)]
+    [InlineData(0x61, false, 1)]
+    [InlineData(0x71, true, 0)]
+    public void Read_AppearanceWithMaterialAsset_ConsumesTrailingWord(int flags, bool useSharedAsset, int trailer)
     {
         var shared = new LcGraphWriter().Int(3).Null().Null();
         shared.New(185);
@@ -133,7 +134,7 @@ public class FragmentParserTests
         var table = new SharedNodeTable(shared.ToArray(), readTextures: false);
 
         string variant = useSharedAsset ? "sharedAsset" : "extra185";
-        Assert.Equal(FragmentParser.Read(FormatVectors.F1), FragmentParser.Read(BuildF1(variant, flags), table));
+        Assert.Equal(FragmentParser.Read(FormatVectors.F1), FragmentParser.Read(BuildF1(variant, flags, trailer), table));
         Assert.Throws<InvalidDataException>(() => FragmentParser.Read(BuildF1(variant, flags, appearanceTrailer: 2), table));
     }
 
@@ -142,6 +143,13 @@ public class FragmentParserTests
     {
         Assert.Equal(FragmentParser.Read(FormatVectors.F1),
             FragmentParser.Read(BuildF1("extra185", appearanceFlags: 0x61, appearanceTrailer: null)));
+    }
+
+    [Fact]
+    public void Read_Appearance61BeforeGeometryBackReference_PreservesFragments()
+    {
+        Assert.Equal(FragmentParser.Read(FormatVectors.F1),
+            FragmentParser.Read(BuildF1("extra185", appearanceFlags: 0x61, appearanceTrailer: null, newSecondAppearance: true)));
     }
 
     [Fact]
@@ -159,7 +167,8 @@ public class FragmentParserTests
     }
 
     // The F1 layout documented in FormatVectors; a variant changes the shared class 55 or fragment 1 as its row says.
-    private static byte[] BuildF1(string? variant = null, int? appearanceFlags = null, int? appearanceTrailer = 0, bool inlineGeometryMarker = false)
+    private static byte[] BuildF1(string? variant = null, int? appearanceFlags = null, int? appearanceTrailer = 0,
+        bool inlineGeometryMarker = false, bool newSecondAppearance = false)
     {
         var w = new LcGraphWriter();
         w.Int(2);
@@ -169,7 +178,14 @@ public class FragmentParserTests
         w.Double(10).Double(0).Double(0);
         w.Double(0).Double(0).Double(0).Double(1);
         int appearance = w.New(55);
-        Appearance(w, variant, appearanceFlags, appearanceTrailer);
+        if (newSecondAppearance)
+        {
+            Appearance(w, null, null, null);
+        }
+        else
+        {
+            Appearance(w, variant, appearanceFlags, appearanceTrailer);
+        }
         if (inlineGeometryMarker)
         {
             w.Int(0);
@@ -201,6 +217,11 @@ public class FragmentParserTests
         if (variant == "appearanceNull")
         {
             w.Null();
+        }
+        else if (newSecondAppearance)
+        {
+            w.New(55);
+            Appearance(w, variant, appearanceFlags, appearanceTrailer);
         }
         else
         {

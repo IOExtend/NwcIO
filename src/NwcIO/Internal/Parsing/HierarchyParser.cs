@@ -647,7 +647,7 @@ internal static class HierarchyParser
         // The DWG form inserts a username and a zero word before its fourteen doubles.
         private Material ReadMaterial()
         {
-            var material = new Material(_reader.ReadString(replaceEncodedSurrogates: true));
+            var material = new Material(_reader.ReadString());
             if (_reader.NextIsPointer(52))
             {
                 ReadUsername();
@@ -838,16 +838,20 @@ internal static class HierarchyParser
             return list;
         }
 
-        // Class 200: [str name][i32 X][i32 Y] followed by an inline or shared class-185 asset.
+        // Class 200: [str name][i32 X][i32 Y] followed by an inline or shared asset, or a selector.
         private object ReadExtra()
         {
-            string? name = _reader.ReadString();
+            _reader.ReadString();
             int x = _reader.ReadInt32();
             int y = _reader.ReadInt32();
-            if (_sharedNodes?.TryReadMaterial(_reader, out _) != true)
+            // The selector 1 is followed by a zero in the observed layout. Asset back-references use a nonzero id.
+            if (x == 0 && y == 0 && (_reader.PeekInt32() == 0 || _reader.NextWordsAre([1, 0])))
             {
-                // A DWG cache can leave the implicit ByLayer material's asset empty.
-                _reader.ReadPointer(ExtraClasses, _readBody, allowNull: name == "ByLayer" && x == 0 && y == 0);
+                _reader.ReadInt32();
+            }
+            else if (_sharedNodes?.TryReadMaterial(_reader, out _) != true)
+            {
+                _reader.ReadPointer(ExtraClasses, _readBody, allowNull: false);
             }
 
             return Dropped;
