@@ -193,8 +193,8 @@ internal static class FragmentParser
                 throw _reader.Fail("appearance flag 0x71 has a nonzero trailing word");
             }
 
-            // Flag 0x61 can include a trailing zero. An inline asset can have one before a new geometry pointer.
-            if ((flags == 0x61 && _reader.PeekInt32() == 0) ||
+            // For flag 0x61, a 1 before a new geometry is a trailer. A geometry back-reference uses an earlier id.
+            if ((flags == 0x61 && (_reader.PeekInt32() == 0 || _reader.NextWordsAre([1, _reader.Next, 93]))) ||
                 (newInlineAsset && _reader.NextWordsAre([0, _reader.Next, 93])))
             {
                 _reader.ReadInt32();

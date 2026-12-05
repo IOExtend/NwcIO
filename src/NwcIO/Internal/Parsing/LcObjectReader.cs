@@ -98,7 +98,7 @@ internal sealed class LcObjectReader
     }
 
     /// <summary>[len][UTF-8 bytes][zero pad to 4]; a length of -1 is null.</summary>
-    public string? ReadString(bool replaceEncodedSurrogates = false)
+    public string? ReadString()
     {
         int length = ReadInt32();
         if (length == -1)
@@ -114,23 +114,21 @@ internal sealed class LcObjectReader
             return Encoding.UTF8.GetString(bytes);
         }
 
-        if (replaceEncodedSurrogates)
+        // Some writers store UTF-16 surrogate code units as three-byte sequences in UTF-8 strings.
+        byte[]? repaired = null;
+        for (int i = 0; i < bytes.Length - 2; i++)
         {
-            // Some material names contain UTF-16 surrogate code units encoded as three bytes.
-            byte[] repaired = bytes.ToArray();
-            for (int i = 0; i < repaired.Length - 2; i++)
+            if (bytes[i] == 0xED && bytes[i + 1] is >= 0xA0 and <= 0xBF && bytes[i + 2] is >= 0x80 and <= 0xBF)
             {
-                if (repaired[i] == 0xED && repaired[i + 1] is >= 0xA0 and <= 0xBF && repaired[i + 2] is >= 0x80 and <= 0xBF)
-                {
-                    "\uFFFD"u8.CopyTo(repaired.AsSpan(i));
-                    i += 2;
-                }
+                repaired ??= bytes.ToArray();
+                "\uFFFD"u8.CopyTo(repaired.AsSpan(i));
+                i += 2;
             }
+        }
 
-            if (Utf8.IsValid(repaired))
-            {
-                return Encoding.UTF8.GetString(repaired);
-            }
+        if (repaired is not null && Utf8.IsValid(repaired))
+        {
+            return Encoding.UTF8.GetString(repaired);
         }
 
         throw Fail("string is not valid UTF-8");
