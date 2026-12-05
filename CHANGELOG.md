@@ -7,10 +7,13 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 ### Added
 
 - Read class-104 parametric disks and class-105 cylinder sides as triangle geometry (#291).
+- Read class-17 affine fragment poses, including non-uniform scaling and mirrored placements (#291).
 - Expose the original IFC element identifier as `NwcNode.SourceIfcGlobalId` and `sourceIfcGlobalId` in scene-tree JSON (#291).
 
 ### Fixed
 
+- Read line normals, class-76 text properties, short asset lights and additional fragment appearance records. Replace encoded surrogate code units in material names (#291).
+- Open DWG caches whose implicit ByLayer material has an empty asset slot.
 - Read IFC string properties and class-96 point geometry in Navisworks model files. The scene adapter preserves point geometry (#291).
 - Read the scene tree of NWD files that store lights or references to earlier lights in the partition trailer.
 - Open mixed IFC/DWG NWD files with named materials, shared assets, 64-bit properties and CAD text geometry. Preserve CAD annotation text, bounds and placement in the read model.

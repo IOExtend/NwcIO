@@ -22,7 +22,7 @@ public sealed class NwcMesh
 
     /// <summary>
     /// Unit normal per entry of <see cref="Vertices"/>, local space; null when none stored;
-    /// <see cref="Vector3d.Zero"/> = no normal; world normal = normalize(sign(Scale)·R·n).
+    /// <see cref="Vector3d.Zero"/> = no normal. For an invertible world transform, transform normals by the inverse transpose of its linear part and renormalize.
     /// </summary>
     public IReadOnlyList<Vector3d>? Normals { get; init; }
 

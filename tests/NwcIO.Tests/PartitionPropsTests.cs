@@ -69,6 +69,27 @@ public class PartitionPropsTests
         Assert.Equal("1002", Assert.Single(nodes[3].PropertyTabs).Properties[0].Value);
     }
 
+    [Theory]
+    [InlineData(null, 0)]
+    [InlineData("Custom label", 0x00020000)]
+    public void Read_Class76Root_PreservesTextAndFollowingProperty(string? label, int flags)
+    {
+        var hierarchy = HierarchyParserTests.Begin(roots: [2]);
+        HierarchyParserTests.Partition(hierarchy, "P", 1, w => HierarchyParserTests.Leaf(w, 2, leaf => leaf.Null().Null()));
+        var props = new LcGraphWriter();
+        props.New(76);
+        props.Str(label);
+        HierarchyParserTests.Username(props, "Description", "LcText");
+        props.Int(flags).Str("Some text");
+        HierarchyParserTests.PropertyTab(props, 1);
+
+        var leaf = Read(HierarchyParserTests.End(hierarchy), [props.ToArray()])[2];
+        Assert.Equal(2, leaf.PropertyTabs.Count);
+        var text = Assert.Single(leaf.PropertyTabs[0].Properties);
+        Assert.Equal((label ?? "Description", "LcText", 4, "Some text"), (text.Name, text.InternalName, text.ValueType, text.Value));
+        Assert.Single(leaf.PropertyTabs[1].Properties);
+    }
+
     [Fact]
     public void Read_SharedStoredNode_TakesItsRootsOnce()
     {

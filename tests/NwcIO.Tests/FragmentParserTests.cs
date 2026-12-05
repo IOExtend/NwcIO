@@ -46,6 +46,17 @@ public class FragmentParserTests
     public void Read_NonFiniteTranslationOnlyPose_Throws(double x, double y, double z)
         => AssertRule("pose value is not finite", SyntheticFragments.Build(new Frag(2, new(x, y, z), 1, 2, 4, Rec: 1, TranslationOnly: true)));
 
+    [Theory]
+    [InlineData(48, float.NaN, "pose value is not finite")]
+    [InlineData(60, 1, "class-17 matrix row padding is not zero")]
+    [InlineData(96, 0, "class-17 homogeneous coordinate is not 1")]
+    [InlineData(100, 1, "f64 alignment pad is not zero")]
+    public void Read_InvalidMatrixPose_Throws(int offset, float value, string rule)
+    {
+        var bytes = SyntheticFragments.Build(new Frag(2, Vector3d.Zero, 1, 2, 4, Rec: 1, LinearPose: [2, 0, 0, 0, 3, 0, 0, 0, 4]));
+        AssertRule(rule, FormatVectors.Patched(bytes, offset, BitConverter.GetBytes(value)));
+    }
+
     // Fragment 0 ends at byte 220 and fragment 1 (with its f64 pad) at 304; each later one is 80 bytes: [id][13], D, four ints,
     // a new class-14 pose and two back-references. 150 fragments leave 12,140 bytes after the count: enough for 150 x 80, not 150 x 81.
     [Fact]
@@ -110,6 +121,36 @@ public class FragmentParserTests
     public void Read_AppearanceWithExtraSlot_ReadsLikeF1(string variant) =>
         Assert.Equal(FragmentParser.Read(FormatVectors.F1), FragmentParser.Read(BuildF1(variant)));
 
+    [Theory]
+    [InlineData(0x61, true)]
+    [InlineData(0x61, false)]
+    [InlineData(0x71, true)]
+    public void Read_AppearanceWithMaterialAsset_ConsumesTrailingWord(int flags, bool useSharedAsset)
+    {
+        var shared = new LcGraphWriter().Int(3).Null().Null();
+        shared.New(185);
+        shared.Str(null).Str(null).Int(0);
+        var table = new SharedNodeTable(shared.ToArray(), readTextures: false);
+
+        string variant = useSharedAsset ? "sharedAsset" : "extra185";
+        Assert.Equal(FragmentParser.Read(FormatVectors.F1), FragmentParser.Read(BuildF1(variant, flags), table));
+        Assert.Throws<InvalidDataException>(() => FragmentParser.Read(BuildF1(variant, flags, appearanceTrailer: 2), table));
+    }
+
+    [Fact]
+    public void Read_Appearance61WithoutTrailingWord_PreservesFragments()
+    {
+        Assert.Equal(FragmentParser.Read(FormatVectors.F1),
+            FragmentParser.Read(BuildF1("extra185", appearanceFlags: 0x61, appearanceTrailer: null)));
+    }
+
+    [Fact]
+    public void Read_InlineAssetWithZeroBeforeNewGeometry_PreservesFragments()
+    {
+        Assert.Equal(FragmentParser.Read(FormatVectors.F1),
+            FragmentParser.Read(BuildF1("extra185", appearanceFlags: 0x21, inlineGeometryMarker: true)));
+    }
+
     private static void AssertRule(string rule, byte[] bytes)
     {
         var ex = Assert.Throws<InvalidDataException>(() => FragmentParser.Read(bytes));
@@ -118,7 +159,7 @@ public class FragmentParserTests
     }
 
     // The F1 layout documented in FormatVectors; a variant changes the shared class 55 or fragment 1 as its row says.
-    private static byte[] BuildF1(string? variant = null)
+    private static byte[] BuildF1(string? variant = null, int? appearanceFlags = null, int? appearanceTrailer = 0, bool inlineGeometryMarker = false)
     {
         var w = new LcGraphWriter();
         w.Int(2);
@@ -128,7 +169,12 @@ public class FragmentParserTests
         w.Double(10).Double(0).Double(0);
         w.Double(0).Double(0).Double(0).Double(1);
         int appearance = w.New(55);
-        Appearance(w, variant);
+        Appearance(w, variant, appearanceFlags, appearanceTrailer);
+        if (inlineGeometryMarker)
+        {
+            w.Int(0);
+        }
+
         int geometry = w.New(93);
         w.Float(0).Float(0).Float(0).Float(1).Float(1).Float(0);
         w.Double(0.5).Double(0.5).Double(0);
@@ -166,9 +212,9 @@ public class FragmentParserTests
     }
 
     // Class-55 body: [flags][ptr 54], then [ptr 185 or null] when flags & 32.
-    private static void Appearance(LcGraphWriter w, string? variant)
+    private static void Appearance(LcGraphWriter w, string? variant, int? appearanceFlags, int? appearanceTrailer)
     {
-        w.Int(variant is "extra185" or "extraNull" ? 33 : 1);
+        w.Int(appearanceFlags ?? (variant is "extra185" or "extraNull" ? 33 : 1));
         if (variant == "materialNull")
         {
             w.Null();
@@ -181,7 +227,11 @@ public class FragmentParserTests
             w.Int(0);
         }
 
-        if (variant == "extra185")
+        if (variant == "sharedAsset")
+        {
+            w.Int(2);
+        }
+        else if (variant == "extra185")
         {
             w.New(185);
             w.Str("j").Str("i").Int(0);
@@ -189,6 +239,11 @@ public class FragmentParserTests
         else if (variant == "extraNull")
         {
             w.Null();
+        }
+
+        if (appearanceFlags is 0x61 or 0x71 && appearanceTrailer is int trailer)
+        {
+            w.Int(trailer);
         }
     }
 }
