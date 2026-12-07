@@ -496,9 +496,15 @@ internal static class ModelGraphReader
             }
 
             var record = records[fragment.Record - 1];
-            if (fragment.Bounds != record.Bounds && !(record.IsParametric && EnclosesParametricBounds(fragment.Bounds, record.Bounds)))
+            if (fragment.Bounds != record.Bounds)
             {
-                throw Link(k, "bounding box differs from the record's");
+                bool matches = record.IsParametric
+                    ? EnclosesParametricBounds(fragment.Bounds, record.Bounds)
+                    : record.Indices.Length != 0 && MatchesTriangleBounds(fragment.Bounds, record.Bounds);
+                if (!matches)
+                {
+                    throw Link(k, "bounding box differs from the record's");
+                }
             }
 
             // Text records carry the annotation and its bounds. Their glyph triangles are not in the record.
@@ -507,6 +513,51 @@ internal static class ModelGraphReader
                 throw Link(k, "primitive count differs from the record's");
             }
         }
+    }
+
+    private static bool MatchesTriangleBounds(BoundingBox3d stored, BoundingBox3d actual) =>
+        MatchesAxis(stored.Min.X, stored.Max.X, actual.Min.X, actual.Max.X)
+        && MatchesAxis(stored.Min.Y, stored.Max.Y, actual.Min.Y, actual.Max.Y)
+        && MatchesAxis(stored.Min.Z, stored.Max.Z, actual.Min.Z, actual.Max.Z);
+
+    private static bool MatchesAxis(double storedMin, double storedMax, double actualMin, double actualMax)
+    {
+        if (storedMin == actualMin && storedMax == actualMax)
+        {
+            return true;
+        }
+
+        // A stored symmetric extent may include both faces even when the mesh is flat on only one face.
+        if (actualMin == actualMax && storedMin == -storedMax && (actualMin == storedMin || actualMax == storedMax))
+        {
+            return true;
+        }
+
+        if (WithinFloatSteps((float)storedMin, (float)actualMin, 4)
+            && WithinFloatSteps((float)storedMax, (float)actualMax, 4))
+        {
+            return true;
+        }
+
+        // A small positive residual can lose precision when an axis crossing zero is
+        // rounded as a span. Require the exact negative anchor and cap the drift as
+        // well as the rounded span distance; a very large span cannot mask a bad box.
+        const double singleStepAtOne = 1.0 / (1 << 23);
+        float actualSpan = (float)(actualMax - actualMin);
+        return storedMin == actualMin && actualMin < 0 && storedMax > 0 && actualMax > 0
+            && Math.Abs(storedMax - actualMax) <= singleStepAtOne
+            && float.IsFinite(actualSpan)
+            && WithinFloatSteps((float)(storedMax - storedMin), actualSpan, 1);
+    }
+
+    private static bool WithinFloatSteps(float stored, float actual, int steps) =>
+        Math.Abs(OrderedFloatBits(stored) - OrderedFloatBits(actual)) <= steps;
+
+    private static long OrderedFloatBits(float value)
+    {
+        int bits = BitConverter.SingleToInt32Bits(value);
+        // The signed encodings are reverse-ordered on the negative side of zero.
+        return bits < 0 ? (long)int.MinValue - bits : bits;
     }
 
     // Parametric primitives may have conservative fragment boxes stored with single-precision rounding.

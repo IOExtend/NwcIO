@@ -302,6 +302,93 @@ public class ModelGraphReaderTests
         }
     }
 
+    [Theory]
+    [InlineData(-5, false)]
+    [InlineData(-4, true)]
+    [InlineData(2, true)]
+    [InlineData(4, true)]
+    [InlineData(5, false)]
+    public void Open_TriangleBounds_AllowOnlyMeasuredFloatRounding(int steps, bool valid)
+    {
+        float maxX = BitConverter.Int32BitsToSingle(BitConverter.SingleToInt32Bits(1.0f) + steps);
+        byte[] fragments = FormatVectors.F1;
+        BinaryPrimitives.WriteSingleLittleEndian(fragments.AsSpan(200), maxX);
+        using var file = new MemoryStream(SyntheticNwcFile.Build(FormatVectors.H1, fragments, [FormatVectors.R1], [120]));
+
+        if (!valid)
+        {
+            Assert.Contains("bounding box differs", Assert.Throws<InvalidDataException>(() => NwcDocument.Open(file)).Message);
+            return;
+        }
+
+        var doc = NwcDocument.Open(file);
+        Assert.All(doc.Meshes, mesh => Assert.Equal(1.0, mesh.Vertices.Max(v => v.X)));
+    }
+
+    [Theory]
+    [InlineData(0.0f, 100000000.0f, 1.0f, 100000000.0f, false)]
+    [InlineData(0.0f, 100000000.0f, -1.0f, 100000000.0f, false)]
+    [InlineData(-100000000.0f, 1.0f, -100000000.0f, 2.0f, false)]
+    // Plant-Walk fragment 320, Y: the min is exact and the max is a small positive residual.
+    [InlineData(-0.49049997329711914f, 0.009499967098236084f, -0.49049997329711914f, 0.00950000062584877f, true)]
+    [InlineData(-0.49049997329711914f, 0.009499967098236084f, -0.49049997329711914f, 0.0095002f, false)]
+    public void Open_TriangleBounds_ValidateEachEndpoint(
+        float actualMin, float actualMax, float storedMin, float storedMax, bool valid)
+    {
+        byte[] geometry = FormatVectors.R1;
+        // The four R1 vertices have only two X coordinates (0 and 1).
+        for (int offset = 24; offset <= 60; offset += 12)
+        {
+            var x = geometry.AsSpan(offset);
+            BinaryPrimitives.WriteSingleLittleEndian(x,
+                BinaryPrimitives.ReadSingleLittleEndian(x) == 0 ? actualMin : actualMax);
+        }
+        byte[] fragments = FormatVectors.F1;
+        BinaryPrimitives.WriteSingleLittleEndian(fragments.AsSpan(188), storedMin);
+        BinaryPrimitives.WriteSingleLittleEndian(fragments.AsSpan(200), storedMax);
+        using var file = new MemoryStream(SyntheticNwcFile.Build(FormatVectors.H1, fragments, [geometry], [geometry.Length]));
+
+        if (!valid)
+        {
+            Assert.Contains("bounding box differs", Assert.Throws<InvalidDataException>(() => NwcDocument.Open(file)).Message);
+            return;
+        }
+
+        var doc = NwcDocument.Open(file);
+        Assert.All(doc.Meshes, mesh =>
+        {
+            Assert.Equal((double)actualMin, mesh.Vertices.Min(v => v.X));
+            Assert.Equal((double)actualMax, mesh.Vertices.Max(v => v.X));
+        });
+    }
+
+    [Theory]
+    [InlineData(-0.25f, 0.25f, true)]
+    [InlineData(0.25f, 0.25f, true)]
+    [InlineData(0.0f, 0.25f, false)]
+    [InlineData(-0.25f, 0.5f, false)]
+    public void Open_TriangleBounds_AllowASymmetricBoxOnlyForAPlaneOnItsFace(float z, float maxZ, bool valid)
+    {
+        byte[] geometry = FormatVectors.R1;
+        for (int offset = 32; offset <= 68; offset += 12)
+        {
+            BinaryPrimitives.WriteSingleLittleEndian(geometry.AsSpan(offset), z);
+        }
+        byte[] fragments = FormatVectors.F1;
+        BinaryPrimitives.WriteSingleLittleEndian(fragments.AsSpan(196), -0.25f);
+        BinaryPrimitives.WriteSingleLittleEndian(fragments.AsSpan(208), maxZ);
+        using var file = new MemoryStream(SyntheticNwcFile.Build(FormatVectors.H1, fragments, [geometry], [geometry.Length]));
+
+        if (!valid)
+        {
+            Assert.Contains("bounding box differs", Assert.Throws<InvalidDataException>(() => NwcDocument.Open(file)).Message);
+            return;
+        }
+
+        var doc = NwcDocument.Open(file);
+        Assert.All(doc.Meshes, mesh => Assert.All(mesh.Vertices, vertex => Assert.Equal((double)z, vertex.Z)));
+    }
+
     // F1 edits through FormatVectors.Patched (link rules) and file-level defects
     [Theory]
     [InlineData("seqDecreasing", "fragment 1: seq is less than the previous fragment's")]  // F1 int@36 = 3, int@284 = 2: both leaves
