@@ -156,10 +156,12 @@ internal static class ModelGraphReader
                 throw new InvalidDataException($"{FragmentsSegment}: fragments without geometry");
             }
 
-            var records = await GeometrySegmentReader.ReadAsync(segments.GeometryChunks, segments.Toc, cancellationToken).ConfigureAwait(false);
+            // Some geometry-only caches have a packed TOC, four-byte-aligned records and literal triangle indices.
+            var (records, compact) = await GeometrySegmentReader.ReadAsync(segments.GeometryChunks, segments.Toc, cancellationToken,
+                allowCompact: segments.Hierarchy is null && segments.Fragments is not null).ConfigureAwait(false);
             Fragment[] fragments = segments.Fragments is null ? [] : FragmentParser.Read(await segments.Fragments.GetDataAsync().ConfigureAwait(false),
-                sharedNodes, readTextures);
-            CheckLinks(fragments, records, preorder);
+                sharedNodes, readTextures, compact);
+            CheckLinks(fragments, records, compact ? null : preorder, compact);
             object? elementKey = null;
             for (int k = 0; k < fragments.Length; k++)
             {
@@ -184,7 +186,7 @@ internal static class ModelGraphReader
                 {
                     // Meshes of one record share its arrays: it is decoded once.
                     var record = records[fragment.Record - 1];
-                    var leaf = preorder?[fragment.Seq];
+                    var leaf = compact ? null : preorder?[fragment.Seq];
                     // Seq never decreases, so the fragments of one leaf are consecutive; a new object keeps keys apart across documents.
                     elementKey = k > 0 && fragment.Seq == fragments[k - 1].Seq ? elementKey : new object();
                     var mesh = new NwcMesh
@@ -207,7 +209,7 @@ internal static class ModelGraphReader
                         Node = leaf,
                         ElementKey = elementKey,
 
-                        Material = options.ReadMaterials && (leaf is not null || fragment.Look.DiffuseTexturePath is not null)
+                        Material = options.ReadMaterials && (compact || leaf is not null || fragment.Look.DiffuseTexturePath is not null)
                             ? MaterialOf(leaf?.MaterialName, fragment.Look, references, materialsByKey, materials) : null,
                     };
                     meshes.Add(mesh);
@@ -455,11 +457,21 @@ internal static class ModelGraphReader
     private static long EndOf(LcRawStream stream) => stream.FileOffset + stream.CompressedLength;
 
     // The links of docs/format-notes.md §2.2, §2.4 and §2.5, all checked before any mesh or transform is built.
-    private static void CheckLinks(Fragment[] fragments, GeometryRecord[] records, IReadOnlyList<NwcNode>? preorder)
+    private static void CheckLinks(Fragment[] fragments, GeometryRecord[] records, IReadOnlyList<NwcNode>? preorder, bool compact)
     {
+        if (compact && fragments.Length != records.Length)
+        {
+            throw new InvalidDataException($"{FragmentsSegment}: compact fragment count differs from the geometry record count");
+        }
+
         for (int k = 0; k < fragments.Length; k++)
         {
             var fragment = fragments[k];
+            if (compact && (fragment.Seq != k || fragment.Record != k + 1 || fragment.PrimitiveCount != 0))
+            {
+                throw Link(k, "compact fragment does not match the record order or has a stored primitive count");
+            }
+
             if (k > 0 && fragment.Seq < fragments[k - 1].Seq)
             {
                 throw Link(k, "seq is less than the previous fragment's");
@@ -490,7 +502,7 @@ internal static class ModelGraphReader
             }
 
             // Text records carry the annotation and its bounds. Their glyph triangles are not in the record.
-            if (record.Text is null && fragment.PrimitiveCount != record.PrimitiveCount)
+            if (!compact && record.Text is null && fragment.PrimitiveCount != record.PrimitiveCount)
             {
                 throw Link(k, "primitive count differs from the record's");
             }
