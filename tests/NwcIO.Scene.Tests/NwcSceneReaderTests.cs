@@ -208,6 +208,48 @@ public sealed class NwcSceneReaderTests
         Assert.Equal(10.0, Assert.Single(doc.Levels).Elevation!.Value, precision: 6);
     }
 
+    [Fact]
+    public void Read_RevitLevelsScansParameterTabsOnceBeforeBuildingPropertySets()
+    {
+        using var input = new MemoryStream(RevitSample.Build());
+        var document = NwcDocument.Open(input);
+        var properties = new CountingProperties(
+            new NwcPropertyRecord
+            {
+                FirstInt = 1, Tag = 52, Class = "Parameters", Name = "Id",
+                InternalName = "LcRevitPropertyElementId", ValueType = 2, Value = "311",
+            },
+            new NwcPropertyRecord
+            {
+                FirstInt = 2, Tag = 52, Class = "Parameters", Name = "Elevation",
+                InternalName = "lcldrevit_parameter_-1007102", ValueType = 6, Value = "0",
+            });
+        document.RootNode!.PropertyTabs.Add(new NwcPropertyTab
+        {
+            Name = "Parameters", InternalName = "LcRevitData_Parameter", Properties = properties,
+        });
+
+        var scene = NwcSceneReader.Read(document, new() { ModelKey = "levels" }).Document;
+
+        Assert.Equal(3.0, Assert.Single(scene.Levels).Elevation!.Value, precision: 6);
+        Assert.Equal(2, properties.Enumerations);
+    }
+
+    private sealed class CountingProperties(params NwcPropertyRecord[] records) : IReadOnlyList<NwcPropertyRecord>
+    {
+        public int Enumerations { get; private set; }
+        public int Count => records.Length;
+        public NwcPropertyRecord this[int index] => records[index];
+
+        public IEnumerator<NwcPropertyRecord> GetEnumerator()
+        {
+            Enumerations++;
+            return ((IEnumerable<NwcPropertyRecord>)records).GetEnumerator();
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     [Theory]   // the second case has a grid, which only a Revit file reads
     [InlineData(-2000023)]
     [InlineData(-2000220)]

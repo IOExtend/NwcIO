@@ -277,8 +277,8 @@ public static partial class NwcSceneReader
         }
 
         bool revit = document.IsRevitSource;
-        var levelElementIds = revit ? LevelElementIds(root) : [];
-        var levelElevations = revit ? LevelElevations(root, metresPerUnit) : new Dictionary<string, double>(StringComparer.Ordinal);
+        (HashSet<string> levelElementIds, Dictionary<string, double> levelElevations) =
+            revit ? ReadLevels(root, metresPerUnit) : ([], new(StringComparer.Ordinal));
         int elementCount = 0;
         int leavesOutsideElements = 0;
         int elementsWithGeometry = 0;
@@ -605,14 +605,11 @@ public static partial class NwcSceneReader
             .Select(p => p.Value)
             .FirstOrDefault(v => v is not null && levelElementIds.Contains(v));
 
-    private static Dictionary<string, double> LevelElevations(NwcNode root, double? metresPerUnit)
+    // Read the level IDs and elevations together while the parameter tab is in the reader's cache.
+    private static (HashSet<string> Ids, Dictionary<string, double> Elevations) ReadLevels(NwcNode root, double? metresPerUnit)
     {
-        var result = new Dictionary<string, double>(StringComparer.Ordinal);
-        if (metresPerUnit is not double metres)
-        {
-            return result;
-        }
-
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        var elevations = new Dictionary<string, double>(StringComparer.Ordinal);
         var pending = new Stack<NwcNode>();
         pending.Push(root);
         while (pending.TryPop(out var node))
@@ -626,13 +623,19 @@ public static partial class NwcSceneReader
 
                 string? id = null;
                 double? elevation = null;
+                bool isLevel = false;
                 foreach (var property in tab.Properties)
                 {
                     if (property.InternalName == "LcRevitPropertyElementId" && property.Value is { } value)
                     {
                         id = value;
                     }
-                    else if (property.InternalName == "lcldrevit_parameter_-1007102" &&
+                    else if (property.InternalName == "LcRevitPropertyElementCategoryId" && property.Value == "-2000240")
+                    {
+                        isLevel = true;
+                    }
+                    else if (metresPerUnit is not null &&
+                             property.InternalName == "lcldrevit_parameter_-1007102" &&
                              property.ValueType == 6 &&
                              double.TryParse(property.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed))
                     {
@@ -640,9 +643,17 @@ public static partial class NwcSceneReader
                     }
                 }
 
-                if (id is not null && elevation is double e && double.IsFinite(e * metres))
+                if (isLevel)
                 {
-                    result[id] = e * metres;
+                    foreach (var property in tab.Properties)
+                    {
+                        if (property.InternalName == "LcRevitPropertyElementId" && property.Value is { } levelId)
+                            ids.Add(levelId);
+                    }
+                }
+                if (id is not null && metresPerUnit is double metres && elevation is double e && double.IsFinite(e * metres))
+                {
+                    elevations[id] = e * metres;
                 }
             }
 
@@ -651,7 +662,7 @@ public static partial class NwcSceneReader
                 pending.Push(child);
             }
         }
-        return result;
+        return (ids, elevations);
     }
 
     // A grid is a line only when it has one line mesh of one segment that is horizontal within 1e-6 m; otherwise it stays an element.
@@ -670,38 +681,6 @@ public static partial class NwcSceneReader
         return Math.Abs(start.Z - end.Z) <= 1e-6
             ? new SceneGridLine { Name = node.Name, Start = start, End = end, Elevation = start.Z }
             : null;
-    }
-
-    // The LcRevitPropertyElementId values of every LcRevitData_Parameter tab of category OST_Levels (-2000240): the element ids of the levels.
-    private static HashSet<string> LevelElementIds(NwcNode root)
-    {
-        var ids = new HashSet<string>(StringComparer.Ordinal);
-        var pending = new Stack<NwcNode>();
-        pending.Push(root);
-        while (pending.TryPop(out var node))
-        {
-            foreach (var tab in node.PropertyTabs)
-            {
-                if (tab.InternalName == "LcRevitData_Parameter"
-                    && tab.Properties.Any(p => p.InternalName == "LcRevitPropertyElementCategoryId" && p.Value == "-2000240"))
-                {
-                    foreach (var p in tab.Properties)
-                    {
-                        if (p.InternalName == "LcRevitPropertyElementId" && p.Value is { } id)
-                        {
-                            ids.Add(id);
-                        }
-                    }
-                }
-            }
-
-            foreach (var child in node.Children)
-            {
-                pending.Push(child);
-            }
-        }
-
-        return ids;
     }
 
     // A layer is a level when its LcRevitId tab holds the element id of a level.
