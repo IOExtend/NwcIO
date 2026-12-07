@@ -484,9 +484,15 @@ internal static class ModelGraphReader
             }
 
             var record = records[fragment.Record - 1];
-            if (fragment.Bounds != record.Bounds && !(record.IsParametric && EnclosesParametricBounds(fragment.Bounds, record.Bounds)))
+            if (fragment.Bounds != record.Bounds)
             {
-                throw Link(k, "bounding box differs from the record's");
+                bool matches = record.IsParametric
+                    ? EnclosesParametricBounds(fragment.Bounds, record.Bounds)
+                    : record.Indices.Length != 0 && MatchesTriangleBounds(fragment.Bounds, record.Bounds);
+                if (!matches)
+                {
+                    throw Link(k, "bounding box differs from the record's");
+                }
             }
 
             // Text records carry the annotation and its bounds. Their glyph triangles are not in the record.
@@ -495,6 +501,32 @@ internal static class ModelGraphReader
                 throw Link(k, "primitive count differs from the record's");
             }
         }
+    }
+
+    private static bool MatchesTriangleBounds(BoundingBox3d stored, BoundingBox3d actual) =>
+        MatchesAxis(stored.Min.X, stored.Max.X, actual.Min.X, actual.Max.X)
+        && MatchesAxis(stored.Min.Y, stored.Max.Y, actual.Min.Y, actual.Max.Y)
+        && MatchesAxis(stored.Min.Z, stored.Max.Z, actual.Min.Z, actual.Max.Z);
+
+    private static bool MatchesAxis(double storedMin, double storedMax, double actualMin, double actualMax)
+    {
+        if (storedMin == actualMin && storedMax == actualMax)
+        {
+            return true;
+        }
+
+        // A stored symmetric extent may include both faces even when the mesh is flat on only one face.
+        if (actualMin == actualMax && storedMin == -storedMax && (actualMin == storedMin || actualMax == storedMax))
+        {
+            return true;
+        }
+
+        // The independently stored f32 bounds and vertex extremes can differ by a few representable steps.
+        float magnitude = (float)Math.Max(Math.Abs(actualMin), Math.Abs(actualMax));
+        float next = MathF.BitIncrement(magnitude);
+        double ulp = float.IsFinite(next) ? next - magnitude : magnitude - MathF.BitDecrement(magnitude);
+        double tolerance = 4 * ulp;
+        return Math.Abs(storedMin - actualMin) <= tolerance && Math.Abs(storedMax - actualMax) <= tolerance;
     }
 
     // Parametric primitives may have conservative fragment boxes stored with single-precision rounding.
