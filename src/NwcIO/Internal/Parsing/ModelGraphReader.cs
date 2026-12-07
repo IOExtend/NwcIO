@@ -192,6 +192,7 @@ internal static class ModelGraphReader
                         Id = k,
                         Name = $"Mesh_{k}",
                         Vertices = record.Vertices,
+                        HasReadOnlyVectorStorage = record.HasReadOnlyVectorStorage,
                         Indices = record.Indices,
                         Normals = record.Normals,
                         TexCoords = record.TexCoords,

@@ -13,6 +13,7 @@ internal sealed class GeometryRecord
     public required bool IsLines { get; init; }
     public bool IsPoints { get; init; }
     public bool IsParametric { get; init; }
+    public bool HasReadOnlyVectorStorage { get; init; }
     public string? Text { get; init; }
     public int? TextStyleIndex { get; init; }
 
@@ -283,6 +284,7 @@ internal static class GeometryRecordParser
             {
                 IsLines = false,
                 IsPoints = true,
+                HasReadOnlyVectorStorage = true,
                 Vertices = vertices,
                 Indices = [],
                 LineIndices = [],
@@ -397,6 +399,7 @@ internal static class GeometryRecordParser
         return new GeometryRecord
         {
             IsLines = lines,
+            HasReadOnlyVectorStorage = true,
             Vertices = vertices,
             Indices = indices.Length > 0 && p1 <= ushort.MaxValue + 1
                 ? new NarrowIndices(Array.ConvertAll(indices, i => (ushort)i))

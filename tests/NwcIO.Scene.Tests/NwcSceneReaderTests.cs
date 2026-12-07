@@ -573,6 +573,29 @@ public sealed class NwcSceneReaderTests
     }
 
     [Fact]
+    public void Read_ReaderOwnedVectors_ReuseStorageAndPreserveValues()
+    {
+        var geometry = Assert.Single(Scene(RevitSample.Build()).Document.Geometries, g => g.Topology == SceneTopology.Triangles);
+        Assert.IsNotType<Vector3d[]>(geometry.Vertices);
+        Assert.IsNotType<Vector3d[]>(geometry.Normals);
+        Assert.Equal([new Vector3d(0, 0, 0), new(0.3048, 0, 0), new(0, 0.3048, 0), new(0.3048, 0.3048, 0)], geometry.Vertices);
+        Assert.All(geometry.Normals!, normal => Assert.Equal(new Vector3d(0, 0, 1), normal));
+    }
+
+    [Fact]
+    public void Read_CallerOwnedVectors_KeepAnIndependentScene()
+    {
+        NwcIO.Model.Vector3d[] vertices = [new(0, 0, 0), new(1, 0, 0), new(0, 1, 0)];
+        NwcIO.Model.Vector3d[] normals = [new(0, 0, 1), new(0, 0, 1), new(0, 0, 1)];
+        var mesh = new NwcMesh { Id = 0, Vertices = vertices, Indices = [0, 1, 2], Normals = normals };
+        var geometry = Assert.Single(SceneOf(mesh).Document.Geometries);
+        vertices[1] = new(7, 0, 0);
+        normals[1] = new(1, 0, 0);
+        Assert.Equal(new Vector3d(0.3048, 0, 0), geometry.Vertices[1]);
+        Assert.Equal(new Vector3d(0, 0, 1), geometry.Normals![1]);
+    }
+
+    [Fact]
     public void Read_ZeroNormals_AreAveragedFromTheTriangles()
     {
         // two triangles of a unit square in z = 0, CCW seen from +Z; vertex 3 stores no normal

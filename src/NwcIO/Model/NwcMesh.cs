@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Text.Json.Serialization;
 
 namespace NwcIO.Model;
 
@@ -13,6 +14,10 @@ public sealed class NwcMesh
 
     /// <summary>Vertex positions in local mesh space.</summary>
     public required IReadOnlyList<Vector3d> Vertices { get; init; }
+
+    /// <summary>Whether the reader owns the position and normal storage and callers can safely share those lists.</summary>
+    [JsonIgnore]
+    public bool HasReadOnlyVectorStorage { get; internal init; }
 
     /// <summary>
     /// Triangle vertex index triplets (0-based indexing into <see cref="Vertices"/>).

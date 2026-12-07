@@ -1,5 +1,7 @@
+using System.Collections;
 using IOScene;
 using NwcIO.Model;
+using NwcVector3d = NwcIO.Model.Vector3d;
 using Vector3d = IOScene.Vector3d;
 using RgbaColor = IOScene.RgbaColor;
 
@@ -113,8 +115,10 @@ public static partial class NwcSceneReader
     private static List<(int Id, RgbaColor? Color)> AddGeometries(SceneDocument scene, NwcMesh mesh, object key, double metresPerUnit, List<SceneDiagnostic> diagnostics)
     {
         var result = new List<(int Id, RgbaColor? Color)>();
-        Vector3d[] vertices = [.. mesh.Vertices.Select(v => new Vector3d(v.X * metresPerUnit, v.Y * metresPerUnit, v.Z * metresPerUnit))];
-        if (mesh.IsPointSet && vertices.Length > 0)
+        IReadOnlyList<Vector3d> vertices = mesh.HasReadOnlyVectorStorage
+            ? new GeometryVectors(mesh.Vertices, metresPerUnit)
+            : mesh.Vertices.Select(v => new Vector3d(v.X * metresPerUnit, v.Y * metresPerUnit, v.Z * metresPerUnit)).ToArray();
+        if (mesh.IsPointSet && vertices.Count > 0)
         {
             int id = scene.Geometries.Count + 1;
             scene.Geometries.Add(new SceneGeometry { Id = id, Topology = SceneTopology.Points, Vertices = vertices });
@@ -211,11 +215,16 @@ public static partial class NwcSceneReader
     }
 
     // The stored normals with each (0,0,0) replaced by the area-weighted average of the incident triangles' normals; null without stored normals.
-    private static Vector3d[]? Normals(NwcMesh mesh)
+    private static IReadOnlyList<Vector3d>? Normals(NwcMesh mesh)
     {
         if (mesh.Normals is not { } stored)
         {
             return null;
+        }
+
+        if (mesh.HasReadOnlyVectorStorage && !stored.Contains(NwcVector3d.Zero))
+        {
+            return new GeometryVectors(stored, 1);
         }
 
         Vector3d[] normals = [.. stored.Select(n => new Vector3d(n.X, n.Y, n.Z))];
@@ -246,5 +255,20 @@ public static partial class NwcSceneReader
         }
 
         return normals;
+    }
+
+    private sealed class GeometryVectors(IReadOnlyList<NwcVector3d> source, double scale) : IReadOnlyList<Vector3d>
+    {
+        public int Count => source.Count;
+        public Vector3d this[int index] => Convert(source[index]);
+
+        private Vector3d Convert(NwcVector3d p) => new(p.X * scale, p.Y * scale, p.Z * scale);
+
+        public IEnumerator<Vector3d> GetEnumerator()
+        {
+            foreach (var point in source) yield return Convert(point);
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 }
