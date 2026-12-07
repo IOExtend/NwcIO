@@ -22,7 +22,7 @@ internal static class SyntheticNwcFile
     /// zlib stream with a (0,0) entry named exactly its name. Section 1: the header line + zlib(directory); model entries are
     /// named <paramref name="namePrefix"/> + segment name, with absolute offsets, (0,0) for single streams and (4, b) for geometry.
     /// <paramref name="editDirectory"/> runs on the entries before the directory is written; <paramref name="section1"/>, when set,
-    /// is written as section 1's one stream in place of the directory. Non-empty <paramref name="partitionProps"/> are written before
+    /// is written as section 1's one stream in place of the directory. Non-null <paramref name="partitionProps"/> are written before
     /// the hierarchy as [i32 0] + zlib(stream)... + zlib(TOC), TOC = [i32 k][k x i32 compressed size] zero-padded to 8 and replaced by
     /// <paramref name="editPropsToc"/> before compression, with a (4, b) entry.
     /// </summary>
@@ -77,7 +77,7 @@ internal static class SyntheticNwcFile
 
         void PropsSegment()
         {
-            if (partitionProps is null || partitionProps.Count == 0)
+            if (partitionProps is null)
             {
                 return;
             }

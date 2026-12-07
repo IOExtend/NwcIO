@@ -803,6 +803,66 @@ public class HierarchyParserTests
         Assert.InRange(allocated, 0, 16 << 20);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Open_ImplicitRootWithoutPropertyCounts_KeepsConsecutivePartitions(bool emptyToc)
+    {
+        var w = new LcGraphWriter();
+        w.ImplicitRoot();
+        w.Int(2);
+        Partition(w, "First", 1, children => Leaf(children, 1, leaf => PropertyTab(leaf, 1)));
+        Partition(w, "Second", 0, _ => { });
+
+        using var file = new MemoryStream(SyntheticNwcFile.Build(End(w), null, [], [],
+            partitionProps: emptyToc ? [] : null));
+        var root = NwcDocument.Open(file).RootNode!;
+
+        Assert.Equal(["First", "Second"], root.Children.Select(node => node.Name));
+        Assert.Single(Assert.Single(root.Children[0].Children).Properties);
+    }
+
+    [Fact]
+    public void Read_RegularPropertyCountsTakePrecedenceWhenHeaderMatchesLegacyPrefix()
+    {
+        int[] counts = [2, 101, 32, .. new int[97]];
+        int total = counts.Sum();
+        var w = Begin(k: counts.Length, roots: counts);
+        Partition(w, "Modern", 1, children => Leaf(children, total, leaf =>
+        {
+            for (int i = 0; i < total; i++) leaf.Null();
+        }));
+        var streams = counts.Select(count =>
+        {
+            var props = new LcGraphWriter();
+            for (int i = 0; i < count; i++) PropertyTab(props, 1);
+            return props.ToArray();
+        }).ToArray();
+
+        var leaf = HierarchyParser.Read(End(w), "Model", partitionProps: () => streams)[2];
+
+        Assert.Equal(total, leaf.Properties.Count);
+    }
+
+    [Fact]
+    public void Read_InlineLegacyAsset_KeepsFollowingNodeProperty()
+    {
+        var data = GroupWithLeaf(2, w =>
+        {
+            w.New(200);
+            w.Str("appearance").Int(0).Int(0);
+            w.New(182);
+            w.Str("library").Str("material").Int(0).Null();
+            w.Int(0).Int(0).Int(0).Int(0); // GUID
+            w.Int(0).Int(0).Int(0).Str("identifier").Str("").Str("description");
+            PropertyTab(w, 1);
+        });
+
+        var leaf = HierarchyParser.Read(data, "Model")[2];
+
+        Assert.Single(leaf.Properties);
+    }
+
     [Fact]
     public void Read_ShortDwgTrailer_LeavesFollowingPartitionPointer()
     {
