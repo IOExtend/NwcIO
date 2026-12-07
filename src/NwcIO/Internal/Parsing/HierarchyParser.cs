@@ -31,12 +31,12 @@ internal static class HierarchyParser
 
     private static ReadOnlySpan<int> UsernameClasses => [52];
 
-    private static ReadOnlySpan<int> AttributeClasses => [86, 31, 40, 41, 39, 79, 200, 66];
+    private static ReadOnlySpan<int> AttributeClasses => [86, 31, 40, 41, 39, 79, 200, 66, 97];
 
     private static ReadOnlySpan<int> ExtraClasses => [185];
     private static ReadOnlySpan<int> PartitionLightClasses => [27];
 
-    private static ReadOnlySpan<int> PartitionRootClasses => [86, 79, 66, 70, 76];
+    private static ReadOnlySpan<int> PartitionRootClasses => [86, 79, 66, 70, 76, 98];
 
     private static ReadOnlySpan<int> KnownClasses => [53, 22, 32, 52, 86, 31, 40, 41, 39, 79, 200, 185];
 
@@ -343,6 +343,8 @@ internal static class HierarchyParser
             66 => ReadElementId(),
             70 => ReadStringProperty(),
             76 => ReadTextProperty(),
+            97 => ReadLegacyAppearance(),
+            98 => ReadPlaneProperty(),
             _ => throw new InvalidOperationException($"class {classId} has no body reader"),
         };
 
@@ -626,6 +628,49 @@ internal static class HierarchyParser
             return SingleProperty(key, 4, _reader.ReadString(), label: label);
         }
 
+        // Legacy class 98: an unnamed attribute with one named group of vectors (8) and points (9).
+        private NwcPropertyTab ReadPlaneProperty()
+        {
+            int id = _reader.Next - 1;
+            if (_reader.ReadString() is not null || !_reader.NextWordsAre([0, 0, 1]))
+            {
+                throw _reader.Fail("unsupported class-98 plane header");
+            }
+
+            _reader.ReadInt32();
+            _reader.ReadInt32();
+            _reader.ReadInt32();
+            string tab = _reader.ReadString() ?? throw _reader.Fail("class-98 group name is null");
+            int count = _reader.ReadCount(32);
+            var records = new List<NwcPropertyRecord>();
+            for (int i = 0; i < count; i++)
+            {
+                string name = _reader.ReadString() ?? throw _reader.Fail("class-98 field name is null");
+                if (_reader.ReadInt32() is not (8 or 9))
+                {
+                    throw _reader.Fail("class-98 field is not a vector or point");
+                }
+
+                double x = _reader.ReadDouble(), y = _reader.ReadDouble(), z = _reader.ReadDouble();
+                if (!double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(z))
+                {
+                    throw _reader.Fail("class-98 coordinates are not finite");
+                }
+
+                records.Add(new NwcPropertyRecord
+                {
+                    FirstInt = id,
+                    Tag = 98,
+                    Name = name,
+                    Class = tab,
+                    ValueType = 12,
+                    Value = string.Create(CultureInfo.InvariantCulture, $"({x}, {y}, {z})"),
+                });
+            }
+
+            return new NwcPropertyTab { Name = tab, Properties = records };
+        }
+
         private static NwcPropertyTab SingleProperty(Username key, int valueType, string? value, long? intValue = null, string? label = null)
         {
             string name = label ?? key.Display ?? "";
@@ -852,6 +897,40 @@ internal static class HierarchyParser
             }
 
             return list;
+        }
+
+        // Class 97 is a legacy appearance attribute with five counted lists of named groups.
+        private object ReadLegacyAppearance()
+        {
+            _reader.ReadString();
+            if (_reader.ReadInt32() != 0 || _reader.ReadInt32() != 0)
+            {
+                throw _reader.Fail("unsupported class-97 appearance header");
+            }
+
+            for (int list = 0; list < 5; list++)
+            {
+                int groups = _reader.ReadCount(8);
+                for (int group = 0; group < groups; group++)
+                {
+                    _reader.ReadString();
+                    int fields = _reader.ReadCount(12);
+                    for (int field = 0; field < fields; field++)
+                    {
+                        _reader.ReadString();
+                        int type = _reader.ReadInt32();
+                        switch (type)
+                        {
+                            case 3: SkipDoubles(1); break;
+                            case 7: SkipDoubles(3); break;
+                            case 10: _reader.ReadString(); break;
+                            default: throw _reader.Fail($"unsupported class-97 field type {type}");
+                        }
+                    }
+                }
+            }
+
+            return Dropped;
         }
 
         // Class 200: [str name][i32 X][i32 Y] followed by an inline or shared asset, or a selector.

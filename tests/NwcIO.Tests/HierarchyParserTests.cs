@@ -119,6 +119,57 @@ public class HierarchyParserTests
         Assert.Same(leaf.PropertyTabs[0].Properties[0], leaf.Properties[0]);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Read_LegacyAppearance_KeepsFollowingNodeAttributesAndChildren(bool hasGroups)
+    {
+        var w = Begin();
+        w.New(53);
+        w.Str("Assembly");
+        Username(w, "Group", "LcTestGroup");
+        w.Int(0).Int(0).Int(2);
+        w.New(97);
+        w.Str("Legacy appearance").Int(0).Int(0);
+        if (hasGroups)
+        {
+            w.Int(1).Str("image").Int(1).Str("file").Int(10).Str("albedo.png");
+            w.Int(0);
+            w.Int(1).Str("plastic").Int(2);
+            w.Str("roughness").Int(3).Double(0.5);
+            w.Str("colour").Int(7).Double(0.1).Double(0.2).Double(0.3);
+            w.Int(1).Str("layout").Int(1).Str("scale").Int(3).Double(0.25);
+            w.Int(0);
+        }
+        else
+        {
+            w.Int(0).Int(0).Int(0).Int(0).Int(0);
+        }
+
+        Hyperlinks(w);
+        w.Int(1);
+        Leaf(w, 0, _ => { });
+
+        var nodes = HierarchyParser.Read(End(w), "Model");
+        Assert.Equal("a", Assert.Single(nodes[1].Hyperlinks).Name);
+        Assert.Same(nodes[1], nodes[2].Parent);
+    }
+
+    [Fact]
+    public void Read_LegacyAppearance_RejectsAnUnknownFieldType()
+    {
+        var bytes = GroupWithLeaf(1, w =>
+        {
+            w.New(97);
+            w.Str("Legacy appearance").Int(0).Int(0);
+            w.Int(1).Str("group").Int(1).Str("field").Int(99);
+            w.Int(0).Int(0).Int(0).Int(0);
+        });
+
+        var error = Assert.Throws<InvalidDataException>(() => HierarchyParser.Read(bytes, "Model"));
+        Assert.Contains("class-97 field type 99", error.Message);
+    }
+
     [Fact]
     public void Read_ValueType9_IsAString()
     {
