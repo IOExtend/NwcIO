@@ -18,7 +18,7 @@ internal static class GeometrySegmentReader
     public static async ValueTask<(GeometryRecord[] Records, bool Compact)> ReadAsync(
         IReadOnlyList<LcRawStream> chunks, LcRawStream toc, CancellationToken cancellationToken, bool allowCompact = false)
     {
-        var (lengths, compact) = ReadToc(chunks, await toc.GetDataAsync().ConfigureAwait(false), allowCompact);
+        var (lengths, compact, canBeCompact) = ReadToc(chunks, await toc.GetDataAsync().ConfigureAwait(false), allowCompact);
 
         // 16 wins when both widths parse: a file without palettes, or a palette valid under both (docs/format-notes.md §2.6).
         var wide = await TryParseAll(chunks, lengths, 16, compact, cancellationToken).ConfigureAwait(false);
@@ -38,11 +38,22 @@ internal static class GeometrySegmentReader
             return (narrow.Records, false);
         }
 
+        // An unpadded TOC and all its records can already be aligned to eight bytes.
+        // Prefer normal decoding when both layouts fit; only geometry-only caches may try the compact layout.
+        if (canBeCompact)
+        {
+            var fallback = await TryParseAll(chunks, lengths, 16, compact: true, cancellationToken).ConfigureAwait(false);
+            if (fallback.Records is not null)
+            {
+                return (fallback.Records, true);
+            }
+        }
+
         var (index, inner) = narrow.FailedAt > wide.FailedAt ? (narrow.FailedAt, narrow.Error!) : (wide.FailedAt, wide.Error!);
         throw new InvalidDataException($"LcOpNwdGeometry record {index}: {inner.Message}", inner);
     }
 
-    private static (int[] Lengths, bool Compact) ReadToc(IReadOnlyList<LcRawStream> chunks, byte[] toc, bool allowCompact)
+    private static (int[] Lengths, bool Compact, bool CanBeCompact) ReadToc(IReadOnlyList<LcRawStream> chunks, byte[] toc, bool allowCompact)
     {
         if (toc.Length < 8)
         {
@@ -111,7 +122,7 @@ internal static class GeometrySegmentReader
             throw Toc("record lengths do not sum to the inflated chunk length");
         }
 
-        return (lengths, compact);
+        return (lengths, compact, canBeCompact);
     }
 
     // A record inside one chunk stays a slice of it; a crossing record is copied once. Stop at the first invalid record.

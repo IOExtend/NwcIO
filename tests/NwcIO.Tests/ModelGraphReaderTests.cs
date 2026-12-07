@@ -60,6 +60,33 @@ public class ModelGraphReaderTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Open_AlignedCompactTriangle_UsesFallbackOnlyWithoutHierarchy(bool hasHierarchy)
+    {
+        var w = new LcGraphWriter().Int(100).Int(94).Int(101).Int(60).Int(3).Int(9);
+        w.Float(0).Float(0).Float(0).Float(1).Float(0).Float(0).Float(0).Float(1).Float(0);
+        // Both the packed TOC (16 bytes) and the literal triangle record (104 bytes) are 8-byte aligned.
+        w.Int(0).Int(0).Int(0).Int(1).Int(2).Int(1).Int(unchecked((int)0xC0000000)).Int(3);
+        byte[] record = [.. w.ToArray(padTo8: false), 0xF0, 0, 2, 0xF0, 0, 1, 0xF0, 0, 0, 0, 0, 0];
+        byte[] fragments = SyntheticFragments.Build(new Frag(0, new(7, 8, 9), 1, 0, 4, Rec: 1, TranslationOnly: true));
+        using var file = new MemoryStream(SyntheticNwcFile.Build(hasHierarchy ? FormatVectors.H1 : null,
+            fragments[..^4], [record], [record.Length], padGeometryToc: false));
+        var options = new NwcReaderOptions { BuildSceneTree = false };
+        if (hasHierarchy)
+        {
+            var error = Assert.Throws<InvalidDataException>(() => NwcDocument.Open(file, options));
+            Assert.Contains("slot set does not match the class", error.Message);
+            return;
+        }
+
+        var mesh = Assert.Single(NwcDocument.Open(file, options).Meshes);
+        Assert.Equal([2, 1, 0], mesh.Indices);
+        Assert.Equal([new Vector3d(7, 8, 9), new(8, 8, 9), new(7, 9, 9)], mesh.GetWorldVertices());
+        Assert.Null(mesh.Node);
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void Open_Class17Pose_PreservesAffineWorldPlacementAndWinding(bool tree)
