@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Globalization;
 using NwcIO.Internal;
 using NwcIO.Model;
@@ -34,6 +35,7 @@ internal static class HierarchyParser
     private static ReadOnlySpan<int> AttributeClasses => [86, 31, 40, 41, 39, 79, 200, 66];
 
     private static ReadOnlySpan<int> ExtraClasses => [185];
+    private static ReadOnlySpan<int> NodeAssetClasses => [182, 185];
     private static ReadOnlySpan<int> PartitionLightClasses => [27];
 
     private static ReadOnlySpan<int> PartitionRootClasses => [86, 79, 66, 70, 76];
@@ -43,8 +45,8 @@ internal static class HierarchyParser
     /// <param name="includeProperties">False leaves every node's properties empty; the class-86 bodies are still read and checked.</param>
     /// <param name="guids">The <c>LcOpGuidStore</c> table that element indices point into; null is an empty table.</param>
     /// <param name="partitionProps">
-    /// Gives the <c>LcOaPartitionProps</c> root streams, its table of contents excluded; called once, at the first null attribute slot or
-    /// after the hierarchy tail. It returns null, or is null, when the file has no such segment; an empty list is a segment without streams.
+    /// Gives the <c>LcOaPartitionProps</c> root streams, its table of contents excluded. Called at most once to
+    /// distinguish a legacy header or validate the roots. Null means there is no segment; an empty list means no streams.
     /// </param>
     /// <param name="maxExpandedPropertyReferences">Caps the sum of property records and tabs across all node occurrences.</param>
     /// <returns>The nodes in preorder; [0] is the synthetic root (Id 0, Name <paramref name="rootName"/>, Class "Model", Tag 0).</returns>
@@ -58,8 +60,22 @@ internal static class HierarchyParser
         SharedNodeTable? sharedNodes = null)
     {
         guids ??= [];
+        bool withoutPropertyCounts = false;
+        if (data.Length >= 4 * sizeof(int)
+            && BinaryPrimitives.ReadInt32LittleEndian(data) == 100
+            && BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(4)) > 0
+            && BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(8)) == 101
+            && BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(12)) == 32)
+        {
+            // Legacy partition hierarchies can start directly at [root][count][partition pointer].
+            // A regular header with 100 property streams still takes precedence.
+            var roots = partitionProps?.Invoke();
+            withoutPropertyCounts = roots is null;
+            partitionProps = () => roots;
+        }
+
         var (top, total) = new Parser(new LcObjectReader(data, Segment), guids.Count, partitionProps ?? (() => null),
-            maxExpandedPropertyReferences, sharedNodes).ReadStream();
+            maxExpandedPropertyReferences, sharedNodes).ReadStream(withoutPropertyCounts);
         return Expand(top, rootName, total, includeProperties, guids);
     }
 
@@ -299,10 +315,10 @@ internal static class HierarchyParser
             _readBody = ReadBody;
         }
 
-        // [k][k root counts][100][n][n ptr][1], then the zero pad to 8 (docs/format-notes.md §2.2).
-        public (Node[] Top, long Total) ReadStream()
+        // [k][k root counts][100][n][n ptr][1], then the zero pad to 8. Older partition trees omit [k][root counts].
+        public (Node[] Top, long Total) ReadStream(bool withoutPropertyCounts)
         {
-            int k = _reader.ReadCount(4);
+            int k = withoutPropertyCounts ? 0 : _reader.ReadCount(4);
             var rootCounts = new int[k];
             for (int i = 0; i < k; i++)
             {
@@ -339,6 +355,8 @@ internal static class HierarchyParser
             39 => ReadMatrix(),
             79 => ReadHyperlinks(),
             200 => ReadExtra(),
+            182 => LegacyAppearanceAssetParser.ReadAsset(_reader, _readBody),
+            183 => LegacyAppearanceAssetParser.ReadSchema(_reader, _readBody),
             185 => ReadMaterialJson(_reader),
             66 => ReadElementId(),
             70 => ReadStringProperty(),
@@ -865,9 +883,9 @@ internal static class HierarchyParser
             {
                 _reader.ReadInt32();
             }
-            else if (_sharedNodes?.TryReadMaterial(_reader, out _) != true)
+            else if (_reader.NextIsPointer(182) || _sharedNodes?.TryReadMaterial(_reader, out _) != true)
             {
-                _reader.ReadPointer(ExtraClasses, _readBody, allowNull: false);
+                _reader.ReadPointer(NodeAssetClasses, _readBody, allowNull: false);
             }
 
             return Dropped;
