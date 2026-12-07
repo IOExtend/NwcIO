@@ -752,6 +752,40 @@ public class HierarchyParserTests
         Assert.InRange(allocated, 0, 16 << 20);
     }
 
+    [Fact]
+    public void Read_ShortDwgTrailer_LeavesFollowingPartitionPointer()
+    {
+        var w = Begin(n: 2);
+        Partition(w, "First", 0, _ => { }, shortTrailer: true);
+        Partition(w, "Second", 0, _ => { });
+
+        var nodes = HierarchyParser.Read(End(w), "Model");
+
+        Assert.Equal(["First", "Second"], nodes.Skip(1).Select(node => node.Name));
+    }
+
+    [Fact]
+    public void Read_ShortDwgTrailer_LeavesFinalHierarchyMarker()
+    {
+        var w = Begin();
+        Partition(w, "Last", 0, _ => { }, shortTrailer: true);
+
+        var nodes = HierarchyParser.Read(End(w), "Model");
+
+        Assert.Equal("Last", nodes[1].Name);
+    }
+
+    [Fact]
+    public void Read_ShortDwgTrailer_RejectsTruncatedFollowingPointer()
+    {
+        var w = Begin(n: 2);
+        Partition(w, "First", 0, _ => { }, shortTrailer: true);
+        int nextId = w.Next;
+        w.Int(nextId);
+
+        AssertRule("i32 passes the end of the data", w.ToArray(padTo8: false));
+    }
+
     // [k = 1][roots ?? 0][root 100][n = 1], then the top-level partition node (docs/format-notes.md §2.2): an empty string + a class-53
     // body named "P" with no attributes and no children + its trailer.
     internal static byte[] PartitionHierarchy(int[]? roots = null) => End(Partition(Begin(roots: roots), "P", 0, _ => { }));
@@ -770,7 +804,7 @@ public class HierarchyParserTests
     // A class-32 node named after its source file: an empty string, a class-53 body without attributes whose childCount children
     // the callback writes, then the trailer.
     internal static LcGraphWriter Partition(LcGraphWriter w, string name, int childCount, Action<LcGraphWriter> children,
-        int trailerTag = 2, Action<LcGraphWriter>[]? lights = null)
+        int trailerTag = 2, Action<LcGraphWriter>[]? lights = null, bool shortTrailer = false)
     {
         w.New(32);
         w.Str("");
@@ -786,12 +820,12 @@ public class HierarchyParserTests
         }
 
         w.Double(0).Double(0).Double(0).Int(0);
-        w.Str("Loader").Int(448).Int(0).Int(1);
+        w.Str(shortTrailer ? "lcodpdbx0" : "Loader").Int(448).Int(0).Int(1);
         w.Double(0).Double(0).Double(1).Double(0).Double(1).Double(0);
         w.Int(0).Str(null).Int(1).Str("dir/" + name);
         w.Double(0).Double(1).Double(double.Epsilon);
         w.Double(10).Double(20).Double(30).Double(40);
-        return w.Int(1).Int(0);
+        return shortTrailer ? w.Int(0) : w.Int(1).Int(0);
     }
 
     private static void PartitionLight(LcGraphWriter w, int marker = 1, int selector = 0, int? assetClass = null, int tailDoubles = 13)

@@ -450,8 +450,12 @@ internal static class HierarchyParser
             _reader.ReadInt32();
             _reader.ReadString();
             SkipDoubles(7);
-            _reader.ReadInt32();
-            _reader.ReadInt32();
+            // Short DWG trailers have one final word (zero) before the next partition or hierarchy tail.
+            int flags = _reader.ReadInt32();
+            if (flags != 0 || (!_reader.NextWordsAre([_reader.Next, 32]) && !_reader.NextInt32IsEnd(1)))
+            {
+                _reader.ReadInt32();
+            }
         }
 
         private object ReadPartitionLight(bool hasFollowingLight)
