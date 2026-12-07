@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Collections;
 using System.Runtime.ExceptionServices;
 using NwcIO.Internal.Container;
 using NwcIO.Model;
@@ -360,6 +361,9 @@ internal static class ModelGraphReader
             throw new InvalidDataException($"{PartitionPropsSegment}: the table of contents pad is not zero");
         }
 
+        if (!segment.Any(stream => stream.RequiresAsyncRead))
+            return new SynchronousPropertyStreams(segment, k);
+
         var roots = new byte[k][];
         for (int i = 0; i < roots.Length; i++)
         {
@@ -367,6 +371,29 @@ internal static class ModelGraphReader
         }
 
         return roots;
+    }
+
+    // PartitionRoots consumes streams in order and drops its parser after each stream. Holding only the
+    // descriptors here lets the reader release that stream's bytes before inflating the next one.
+    private sealed class SynchronousPropertyStreams(LcRawStream[] streams, int count) : IReadOnlyList<byte[]>
+    {
+        public int Count => count;
+
+        public byte[] this[int index]
+        {
+            get
+            {
+                ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual((uint)index, (uint)Count);
+                return streams[index].GetDataAsync().GetSynchronousResult();
+            }
+        }
+
+        public IEnumerator<byte[]> GetEnumerator()
+        {
+            for (int i = 0; i < Count; i++) yield return this[i];
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     private static NwcDbCacheEntry Once(NwcDbCacheEntry? found, NwcDbCacheEntry entry, string segment) =>

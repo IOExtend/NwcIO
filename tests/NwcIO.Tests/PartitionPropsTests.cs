@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using NwcIO.Internal.Container;
 using NwcIO.Internal.Parsing;
 using NwcIO.Model;
 using Xunit;
@@ -129,6 +130,38 @@ public class PartitionPropsTests
     [Fact]
     public void Open_ModelFile_AttachesTheProps() =>
         Assert.Equal(3, NwcDocument.Open(new MemoryStream(File(null))).RootNode!.Children[0].Children[0].PropertyTabs.Count);
+
+    [Fact]
+    public async Task Open_DeferredPropertyStreams_AreReadOnlyWhenRequested()
+    {
+        var original = NwcContainerReader.Read(File(null));
+        var streams = original.Streams.ToArray();
+        var reads = new int[2];
+        for (int i = 0; i < reads.Length; i++)
+        {
+            int index = i;
+            var payload = streams[i].Data;
+            streams[i] = streams[i] with
+            {
+                Data = null!,
+                DeferredLength = payload.Length,
+                ReadPayload = () =>
+                {
+                    reads[index]++;
+                    return ValueTask.FromResult(payload);
+                },
+            };
+        }
+
+        var segments = Assert.IsType<ModelSegments>(await ModelGraphReader.LocateAsync(original with { Streams = streams }));
+        var roots = Assert.IsAssignableFrom<IReadOnlyList<byte[]>>(await segments.PartitionProps());
+        Assert.Equal(2, roots.Count);
+        Assert.Equal([0, 0], reads);
+        Assert.Equal(original.Streams[0].Data, roots[0]);
+        Assert.Equal([1, 0], reads);
+        Assert.Equal(original.Streams[1].Data, roots[1]);
+        Assert.Equal([1, 1], reads);
+    }
 
     [Fact]
     public async Task OpenAsync_WithoutCatalog_LoadsAndValidatesExternalProperties()
