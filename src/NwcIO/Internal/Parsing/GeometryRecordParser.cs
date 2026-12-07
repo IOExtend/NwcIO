@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Collections;
 using System.Numerics;
 using System.Text;
 using System.Text.Unicode;
@@ -16,16 +17,16 @@ internal sealed class GeometryRecord
     public int? TextStyleIndex { get; init; }
 
     /// <summary>Render vertices: render vertex r sits at position VMap[r].</summary>
-    public required Vector3d[] Vertices { get; init; }
+    public required IReadOnlyList<Vector3d> Vertices { get; init; }
 
     /// <summary>Triangles over <see cref="Vertices"/>, counter-clockwise; empty for lines.</summary>
-    public required int[] Indices { get; init; }
+    public required IReadOnlyList<int> Indices { get; init; }
 
     /// <summary>Segment pairs over <see cref="Vertices"/>; empty for triangles.</summary>
     public required int[] LineIndices { get; init; }
 
     /// <summary>One unit normal per render vertex, <see cref="Vector3d.Zero"/> for none; null for lines.</summary>
-    public required Vector3d[]? Normals { get; init; }
+    public required IReadOnlyList<Vector3d>? Normals { get; init; }
 
     /// <summary>One texture coordinate per render vertex, when present.</summary>
     public Vector2[]? TexCoords { get; init; }
@@ -39,7 +40,7 @@ internal sealed class GeometryRecord
     /// <summary>Axis-aligned bounds in local geometry coordinates.</summary>
     public required BoundingBox3d Bounds { get; init; }
 
-    public int PrimitiveCount => IsPoints ? Vertices.Length : IsLines ? LineIndices.Length / 2 : Indices.Length / 3;
+    public int PrimitiveCount => IsPoints ? Vertices.Count : IsLines ? LineIndices.Length / 2 : Indices.Count / 3;
 }
 
 /// <summary>
@@ -109,25 +110,26 @@ internal static class GeometryRecordParser
             throw Fail("render vertex count is below the position count", at);
         }
 
-        var positions = new Vector3d[npos];
+        var positions = new Vector3[npos];
         var bounds = BoundingBox3d.Empty;
         for (int i = 0; i < npos; i++)
         {
             var span = record[(pos + 12 * i)..];
-            positions[i] = new Vector3d(
+            var point = new Vector3(
                 BinaryPrimitives.ReadSingleLittleEndian(span),
                 BinaryPrimitives.ReadSingleLittleEndian(span[4..]),
                 BinaryPrimitives.ReadSingleLittleEndian(span[8..]));
-            if (!double.IsFinite(positions[i].X) || !double.IsFinite(positions[i].Y) || !double.IsFinite(positions[i].Z))
+            if (!float.IsFinite(point.X) || !float.IsFinite(point.Y) || !float.IsFinite(point.Z))
             {
                 throw Fail("position is not finite", pos + 12 * i);
             }
 
-            bounds = bounds.Union(positions[i]);
+            positions[i] = point;
+            bounds = bounds.Union(new Vector3d(point.X, point.Y, point.Z));
         }
 
         pos += 4 * p2;
-        var vertices = p1 == npos ? positions : Array.ConvertAll(Tokens(record, ref pos, p1, npos, false), i => positions[i]);
+        var vertices = new FloatPositions(positions, p1 == npos ? null : Tokens(record, ref pos, p1, npos, false));
 
         int nextId = 102;
         at = pos;
@@ -203,7 +205,7 @@ internal static class GeometryRecordParser
             }
         }
 
-        Vector3d[]? normals = null;
+        IReadOnlyList<Vector3d>? normals = null;
         at = pos;
         id = ReadInt32(record, ref pos);
         if (id != 0)
@@ -218,16 +220,11 @@ internal static class GeometryRecordParser
                 throw Fail("normal palette size is out of range", at);
             }
 
-            int[] raw = DecodePacked(record, ref pos, 3 * pal, normalBits);
-            var palette = new Vector3d[pal];
-            for (int k = 0; k < pal; k++)
-            {
-                palette[k] = DecodePaletteEntry(raw[3 * k], raw[(3 * k) + 1], raw[(3 * k) + 2], normalBits);
-            }
-
-            normals = pal == p1
-                ? palette
-                : Array.ConvertAll(Tokens(record, ref pos, p1, pal, true), k => k >= 0 ? palette[k] : Axes[-k - 1]);
+            int paletteStart = pos;
+            SkipPacked(record, ref pos, 3L * pal, normalBits);
+            var palette = record[paletteStart..pos];
+            int[]? map = pal == p1 ? null : Tokens(record, ref pos, p1, pal, true);
+            normals = new PaletteNormals(palette.ToArray(), pal, normalBits, map);
         }
 
         at = pos;
@@ -401,13 +398,83 @@ internal static class GeometryRecordParser
         {
             IsLines = lines,
             Vertices = vertices,
-            Indices = indices,
+            Indices = indices.Length > 0 && p1 <= ushort.MaxValue + 1
+                ? new NarrowIndices(Array.ConvertAll(indices, i => (ushort)i))
+                : indices,
             LineIndices = lineIndices,
             Normals = normals,
             TexCoords = texCoords,
             LineColors = lines ? colors : null,
             Bounds = bounds,
         };
+    }
+
+    // Source positions are binary32. Widening on access preserves the exact values and the render-vertex map.
+    private sealed class FloatPositions(Vector3[] positions, int[]? map) : IReadOnlyList<Vector3d>
+    {
+        public int Count => map?.Length ?? positions.Length;
+
+        public Vector3d this[int index]
+        {
+            get
+            {
+                var point = positions[map is null ? index : map[index]];
+                return new Vector3d(point.X, point.Y, point.Z);
+            }
+        }
+
+        public IEnumerator<Vector3d> GetEnumerator()
+        {
+            for (int i = 0; i < Count; i++) yield return this[i];
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private sealed class PaletteNormals(byte[] packed, int paletteCount, int bits, int[]? map) : IReadOnlyList<Vector3d>
+    {
+        public int Count => map?.Length ?? paletteCount;
+
+        public Vector3d this[int index]
+        {
+            get
+            {
+                ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual((uint)index, (uint)Count);
+                int entry = map is null ? index : map[index];
+                if (entry < 0) return Axes[-entry - 1];
+
+                int component = 3 * entry;
+                return DecodePaletteEntry(ReadComponent(component), ReadComponent(component + 1),
+                    ReadComponent(component + 2), bits);
+            }
+        }
+
+        private int ReadComponent(int component)
+        {
+            // Components fit whole bytes. The first component uses the final byte(s) of each little-endian word.
+            int offset = component ^ (bits == 8 ? 3 : 1);
+            return bits == 8 ? packed[offset] : BinaryPrimitives.ReadUInt16LittleEndian(packed.AsSpan(2 * offset));
+        }
+
+        public IEnumerator<Vector3d> GetEnumerator()
+        {
+            for (int i = 0; i < Count; i++) yield return this[i];
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private sealed class NarrowIndices(ushort[] indices) : IReadOnlyList<int>
+    {
+        public int Count => indices.Length;
+        public int this[int index] => indices[index];
+
+        public IEnumerator<int> GetEnumerator()
+        {
+            foreach (ushort index in indices) yield return index;
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     private static GeometryRecord ReadParametric(ReadOnlySpan<byte> record, int pos, bool hasSide)

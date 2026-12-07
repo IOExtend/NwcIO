@@ -131,6 +131,15 @@ public class GeometryRecordParserTests
     [InlineData(8)]
     public void Parse_R1AxisQuad_DecodesTrianglesAndAxisNormals(int bits) => AssertR1(GeometryRecordParser.Parse(FormatVectors.R1, bits));
 
+    [Fact]
+    public void Parse_SinglePrecisionPositions_PreserveSignedZeroAndSubnormal()
+    {
+        byte[] record = FormatVectors.Patched(FormatVectors.R1, 24, [0, 0, 0, 0x80, 1, 0, 0, 0]);
+        var geometry = GeometryRecordParser.Parse(record, 16);
+        Assert.Equal(long.MinValue, BitConverter.DoubleToInt64Bits(geometry.Vertices[0].X));
+        Assert.Equal((double)float.Epsilon, geometry.Vertices[0].Y);
+    }
+
     // Normals (docs/format-notes.md §2.6): D0 +X, D1 -X, D2 +Y, D3 -Y, D4 +Z, D5 -Z; R1 bytes 92..95 are its four NTOK codes
     [Theory]
     [InlineData("D0D0D0D0", 1, 0, 0)]
