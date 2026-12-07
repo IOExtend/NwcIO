@@ -286,6 +286,7 @@ public static partial class NwcSceneReader
         int propertyValuesSkipped = 0;
         var tabSets = new Dictionary<NwcPropertyTab, int?>(ReferenceEqualityComparer.Instance);
         var propertyKeys = new PropertyKeyCache();
+        var writePropertySet = options?.WritePropertySet;
         var lineMeshes = new Dictionary<NwcNode, List<NwcMesh>>(ReferenceEqualityComparer.Instance);   // by element
         if (revit && metresPerUnit is not null)
         {
@@ -434,7 +435,7 @@ public static partial class NwcSceneReader
                 Category = category,
                 TypeName = typeName,
                 LevelId = levelId,
-                PropertySetIds = PropertySetIds(node, scene, tabSets, propertyKeys, unit, ref propertyValuesSkipped),
+                PropertySetIds = PropertySetIds(node, scene, tabSets, propertyKeys, unit, writePropertySet, ref propertyValuesSkipped),
             });
 
             for (int i = node.Children.Count - 1; i >= 0; i--)

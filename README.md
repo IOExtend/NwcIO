@@ -48,6 +48,8 @@ The library targets .NET 8 and .NET 10. It uses managed code without native depe
 
 For large DbCache models, `NwcReaderOptions.PropertyScratch` accepts an empty, readable, writable, seekable stream for validated property tabs. Iterating `NwcNode.PropertyTabs` reads one tab at a time. Accessing `NwcNode.Properties` materializes the node's editable flat list. Keep the scratch stream open and unchanged while using the document.
 
+When converting such a document with NwcIO.Scene, set `NwcSceneOptions.WritePropertySet` to store the converted values separately. The callback receives each complete set once. The returned scene keeps the set metadata and the element references needed to look up the saved values by id.
+
 ## Command line
 
 Export to IFC, glTF GLB, Wavefront OBJ, or JSON:

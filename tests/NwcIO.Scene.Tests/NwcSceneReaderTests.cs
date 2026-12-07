@@ -78,6 +78,28 @@ public sealed class NwcSceneReaderTests
     }
 
     [Fact]
+    public void Read_ExternalPropertySetsKeepTheirValuesOrderAndReferences()
+    {
+        using var file = TempFile(RevitSample.Build(), "Tower.nwc");
+        var expected = NwcSceneReader.Read(file.Path);
+        var written = new List<ScenePropertySet>();
+        var streamed = NwcSceneReader.Read(file.Path, new() { WritePropertySet = written.Add });
+
+        Assert.NotEmpty(written);
+        Assert.Equal(expected.Document.PropertySets.Select(set => (set.Id, set.Name, set.Key)),
+            written.Select(set => (set.Id, set.Name, set.Key)));
+        Assert.Equal(expected.Document.PropertySets.SelectMany(set => set.Properties)
+                .Select(property => (property.Name, property.Key, property.Value)),
+            written.SelectMany(set => set.Properties).Select(property => (property.Name, property.Key, property.Value)));
+        Assert.Equal(written.Select(set => (set.Id, set.Name, set.Key)),
+            streamed.Document.PropertySets.Select(set => (set.Id, set.Name, set.Key)));
+        Assert.All(streamed.Document.PropertySets, set => Assert.Empty(set.Properties));
+        Assert.Equal(expected.Document.Elements.SelectMany(element => element.PropertySetIds),
+            streamed.Document.Elements.SelectMany(element => element.PropertySetIds));
+        Assert.Equal(expected.Diagnostics.Select(d => (d.Code, d.Message)), streamed.Diagnostics.Select(d => (d.Code, d.Message)));
+    }
+
+    [Fact]
     public void Read_ModelKeyOption_ReplacesTheFileName()
     {
         using var file = TempFile(RevitSample.Build(), "Tower.nwc");

@@ -21,7 +21,7 @@ public static partial class NwcSceneReader
     // properties are all left out has none (null in tabSets).
     // valuesSkipped counts the values of each tab once, at the tab's first use.
     private static List<int> PropertySetIds(NwcNode node, SceneDocument scene, Dictionary<NwcPropertyTab, int?> tabSets,
-        PropertyKeyCache propertyKeys, NwcLengthUnit unit, ref int valuesSkipped)
+        PropertyKeyCache propertyKeys, NwcLengthUnit unit, Action<ScenePropertySet>? writePropertySet, ref int valuesSkipped)
     {
         var ids = new List<int>();
         var seen = new HashSet<int>();   // a crafted file can give one node any number of tabs, so the dedup stays linear
@@ -29,7 +29,7 @@ public static partial class NwcSceneReader
         {
             if (!tabSets.TryGetValue(tab, out int? id))
             {
-                id = AddPropertySet(scene, tab, propertyKeys, unit, ref valuesSkipped);
+                id = AddPropertySet(scene, tab, propertyKeys, unit, writePropertySet, ref valuesSkipped);
                 tabSets.Add(tab, id);
             }
 
@@ -43,7 +43,7 @@ public static partial class NwcSceneReader
     }
 
     private static int? AddPropertySet(SceneDocument scene, NwcPropertyTab tab, PropertyKeyCache propertyKeys,
-        NwcLengthUnit unit, ref int valuesSkipped)
+        NwcLengthUnit unit, Action<ScenePropertySet>? writePropertySet, ref int valuesSkipped)
     {
         string? setKey = tab.InternalName is { } tabName ? TabKeys.GetValueOrDefault(tabName) : null;
         var properties = new List<SceneProperty>();
@@ -65,6 +65,12 @@ public static partial class NwcSceneReader
         }
 
         int id = scene.PropertySets.Count + 1;
+        if (writePropertySet is not null)
+        {
+            writePropertySet(new ScenePropertySet { Id = id, Name = tab.Name, Key = setKey, Properties = properties });
+            scene.PropertySets.Add(new ScenePropertySet { Id = id, Name = tab.Name, Key = setKey });
+            return id;
+        }
         scene.PropertySets.Add(new ScenePropertySet { Id = id, Name = tab.Name, Key = setKey, Properties = properties });
         return id;
     }
