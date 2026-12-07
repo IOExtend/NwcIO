@@ -9,10 +9,15 @@ namespace NwcIO.Internal.Parsing;
 [SuppressMessage("Design", "CA1001", Justification = "The binary codecs leave the caller-owned stream open. Writes are flushed explicitly before returning the document.")]
 internal sealed class PropertyScratchStore
 {
+    private const int MaxSharedNames = 1 << 16;
+    private const int MaxSharedNameLength = 256;
+
     private readonly Stream _scratch;
     private readonly BinaryReader _reader;
     private readonly BinaryWriter _writer;
     private readonly object _readLock = new();
+    private readonly Dictionary<(string Name, string? InternalName), int> _nameIds = [];
+    private readonly List<(string Name, string? InternalName)> _names = [];
     private long _end;
     private StoredTab? _cachedTab;
     private NwcPropertyRecord[]? _cachedRecords;
@@ -36,8 +41,7 @@ internal sealed class PropertyScratchStore
         {
             _writer.Write(record.FirstInt);
             _writer.Write((byte)record.ValueType);
-            _writer.Write(record.Name);
-            WriteOptional(record.InternalName);
+            WriteName(record.Name, record.InternalName);
             WriteOptional(record.Value);
             if (record.ValueType == 15) _writer.Write(record.IntValue!.Value);
         }
@@ -45,7 +49,28 @@ internal sealed class PropertyScratchStore
         return new StoredTab(this, name, internalName, start, records.Count);
     }
 
-    public void Flush() => _writer.Flush();
+    public void Flush()
+    {
+        _writer.Flush();
+        _nameIds.Clear();
+        _nameIds.TrimExcess();
+    }
+
+    private void WriteName(string name, string? internalName)
+    {
+        var key = (name, internalName);
+        if (!_nameIds.TryGetValue(key, out int id) && _names.Count < MaxSharedNames &&
+            name.Length <= MaxSharedNameLength && (internalName?.Length ?? 0) <= MaxSharedNameLength)
+        {
+            id = _names.Count + 1;
+            _names.Add(key);
+            _nameIds.Add(key, id);
+        }
+        _writer.Write7BitEncodedInt(id);
+        if (id != 0) return;
+        _writer.Write(name);
+        WriteOptional(internalName);
+    }
 
     private void WriteOptional(string? value)
     {
@@ -66,14 +91,16 @@ internal sealed class PropertyScratchStore
             {
                 int key = _reader.ReadInt32();
                 int type = _reader.ReadByte();
+                int nameId = _reader.Read7BitEncodedInt();
+                var (name, internalName) = nameId == 0 ? (_reader.ReadString(), ReadOptional()) : _names[nameId - 1];
                 records[i] = new NwcPropertyRecord
                 {
                     FirstInt = key,
                     Tag = 52,
-                    Name = _reader.ReadString(),
+                    Name = name,
                     Class = tab.Name,
                     ValueType = type,
-                    InternalName = ReadOptional(),
+                    InternalName = internalName,
                     TabInternalName = tab.InternalName,
                     Value = ReadOptional(),
                     IntValue = type == 15 ? _reader.ReadInt64() : null,

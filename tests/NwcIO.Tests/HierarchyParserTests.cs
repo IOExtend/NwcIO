@@ -134,6 +134,28 @@ public class HierarchyParserTests
         Assert.Equal((9, "ID-9"), (leaf.Properties[0].ValueType, leaf.Properties[0].Value));
     }
 
+    [Fact]
+    public void Read_PropertyScratchPreservesNamesThatDoNotFitTheSharedTable()
+    {
+        string longName = new('Ж', 257);
+        byte[] graph = GroupWithLeaf(1, w =>
+        {
+            w.New(86);
+            w.Str("T");
+            Username(w, "T", "lcT");
+            w.Int(0).Int(2);
+            Username(w, longName, null);
+            w.Int(4).Str("");
+            Username(w, "Key", "lcK");
+            w.Int(4).Str(null);
+        });
+        using var scratch = new MemoryStream();
+        var leaf = HierarchyParser.Read(graph, "Model", propertyScratch: new PropertyScratchStore(scratch))[2];
+
+        Assert.Equal([(longName, (string?)null, (string?)""), ("Key", "lcK", null)],
+            leaf.Properties.Select(record => (record.Name, record.InternalName, record.Value)));
+    }
+
     [Theory]
     [InlineData(0x02000000, 9_007_199_254_740_993L, 15, "9007199254740993")]
     [InlineData(0x01000000, 9_007_199_254_740_993L, 15, "9007199254740993")]
