@@ -12,6 +12,14 @@ namespace NwcIO.Scene.Tests;
 
 public sealed class NwcSceneReaderTests
 {
+    [Fact]
+    public void Read_RequiresSceneTreeInReaderOptions()
+    {
+        var error = Assert.Throws<ArgumentException>(() =>
+            NwcSceneReader.Read("model.nwc", null, new() { BuildSceneTree = false }));
+        Assert.Equal("readerOptions", error.ParamName);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

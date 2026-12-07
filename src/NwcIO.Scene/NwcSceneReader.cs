@@ -27,15 +27,21 @@ public static partial class NwcSceneReader
     /// <returns>The scene with a report of the conversion.</returns>
     /// <exception cref="ArgumentException"><paramref name="path"/> or <see cref="NwcSceneOptions.ModelKey"/> is empty.</exception>
     public static NwcSceneResult Read(string path, NwcSceneOptions? options = null)
+        => Read(path, options, null);
+
+    /// <summary>Reads a model using the supplied reader options and converts it with the file's identity.</summary>
+    public static NwcSceneResult Read(string path, NwcSceneOptions? options, NwcReaderOptions? readerOptions)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
+        if (readerOptions is { BuildSceneTree: false })
+            throw new ArgumentException("Scene conversion requires the scene tree.", nameof(readerOptions));
         string key = options?.ModelKey ?? Path.GetFileName(path);
         if (key.Length == 0)
         {
             throw new ArgumentException("NwcSceneOptions.ModelKey must not be empty; leave it null to use the file name.", nameof(options));
         }
 
-        return Convert(NwcDocument.Open(path), key, path, options);
+        return Convert(NwcDocument.Open(path, readerOptions), key, path, options);
     }
 
     /// <summary>
