@@ -695,11 +695,19 @@ internal static class HierarchyParser
             };
         }
 
-        // Class 39: the class-40 head, 9 + 3 doubles, then [i32 Y].
+        // Class 39: [str name][i32 X or DWG username pointer][i32 flags][9 + 3 doubles][i32 reverses].
         private NwcTransform ReadMatrix()
         {
-            _reader.ReadString();
-            _reader.ReadInt32();
+            string? name = _reader.ReadString();
+            if (name is null && _reader.NextIsPointer(52))
+            {
+                ReadUsername();
+            }
+            else
+            {
+                _reader.ReadInt32();
+            }
+
             _reader.ReadInt32();
 
             double m00 = _reader.ReadDouble();

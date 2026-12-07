@@ -1041,6 +1041,36 @@ public class HierarchyParserTests
     }
 
     [Fact]
+    public void Read_DwgMatrixWithUsername_KeepsTransformAndFollowingProperty()
+    {
+        byte[] bytes = GroupWithLeaf(2, w =>
+        {
+            w.New(39);
+            w.Str(null);
+            int username = Username(w, "Transform", "LcOpDwgInsertTransform");
+            w.Int(131072);
+            w.Double(1000).Double(0).Double(0);
+            w.Double(0).Double(1000).Double(0);
+            w.Double(0).Double(0).Double(1000);
+            w.Double(0).Double(0).Double(0);
+            w.Int(0);
+            w.New(86);
+            w.Str("Details");
+            w.Ref(username).Int(0).Int(1);
+            Username(w, "Layer", "LcLayer");
+            w.Int(4).Str("Piping");
+        });
+
+        var leaf = HierarchyParser.Read(bytes, "Model")[2];
+
+        Assert.NotNull(leaf.Transform);
+        Assert.Equal(1000, leaf.Transform.Scale);
+        Assert.Equal(Vector3d.Zero, leaf.Transform.Translation);
+        var property = Assert.Single(leaf.Properties);
+        Assert.Equal(("Details", "Layer", "Piping"), (property.Class, property.Name, property.Value));
+    }
+
+    [Fact]
     public void Read_MatrixClass39_NonUniformScale_PreservesExactMatrix()
     {
         byte[] bytes = GroupWithLeaf(1, w =>
