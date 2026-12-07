@@ -764,6 +764,27 @@ public class HierarchyParserTests
         Assert.Equal(["First", "Second"], nodes.Skip(1).Select(node => node.Name));
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void Read_DwgTrailer_LeavesFollowingPartitionBackReference(bool current, bool shortTrailer)
+    {
+        var w = Begin(n: current ? 2 : 3);
+        int first = w.Next;
+        Partition(w, "First", 0, _ => { }, shortTrailer: current && shortTrailer);
+        if (!current)
+        {
+            Partition(w, "Second", 0, _ => { }, shortTrailer: shortTrailer);
+        }
+        w.Ref(first);
+
+        var nodes = HierarchyParser.Read(End(w), "Model");
+
+        string[] names = current ? ["First", "First"] : ["First", "Second", "First"];
+        Assert.Equal(names, nodes.Skip(1).Select(node => node.Name));
+    }
+
     [Fact]
     public void Read_ShortDwgTrailer_LeavesFinalHierarchyMarker()
     {
