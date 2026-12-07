@@ -367,6 +367,7 @@ internal static class HierarchyParser
         // NODE32, a .nwd partition (docs/format-notes.md §2.2): one more string before the NODE53 body, then a trailer after its children.
         private Node ReadNode(int classId)
         {
+            int nodeId = _reader.Next - 1;
             if (classId == 32)
             {
                 // Empty in every file seen; the name that follows is the partition's source file name.
@@ -414,7 +415,7 @@ internal static class HierarchyParser
             Node[] children = classId is 53 or 32 ? ReadNodes(ChildClasses) : [];
             if (classId == 32)
             {
-                ReadPartitionTrailer();
+                ReadPartitionTrailer(nodeId);
             }
 
             var (size, propertyReferences, height) = Measure(children, ownProperties);
@@ -423,7 +424,7 @@ internal static class HierarchyParser
         }
 
         // The NODE32 trailer starts with its light objects, then holds the source file metadata (docs/format-notes.md §2.2).
-        private void ReadPartitionTrailer()
+        private void ReadPartitionTrailer(int partitionId)
         {
             if (_reader.ReadInt32() != 2)
             {
@@ -452,7 +453,14 @@ internal static class HierarchyParser
             _reader.ReadInt32();
             _reader.ReadString();
             SkipDoubles(7);
-            _reader.ReadInt32();
+            // Short DWG trailers have one final word (zero) before the next partition or hierarchy tail.
+            int flags = _reader.ReadInt32();
+            // A reference to this partition becomes valid when its body returns.
+            if (flags == 0 && (_reader.NextIsPointer(32)
+                || _reader.NextWordsAre([1, partitionId]) || _reader.NextInt32IsEnd(1)))
+            {
+                return;
+            }
             _reader.ReadInt32();
         }
 

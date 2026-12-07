@@ -81,6 +81,16 @@ internal sealed class LcObjectReader
         return true;
     }
 
+    public bool NextInt32IsEnd(int value)
+    {
+        int end = (Position + sizeof(int) + 7) & ~7;
+        var remaining = _data.AsSpan(Position);
+        return _data.Length == end
+            && remaining.Length >= sizeof(int)
+            && BinaryPrimitives.ReadInt32LittleEndian(remaining) == value
+            && remaining[sizeof(int)..].IndexOfAnyExcept((byte)0) < 0;
+    }
+
     public int ReadInt32() => BinaryPrimitives.ReadInt32LittleEndian(Take(4, "i32"));
 
     public float ReadSingle() => BinaryPrimitives.ReadSingleLittleEndian(Take(4, "f32"));
