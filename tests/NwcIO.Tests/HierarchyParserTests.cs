@@ -752,8 +752,10 @@ public class HierarchyParserTests
         Assert.InRange(allocated, 0, 16 << 20);
     }
 
-    [Fact]
-    public void Read_ImplicitRootWithoutPropertyCounts_KeepsConsecutivePartitions()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Open_ImplicitRootWithoutPropertyCounts_KeepsConsecutivePartitions(bool emptyToc)
     {
         var w = new LcGraphWriter();
         w.ImplicitRoot();
@@ -761,7 +763,9 @@ public class HierarchyParserTests
         Partition(w, "First", 1, children => Leaf(children, 1, leaf => PropertyTab(leaf, 1)));
         Partition(w, "Second", 0, _ => { });
 
-        var root = HierarchyParser.Read(End(w), "Model")[0];
+        using var file = new MemoryStream(SyntheticNwcFile.Build(End(w), null, [], [],
+            partitionProps: emptyToc ? [] : null));
+        var root = NwcDocument.Open(file).RootNode!;
 
         Assert.Equal(["First", "Second"], root.Children.Select(node => node.Name));
         Assert.Single(Assert.Single(root.Children[0].Children).Properties);

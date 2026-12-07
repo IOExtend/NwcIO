@@ -68,9 +68,9 @@ internal static class HierarchyParser
             && BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(12)) == 32)
         {
             // Legacy partition hierarchies can start directly at [root][count][partition pointer].
-            // A regular header with 100 property streams still takes precedence.
+            // An absent or empty property segment permits that form; a modern table still takes precedence.
             var roots = partitionProps?.Invoke();
-            withoutPropertyCounts = roots is null;
+            withoutPropertyCounts = roots is not { Count: > 0 };
             partitionProps = () => roots;
         }
 
