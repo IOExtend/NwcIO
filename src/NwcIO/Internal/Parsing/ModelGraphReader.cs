@@ -521,12 +521,31 @@ internal static class ModelGraphReader
             return true;
         }
 
-        // The independently stored f32 bounds and vertex extremes can differ by a few representable steps.
-        float magnitude = (float)Math.Max(Math.Abs(actualMin), Math.Abs(actualMax));
-        float next = MathF.BitIncrement(magnitude);
-        double ulp = float.IsFinite(next) ? next - magnitude : magnitude - MathF.BitDecrement(magnitude);
-        double tolerance = 4 * ulp;
-        return Math.Abs(storedMin - actualMin) <= tolerance && Math.Abs(storedMax - actualMax) <= tolerance;
+        if (WithinFloatSteps((float)storedMin, (float)actualMin, 4)
+            && WithinFloatSteps((float)storedMax, (float)actualMax, 4))
+        {
+            return true;
+        }
+
+        // A small positive residual can lose precision when an axis crossing zero is
+        // rounded as a span. Require the exact negative anchor and cap the drift as
+        // well as the rounded span distance; a very large span cannot mask a bad box.
+        const double singleStepAtOne = 1.0 / (1 << 23);
+        float actualSpan = (float)(actualMax - actualMin);
+        return storedMin == actualMin && actualMin < 0 && storedMax > 0 && actualMax > 0
+            && Math.Abs(storedMax - actualMax) <= singleStepAtOne
+            && float.IsFinite(actualSpan)
+            && WithinFloatSteps((float)(storedMax - storedMin), actualSpan, 1);
+    }
+
+    private static bool WithinFloatSteps(float stored, float actual, int steps) =>
+        Math.Abs(OrderedFloatBits(stored) - OrderedFloatBits(actual)) <= steps;
+
+    private static long OrderedFloatBits(float value)
+    {
+        int bits = BitConverter.SingleToInt32Bits(value);
+        // The signed encodings are reverse-ordered on the negative side of zero.
+        return bits < 0 ? (long)int.MinValue - bits : bits;
     }
 
     // Parametric primitives may have conservative fragment boxes stored with single-precision rounding.
