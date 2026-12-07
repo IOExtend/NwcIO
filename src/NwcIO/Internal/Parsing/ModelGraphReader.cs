@@ -203,6 +203,7 @@ internal static class ModelGraphReader
                         HasReadOnlyVectorStorage = record.HasReadOnlyVectorStorage,
                         Indices = record.Indices,
                         Normals = record.Normals,
+                        HasZeroNormals = record.HasZeroNormals,
                         TexCoords = record.TexCoords,
                         LineIndices = record.LineIndices,
                         LineColors = record.LineColors,

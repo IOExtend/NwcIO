@@ -30,6 +30,7 @@ public sealed class NwcMesh
     /// <see cref="Vector3d.Zero"/> = no normal. For an invertible world transform, transform normals by the inverse transpose of its linear part and renormalize.
     /// </summary>
     public IReadOnlyList<Vector3d>? Normals { get; init; }
+    internal bool? HasZeroNormals { get; init; }
 
     /// <summary>One texture coordinate per vertex, when stored in the geometry record.</summary>
     public IReadOnlyList<Vector2>? TexCoords { get; init; }

@@ -655,6 +655,32 @@ public sealed class NwcSceneReaderTests
     }
 
     [Fact]
+    public void Read_CompleteNormalPalette_DoesNotReplayScratchUntilVectorsAreRead()
+    {
+        using var scratch = new ReadCountingScratch();
+        using var input = new MemoryStream(SyntheticNwcFile.Build(FormatVectors.H1, FormatVectors.F1, [FormatVectors.R1], [120]));
+        var document = NwcDocument.Open(input, new() { GeometryScratch = scratch, KeepStreamCatalog = false });
+        int openReads = scratch.ReadCalls;
+
+        var result = NwcSceneReader.Read(document, new() { ModelKey = "quad", LengthUnit = NwcLengthUnit.Meters });
+        Assert.Equal(openReads, scratch.ReadCalls);
+        var geometry = Assert.Single(result.Document.Geometries);
+        Assert.All(geometry.Normals!, normal => Assert.Equal(new Vector3d(0, 0, 1), normal));
+        Assert.True(scratch.ReadCalls > openReads);
+    }
+
+    private sealed class ReadCountingScratch : MemoryStream
+    {
+        public int ReadCalls { get; private set; }
+
+        public override int Read(Span<byte> buffer)
+        {
+            ReadCalls++;
+            return base.Read(buffer);
+        }
+    }
+
+    [Fact]
     public void Read_CallerOwnedVectors_KeepAnIndependentScene()
     {
         NwcIO.Model.Vector3d[] vertices = [new(0, 0, 0), new(1, 0, 0), new(0, 1, 0)];
@@ -667,14 +693,18 @@ public sealed class NwcSceneReaderTests
         Assert.Equal(new Vector3d(0, 0, 1), geometry.Normals![1]);
     }
 
-    [Fact]
-    public void Read_ZeroNormals_AreAveragedFromTheTriangles()
+    [Theory]
+    [InlineData(null)]
+    [InlineData(true)]
+    public void Read_ZeroNormals_AreAveragedFromTheTriangles(bool? hasZeroNormals)
     {
         // two triangles of a unit square in z = 0, CCW seen from +Z; vertex 3 stores no normal
         var mesh = new NwcMesh
         {
             Id = 0,
             GeometryIndex = -1,
+            HasReadOnlyVectorStorage = hasZeroNormals.HasValue,
+            HasZeroNormals = hasZeroNormals,
             Vertices = [new(0, 0, 0), new(1, 0, 0), new(0, 1, 0), new(1, 1, 0)],
             Indices = [0, 1, 2, 2, 1, 3],
             Normals = [new(0, 0, 1), new(0, 0, 1), new(0, 0, 1), NwcIO.Model.Vector3d.Zero]

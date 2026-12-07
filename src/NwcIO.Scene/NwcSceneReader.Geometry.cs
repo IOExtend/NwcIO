@@ -222,7 +222,7 @@ public static partial class NwcSceneReader
             return null;
         }
 
-        if (mesh.HasReadOnlyVectorStorage && !stored.Contains(NwcVector3d.Zero))
+        if (mesh.HasReadOnlyVectorStorage && !(mesh.HasZeroNormals ?? stored.Contains(NwcVector3d.Zero)))
         {
             return new GeometryVectors(stored, 1);
         }

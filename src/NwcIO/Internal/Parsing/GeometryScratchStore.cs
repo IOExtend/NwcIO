@@ -26,6 +26,7 @@ internal sealed class GeometryScratchStore(Stream scratch, int normalBits)
             Indices = StoreList(key, decoded.Indices, static record => record.Indices)!,
             LineIndices = StoreList(key, decoded.LineIndices, static record => record.LineIndices)!,
             Normals = StoreList(key, decoded.Normals, static record => record.Normals!),
+            HasZeroNormals = decoded.HasZeroNormals,
             TexCoords = StoreList(key, decoded.TexCoords, static record => record.TexCoords!),
             LineColors = StoreList(key, decoded.LineColors, static record => record.LineColors!),
             PointColors = StoreList(key, decoded.PointColors, static record => record.PointColors!),
@@ -48,8 +49,7 @@ internal sealed class GeometryScratchStore(Stream scratch, int normalBits)
             var bytes = _buffer.AsSpan(0, key.Length);
             scratch.Position = key.Offset;
             scratch.ReadExactly(bytes);
-            // Write retained the bounds. Only the decoded lists are read from this replay.
-            var decoded = GeometryRecordParser.Parse(bytes, normalBits, includePositionBounds: false);
+            var decoded = GeometryRecordParser.Parse(bytes, normalBits, scratchReplay: true);
             Volatile.Write(ref _cached, new CachedRecord(key, decoded));
             return decoded;
         }

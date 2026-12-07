@@ -29,6 +29,7 @@ internal sealed class GeometryRecord
 
     /// <summary>One unit normal per render vertex, <see cref="Vector3d.Zero"/> for none; null for lines.</summary>
     public required IReadOnlyList<Vector3d>? Normals { get; init; }
+    public bool? HasZeroNormals { get; init; }
 
     /// <summary>One texture coordinate per render vertex, when present.</summary>
     public IReadOnlyList<Vector2>? TexCoords { get; init; }
@@ -57,8 +58,8 @@ internal static class GeometryRecordParser
 
     /// <param name="record">The record bytes, exactly its TOC length.</param>
     /// <param name="normalBits">Palette value width B: 16 in <c>.nwc</c>, 8 in <c>.nwd</c>.</param>
-    /// <param name="includePositionBounds">False when replaying a geometry record whose position bounds are already stored.</param>
-    public static GeometryRecord Parse(ReadOnlySpan<byte> record, int normalBits, bool includePositionBounds = true)
+    /// <param name="scratchReplay">True when replaying lists from a record whose bounds and normal metadata are already stored.</param>
+    public static GeometryRecord Parse(ReadOnlySpan<byte> record, int normalBits, bool scratchReplay = false)
     {
         if (normalBits is not (8 or 16))
         {
@@ -135,7 +136,7 @@ internal static class GeometryRecordParser
                 throw Fail("position is not finite", pos + 12 * i);
             }
 
-            if (includePositionBounds) bounds = bounds.Union(new Vector3d(point.X, point.Y, point.Z));
+            if (!scratchReplay) bounds = bounds.Union(new Vector3d(point.X, point.Y, point.Z));
         }
 
         pos += 4 * p2;
@@ -215,7 +216,7 @@ internal static class GeometryRecordParser
             }
         }
 
-        IReadOnlyList<Vector3d>? normals = null;
+        PaletteNormals? normals = null;
         at = pos;
         id = ReadInt32(record, ref pos);
         if (id != 0)
@@ -415,6 +416,7 @@ internal static class GeometryRecordParser
                 : indices,
             LineIndices = lineIndices,
             Normals = normals,
+            HasZeroNormals = scratchReplay ? null : normals?.ContainsZero(),
             TexCoords = texCoords,
             LineColors = lines ? colors : null,
             Bounds = bounds,
@@ -446,6 +448,18 @@ internal static class GeometryRecordParser
     private sealed class PaletteNormals(byte[] packed, int paletteCount, int bits, int[]? map) : IReadOnlyList<Vector3d>
     {
         public int Count => map?.Length ?? paletteCount;
+
+        public bool ContainsZero()
+        {
+            // All palette entries are referenced, axis tokens are nonzero, and any nonzero
+            // packed component is large enough to survive normalization.
+            for (int component = 0; component < 3 * paletteCount; component += 3)
+            {
+                if ((ReadComponent(component) | ReadComponent(component + 1) | ReadComponent(component + 2)) == 0)
+                    return true;
+            }
+            return false;
+        }
 
         public Vector3d this[int index]
         {

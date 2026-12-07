@@ -134,10 +134,10 @@ public class GeometryRecordParserTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void Parse_SinglePrecisionPositions_PreserveSignedZeroAndSubnormal(bool includePositionBounds)
+    public void Parse_SinglePrecisionPositions_PreserveSignedZeroAndSubnormal(bool scratchReplay)
     {
         byte[] record = FormatVectors.Patched(FormatVectors.R1, 24, [0, 0, 0, 0x80, 1, 0, 0, 0]);
-        var geometry = GeometryRecordParser.Parse(record, 16, includePositionBounds);
+        var geometry = GeometryRecordParser.Parse(record, 16, scratchReplay);
         Assert.Equal(long.MinValue, BitConverter.DoubleToInt64Bits(geometry.Vertices[0].X));
         Assert.Equal((double)float.Epsilon, geometry.Vertices[0].Y);
     }
@@ -349,6 +349,18 @@ public class GeometryRecordParserTests
     [Fact]
     public void Parse_IdentityNormalPalette_DecodesAsR1() => AssertR1(GeometryRecordParser.Parse(BuildR1IdentityNormals(), 16));
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Parse_NormalMetadata_TracksZeroPaletteEntries(bool zeroFirstNormal)
+    {
+        var record = BuildR1IdentityNormals();
+        if (zeroFirstNormal) record.AsSpan(98, 2).Clear(); // Z of the first palette entry.
+        var geometry = GeometryRecordParser.Parse(record, 16);
+        Assert.Equal(zeroFirstNormal, geometry.HasZeroNormals);
+        Assert.Equal(zeroFirstNormal, geometry.Normals!.Contains(Vector3d.Zero));
+    }
+
     [Fact]
     public void Parse_IdentityColourPalette_DecodesAsR3()
     {
@@ -364,10 +376,10 @@ public class GeometryRecordParserTests
     [InlineData(68, float.NegativeInfinity, true)]    // last position z
     [InlineData(24, float.NaN, false)]
     [InlineData(68, float.NegativeInfinity, false)]
-    public void Parse_NonFinitePosition_Throws(int offset, float value, bool includePositionBounds)
+    public void Parse_NonFinitePosition_Throws(int offset, float value, bool scratchReplay)
     {
         var record = FormatVectors.Patched(FormatVectors.R1, offset, BitConverter.GetBytes(value));
-        var ex = Assert.Throws<InvalidDataException>(() => GeometryRecordParser.Parse(record, 16, includePositionBounds));
+        var ex = Assert.Throws<InvalidDataException>(() => GeometryRecordParser.Parse(record, 16, scratchReplay));
         Assert.StartsWith("position is not finite at +", ex.Message, StringComparison.Ordinal);
     }
 
