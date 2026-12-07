@@ -43,8 +43,8 @@ public sealed class NwcReaderOptions
     public bool KeepStreamCatalog { get; set; } = true;
 
     /// <summary>
-    /// Override the document length unit when the source unit is known. Null (default) infers feet for the Revit
-    /// loader/exporter and leaves the unit Unknown for everything else. Exposed as <see cref="NwcDocument.LengthUnit"/>.
+    /// Override the document length unit. Null (default) uses a known root partition unit when present,
+    /// then applies the existing writer-cache and Revit defaults. Exposed as <see cref="NwcDocument.LengthUnit"/>.
     /// </summary>
     public NwcLengthUnit? LengthUnit { get; set; }
 

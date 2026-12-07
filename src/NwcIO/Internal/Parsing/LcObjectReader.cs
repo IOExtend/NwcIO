@@ -22,10 +22,11 @@ internal sealed class LcObjectReader
     private readonly List<(int ClassId, object? Body)> _objects = [];
     private int _depth;
 
-    public LcObjectReader(byte[] data, string segment)
+    public LcObjectReader(byte[] data, string segment, int position = 0)
     {
         _data = data;
         _segment = segment;
+        Position = position;
     }
 
     public int Position { get; private set; }

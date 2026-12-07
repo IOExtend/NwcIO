@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Globalization;
 using NwcIO.Internal;
 using NwcIO.Model;
@@ -39,6 +40,111 @@ internal static class HierarchyParser
     private static ReadOnlySpan<int> PartitionRootClasses => [86, 79, 66, 70, 76];
 
     private static ReadOnlySpan<int> KnownClasses => [53, 22, 32, 52, 86, 31, 40, 41, 39, 79, 200, 185];
+
+    public static NwcLengthUnit ReadStandalonePartitionUnit(byte[] data)
+    {
+        int? unit = null;
+        // The metadata follows publish attributes and light assets, whose layouts vary
+        // by release. Require a unique, complete, aligned suffix with a loader identifier.
+        const string segment = "LcOpNwdPartition";
+        const int maxMetadataBytes = 64 * 1024;
+        var root = new LcObjectReader(data, segment);
+        root.ReadPointer([32], _ =>
+        {
+            root.ReadString();
+            root.ReadString();
+            return Dropped;
+        }, allowNull: false, allowBackReference: false);
+
+        for (int position = Math.Max(root.Position, (data.Length - maxMetadataBytes + 3) & ~3);
+            position <= data.Length - 12; position += 4)
+        {
+            var candidate = data.AsSpan(position);
+            int length = BinaryPrimitives.ReadInt32LittleEndian(candidate);
+            if (length is < 6 or > 64 || length > candidate.Length - 4 || !IsStandaloneLoader(candidate.Slice(4, length)))
+            {
+                continue;
+            }
+
+            var reader = new LcObjectReader(data, segment, position);
+            int code;
+            try
+            {
+                code = ReadPartitionSourceMetadata(reader, standalone: true);
+                reader.ReadEnd();
+            }
+            catch (InvalidDataException)
+            {
+                continue;
+            }
+
+            if (unit is not null)
+            {
+                return NwcLengthUnit.Unknown;
+            }
+
+            unit = code;
+        }
+
+        return unit switch
+        {
+            0 => NwcLengthUnit.Meters,
+            1 => NwcLengthUnit.Centimeters,
+            2 => NwcLengthUnit.Millimeters,
+            3 => NwcLengthUnit.Feet,
+            4 => NwcLengthUnit.Inches,
+            5 => NwcLengthUnit.Yards,
+            6 => NwcLengthUnit.Kilometers,
+            7 => NwcLengthUnit.Miles,
+            8 => NwcLengthUnit.Micrometers,
+            9 => NwcLengthUnit.Mils,
+            10 => NwcLengthUnit.Microinches,
+            _ => NwcLengthUnit.Unknown,
+        };
+    }
+
+    private static bool IsStandaloneLoader(ReadOnlySpan<byte> name)
+    {
+        if (name.SequenceEqual("LcNwcLoaderPlugin:lclddwg"u8))
+        {
+            return true;
+        }
+
+        if (!name.StartsWith("lcodp"u8))
+        {
+            return false;
+        }
+        foreach (byte value in name[5..])
+        {
+            if (!char.IsAsciiLetterOrDigit((char)value) && value != (byte)'_')
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static int ReadPartitionSourceMetadata(LcObjectReader reader, bool standalone = false)
+    {
+        reader.ReadString();
+        int version = reader.ReadInt32();
+        int linearUnit = reader.ReadInt32();
+        int angularUnit = reader.ReadInt32();
+        if (standalone && (version <= 0 || angularUnit is not (0 or 1)))
+        {
+            throw reader.Fail("invalid source version or angular unit");
+        }
+
+        for (int i = 0; i < 6; i++) reader.ReadDouble();
+        reader.ReadInt32();
+        reader.ReadString();
+        reader.ReadInt32();
+        reader.ReadString();
+        for (int i = 0; i < 7; i++) reader.ReadDouble();
+        reader.ReadInt32();
+        reader.ReadInt32();
+        return linearUnit;
+    }
 
     /// <param name="includeProperties">False leaves every node's properties empty; the class-86 bodies are still read and checked.</param>
     /// <param name="guids">The <c>LcOpGuidStore</c> table that element indices point into; null is an empty table.</param>
@@ -440,18 +546,7 @@ internal static class HierarchyParser
 
             SkipDoubles(3);
             _reader.ReadInt32();
-            _reader.ReadString();
-            _reader.ReadInt32();
-            _reader.ReadInt32();
-            _reader.ReadInt32();
-            SkipDoubles(6);
-            _reader.ReadInt32();
-            _reader.ReadString();
-            _reader.ReadInt32();
-            _reader.ReadString();
-            SkipDoubles(7);
-            _reader.ReadInt32();
-            _reader.ReadInt32();
+            ReadPartitionSourceMetadata(_reader);
         }
 
         private object ReadPartitionLight(bool hasFollowingLight)
