@@ -13,31 +13,47 @@ internal static class GeometrySegmentReader
     /// <param name="toc">The inflated TOC stream: [N][ch][ch x size][N x len], zero padded to a multiple of 8.</param>
     /// <returns>The records in TOC order.</returns>
     public static GeometryRecord[] Read(IReadOnlyList<LcRawStream> chunks, LcRawStream toc)
-        => ReadAsync(chunks, toc, default).GetSynchronousResult();
+        => ReadAsync(chunks, toc, default).GetSynchronousResult().Records;
 
-    public static async ValueTask<GeometryRecord[]> ReadAsync(
-        IReadOnlyList<LcRawStream> chunks, LcRawStream toc, CancellationToken cancellationToken)
+    public static async ValueTask<(GeometryRecord[] Records, bool Compact)> ReadAsync(
+        IReadOnlyList<LcRawStream> chunks, LcRawStream toc, CancellationToken cancellationToken, bool allowCompact = false)
     {
-        var lengths = ReadToc(chunks, await toc.GetDataAsync().ConfigureAwait(false));
+        var (lengths, compact, canBeCompact) = ReadToc(chunks, await toc.GetDataAsync().ConfigureAwait(false), allowCompact);
 
         // 16 wins when both widths parse: a file without palettes, or a palette valid under both (docs/format-notes.md §2.6).
-        var wide = await TryParseAll(chunks, lengths, 16, cancellationToken).ConfigureAwait(false);
+        var wide = await TryParseAll(chunks, lengths, 16, compact, cancellationToken).ConfigureAwait(false);
         if (wide.Records is not null)
         {
-            return wide.Records;
+            return (wide.Records, compact);
         }
 
-        var narrow = await TryParseAll(chunks, lengths, 8, cancellationToken).ConfigureAwait(false);
+        if (compact)
+        {
+            throw new InvalidDataException($"LcOpNwdGeometry record {wide.FailedAt}: {wide.Error!.Message}", wide.Error);
+        }
+
+        var narrow = await TryParseAll(chunks, lengths, 8, compact: false, cancellationToken).ConfigureAwait(false);
         if (narrow.Records is not null)
         {
-            return narrow.Records;
+            return (narrow.Records, false);
+        }
+
+        // An unpadded TOC and all its records can already be aligned to eight bytes.
+        // Prefer normal decoding when both layouts fit; only geometry-only caches may try the compact layout.
+        if (canBeCompact)
+        {
+            var fallback = await TryParseAll(chunks, lengths, 16, compact: true, cancellationToken).ConfigureAwait(false);
+            if (fallback.Records is not null)
+            {
+                return (fallback.Records, true);
+            }
         }
 
         var (index, inner) = narrow.FailedAt > wide.FailedAt ? (narrow.FailedAt, narrow.Error!) : (wide.FailedAt, wide.Error!);
         throw new InvalidDataException($"LcOpNwdGeometry record {index}: {inner.Message}", inner);
     }
 
-    private static int[] ReadToc(IReadOnlyList<LcRawStream> chunks, byte[] toc)
+    private static (int[] Lengths, bool Compact, bool CanBeCompact) ReadToc(IReadOnlyList<LcRawStream> chunks, byte[] toc, bool allowCompact)
     {
         if (toc.Length < 8)
         {
@@ -57,7 +73,8 @@ internal static class GeometrySegmentReader
         }
 
         long body = 8 + (4L * chunkCount) + (4L * count);
-        if (toc.Length != (body + 7) / 8 * 8)
+        bool canBeCompact = allowCompact && toc.Length == body;
+        if (!canBeCompact && toc.Length != (body + 7) / 8 * 8)
         {
             throw Toc("length is not 8 + 4ch + 4N rounded up to 8");
         }
@@ -77,15 +94,19 @@ internal static class GeometrySegmentReader
         }
 
         var lengths = new int[count];
+        bool compact = canBeCompact && body % 8 != 0;
         long sum = 0;
         for (int k = 0; k < count; k++)
         {
             int at = 8 + (4 * chunkCount) + (4 * k);
             lengths[k] = BinaryPrimitives.ReadInt32LittleEndian(toc.AsSpan(at));
-            if (lengths[k] <= 0 || lengths[k] % 8 != 0)
+            if (lengths[k] <= 0 || lengths[k] % (canBeCompact ? 4 : 8) != 0)
             {
-                throw Toc($"record length is not a positive multiple of 8 at +{at}");
+                string alignment = canBeCompact ? "4" : "8";
+                throw Toc($"record length is not a positive multiple of {alignment} at +{at}");
             }
+
+            compact |= lengths[k] % 8 != 0;
 
             sum += lengths[k];
         }
@@ -101,12 +122,12 @@ internal static class GeometrySegmentReader
             throw Toc("record lengths do not sum to the inflated chunk length");
         }
 
-        return lengths;
+        return (lengths, compact, canBeCompact);
     }
 
     // A record inside one chunk stays a slice of it; a crossing record is copied once. Stop at the first invalid record.
     private static async ValueTask<(GeometryRecord[]? Records, int FailedAt, InvalidDataException? Error)> TryParseAll(
-        IReadOnlyList<LcRawStream> chunks, int[] lengths, int normalBits, CancellationToken cancellationToken)
+        IReadOnlyList<LcRawStream> chunks, int[] lengths, int normalBits, bool compact, CancellationToken cancellationToken)
     {
         var result = new GeometryRecord[lengths.Length];
         int nextChunk = 0, offset = 0;
@@ -147,7 +168,7 @@ internal static class GeometrySegmentReader
 
             try
             {
-                result[k] = GeometryRecordParser.Parse(record.Span, normalBits);
+                result[k] = GeometryRecordParser.Parse(record.Span, normalBits, compact);
             }
             catch (InvalidDataException ex)
             {

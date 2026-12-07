@@ -30,7 +30,7 @@ internal static class SyntheticNwcFile
                                string namePrefix = @"cache\", bool geometryFirst = false, Action<byte[]>? editToc = null,
                                Action<List<NwcDbCacheEntry>>? editDirectory = null,
                                IReadOnlyList<(string Name, byte[] Data)>? extraStreams = null, byte[]? section1 = null,
-                               IReadOnlyList<byte[]>? partitionProps = null, Func<byte[], byte[]>? editPropsToc = null)
+                               IReadOnlyList<byte[]>? partitionProps = null, Func<byte[], byte[]>? editPropsToc = null, bool padGeometryToc = true)
     {
         var header = Encoding.ASCII.GetBytes(NwcContainerWriter.DefaultHeader);
         var file = new List<byte>(header);
@@ -53,7 +53,8 @@ internal static class SyntheticNwcFile
 
             long offset = file.Count;
             file.AddRange(BitConverter.GetBytes(65536));
-            var toc = new byte[(8 + (4 * chunks.Count) + (4 * recordLengths.Count) + 7) / 8 * 8];
+            int tocLength = 8 + (4 * chunks.Count) + (4 * recordLengths.Count);
+            var toc = new byte[padGeometryToc ? (tocLength + 7) & ~7 : tocLength];
             BinaryPrimitives.WriteInt32LittleEndian(toc, recordLengths.Count);
             BinaryPrimitives.WriteInt32LittleEndian(toc.AsSpan(4), chunks.Count);
             for (int i = 0; i < chunks.Count; i++)

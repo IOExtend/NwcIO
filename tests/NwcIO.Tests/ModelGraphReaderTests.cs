@@ -36,6 +36,59 @@ public class ModelGraphReaderTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
+    public void Open_CompactTriangleMesh_UsesLiteralIndicesAndKeepsPlacement(bool tree)
+    {
+        var w = new LcGraphWriter().Int(100).Int(94).Int(101).Int(60).Int(4).Int(12);
+        w.Float(0).Float(0).Float(0).Float(1).Float(0).Float(0);
+        w.Float(0).Float(1).Float(0).Float(1).Float(1).Float(0);
+        // Empty slots, two strips of three corners, then F0 literal indices [2,1,0,1,2,3].
+        w.Int(0).Int(0).Int(0).Int(2).Int(2).Int(2).Int(unchecked((int)0xF0000000)).Int(6);
+        byte[] record = [.. w.ToArray(padTo8: false), 0xF0, 0, 2, 0xF0, 0, 1, 0xF0, 0, 0,
+            0xF0, 0, 1, 0xF0, 0, 2, 0xF0, 0, 3, 0, 0];
+        byte[] fragments = SyntheticFragments.Build(new Frag(0, new(7, 8, 9), 1, 0, 4, Rec: 1,
+            Look: new Look(1, 0, 0, 0, 0), TranslationOnly: true));
+        using var file = new MemoryStream(SyntheticNwcFile.Build(null, fragments[..^4], [record[..80], record[80..]],
+            [record.Length], padGeometryToc: false));
+
+        var doc = NwcDocument.Open(file, new NwcReaderOptions { BuildSceneTree = tree });
+
+        var mesh = Assert.Single(doc.Meshes);
+        Assert.Equal([2, 1, 0, 1, 2, 3], mesh.Indices);
+        Assert.Equal([new Vector3d(7, 8, 9), new(8, 8, 9), new(7, 9, 9), new(8, 9, 9)], mesh.GetWorldVertices());
+        Assert.Equal(1.0f, mesh.Material!.Color.R);
+        Assert.Null(mesh.Node);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Open_AlignedCompactTriangle_UsesFallbackOnlyWithoutHierarchy(bool hasHierarchy)
+    {
+        var w = new LcGraphWriter().Int(100).Int(94).Int(101).Int(60).Int(3).Int(9);
+        w.Float(0).Float(0).Float(0).Float(1).Float(0).Float(0).Float(0).Float(1).Float(0);
+        // Both the packed TOC (16 bytes) and the literal triangle record (104 bytes) are 8-byte aligned.
+        w.Int(0).Int(0).Int(0).Int(1).Int(2).Int(1).Int(unchecked((int)0xC0000000)).Int(3);
+        byte[] record = [.. w.ToArray(padTo8: false), 0xF0, 0, 2, 0xF0, 0, 1, 0xF0, 0, 0, 0, 0, 0];
+        byte[] fragments = SyntheticFragments.Build(new Frag(0, new(7, 8, 9), 1, 0, 4, Rec: 1, TranslationOnly: true));
+        using var file = new MemoryStream(SyntheticNwcFile.Build(hasHierarchy ? FormatVectors.H1 : null,
+            fragments[..^4], [record], [record.Length], padGeometryToc: false));
+        var options = new NwcReaderOptions { BuildSceneTree = false };
+        if (hasHierarchy)
+        {
+            var error = Assert.Throws<InvalidDataException>(() => NwcDocument.Open(file, options));
+            Assert.Contains("slot set does not match the class", error.Message);
+            return;
+        }
+
+        var mesh = Assert.Single(NwcDocument.Open(file, options).Meshes);
+        Assert.Equal([2, 1, 0], mesh.Indices);
+        Assert.Equal([new Vector3d(7, 8, 9), new(8, 8, 9), new(7, 9, 9)], mesh.GetWorldVertices());
+        Assert.Null(mesh.Node);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public void Open_Class17Pose_PreservesAffineWorldPlacementAndWinding(bool tree)
     {
         var translation = new Vector3d(10, 20, 30);
@@ -247,6 +300,93 @@ public class ModelGraphReaderTests
             Assert.Equal(Enumerable.Range(0, 8), Preorder(doc.RootNode!).Select(n => n.Id));
             Assert.Equal(meshes ? 5 : 0, Preorder(doc.RootNode!).Sum(n => n.Meshes.Count));
         }
+    }
+
+    [Theory]
+    [InlineData(-5, false)]
+    [InlineData(-4, true)]
+    [InlineData(2, true)]
+    [InlineData(4, true)]
+    [InlineData(5, false)]
+    public void Open_TriangleBounds_AllowOnlyMeasuredFloatRounding(int steps, bool valid)
+    {
+        float maxX = BitConverter.Int32BitsToSingle(BitConverter.SingleToInt32Bits(1.0f) + steps);
+        byte[] fragments = FormatVectors.F1;
+        BinaryPrimitives.WriteSingleLittleEndian(fragments.AsSpan(200), maxX);
+        using var file = new MemoryStream(SyntheticNwcFile.Build(FormatVectors.H1, fragments, [FormatVectors.R1], [120]));
+
+        if (!valid)
+        {
+            Assert.Contains("bounding box differs", Assert.Throws<InvalidDataException>(() => NwcDocument.Open(file)).Message);
+            return;
+        }
+
+        var doc = NwcDocument.Open(file);
+        Assert.All(doc.Meshes, mesh => Assert.Equal(1.0, mesh.Vertices.Max(v => v.X)));
+    }
+
+    [Theory]
+    [InlineData(0.0f, 100000000.0f, 1.0f, 100000000.0f, false)]
+    [InlineData(0.0f, 100000000.0f, -1.0f, 100000000.0f, false)]
+    [InlineData(-100000000.0f, 1.0f, -100000000.0f, 2.0f, false)]
+    // Plant-Walk fragment 320, Y: the min is exact and the max is a small positive residual.
+    [InlineData(-0.49049997329711914f, 0.009499967098236084f, -0.49049997329711914f, 0.00950000062584877f, true)]
+    [InlineData(-0.49049997329711914f, 0.009499967098236084f, -0.49049997329711914f, 0.0095002f, false)]
+    public void Open_TriangleBounds_ValidateEachEndpoint(
+        float actualMin, float actualMax, float storedMin, float storedMax, bool valid)
+    {
+        byte[] geometry = FormatVectors.R1;
+        // The four R1 vertices have only two X coordinates (0 and 1).
+        for (int offset = 24; offset <= 60; offset += 12)
+        {
+            var x = geometry.AsSpan(offset);
+            BinaryPrimitives.WriteSingleLittleEndian(x,
+                BinaryPrimitives.ReadSingleLittleEndian(x) == 0 ? actualMin : actualMax);
+        }
+        byte[] fragments = FormatVectors.F1;
+        BinaryPrimitives.WriteSingleLittleEndian(fragments.AsSpan(188), storedMin);
+        BinaryPrimitives.WriteSingleLittleEndian(fragments.AsSpan(200), storedMax);
+        using var file = new MemoryStream(SyntheticNwcFile.Build(FormatVectors.H1, fragments, [geometry], [geometry.Length]));
+
+        if (!valid)
+        {
+            Assert.Contains("bounding box differs", Assert.Throws<InvalidDataException>(() => NwcDocument.Open(file)).Message);
+            return;
+        }
+
+        var doc = NwcDocument.Open(file);
+        Assert.All(doc.Meshes, mesh =>
+        {
+            Assert.Equal((double)actualMin, mesh.Vertices.Min(v => v.X));
+            Assert.Equal((double)actualMax, mesh.Vertices.Max(v => v.X));
+        });
+    }
+
+    [Theory]
+    [InlineData(-0.25f, 0.25f, true)]
+    [InlineData(0.25f, 0.25f, true)]
+    [InlineData(0.0f, 0.25f, false)]
+    [InlineData(-0.25f, 0.5f, false)]
+    public void Open_TriangleBounds_AllowASymmetricBoxOnlyForAPlaneOnItsFace(float z, float maxZ, bool valid)
+    {
+        byte[] geometry = FormatVectors.R1;
+        for (int offset = 32; offset <= 68; offset += 12)
+        {
+            BinaryPrimitives.WriteSingleLittleEndian(geometry.AsSpan(offset), z);
+        }
+        byte[] fragments = FormatVectors.F1;
+        BinaryPrimitives.WriteSingleLittleEndian(fragments.AsSpan(196), -0.25f);
+        BinaryPrimitives.WriteSingleLittleEndian(fragments.AsSpan(208), maxZ);
+        using var file = new MemoryStream(SyntheticNwcFile.Build(FormatVectors.H1, fragments, [geometry], [geometry.Length]));
+
+        if (!valid)
+        {
+            Assert.Contains("bounding box differs", Assert.Throws<InvalidDataException>(() => NwcDocument.Open(file)).Message);
+            return;
+        }
+
+        var doc = NwcDocument.Open(file);
+        Assert.All(doc.Meshes, mesh => Assert.All(mesh.Vertices, vertex => Assert.Equal((double)z, vertex.Z)));
     }
 
     // F1 edits through FormatVectors.Patched (link rules) and file-level defects
