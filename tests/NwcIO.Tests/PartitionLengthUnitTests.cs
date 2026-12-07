@@ -40,18 +40,33 @@ public class PartitionLengthUnitTests
         Assert.Equal(NwcLengthUnit.Unknown, NwcDocument.Open(input).LengthUnit);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    public void Open_IncompleteRootFraming_IgnoresACompleteUnitSuffix(bool includeNode, bool includeTrailer)
+    {
+        using var input = File(Partition(2, includeNode: includeNode, includeTrailer: includeTrailer));
+        Assert.Equal(NwcLengthUnit.Unknown, NwcDocument.Open(input).LengthUnit);
+    }
+
     private static MemoryStream File(byte[] partition) => new(SyntheticNwcFile.Build(FormatVectors.H1, null, [], [],
         extraStreams: [("cache\\LcOpNwdPartition", partition)]));
 
-    private static byte[] Partition(int unit, string loader = "lcodpdbx0")
+    private static byte[] Partition(int unit, string loader = "lcodpdbx0", bool includeNode = true, bool includeTrailer = true)
     {
         var w = new LcGraphWriter();
         w.New(32);
         w.Str("").Str("Root");
-        HierarchyParserTests.Username(w, "File", "LcOaPartition");
-        w.Int(0).Int(0).Int(0);
-        w.Int(2).Int(0).Double(0).Double(0).Double(0);
-        w.Int(0).Str(loader).Int(431).Int(unit).Int(1);
+        if (includeNode)
+        {
+            HierarchyParserTests.Username(w, "File", "LcOaPartition");
+            w.Int(0).Int(0).Int(0);
+        }
+        if (includeTrailer)
+        {
+            w.Int(2).Int(0).Double(0).Double(0).Double(0).Int(0);
+        }
+        w.Str(loader).Int(431).Int(unit).Int(1);
         for (int i = 0; i < 6; i++) w.Double(0);
         w.Int(0).Str("").Int(1).Str("input.dwg");
         for (int i = 0; i < 7; i++) w.Double(0);

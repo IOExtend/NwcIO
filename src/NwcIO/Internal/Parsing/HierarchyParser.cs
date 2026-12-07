@@ -44,15 +44,31 @@ internal static class HierarchyParser
     public static NwcLengthUnit ReadStandalonePartitionUnit(byte[] data)
     {
         int? unit = null;
-        // The metadata follows publish attributes and light assets, whose layouts vary
-        // by release. Require a unique, complete, aligned suffix with a loader identifier.
+        // Publish attributes and light assets have release-specific bodies. Check the
+        // surrounding node and trailer framing without interpreting those bodies.
         const string segment = "LcOpNwdPartition";
         const int maxMetadataBytes = 64 * 1024;
         var root = new LcObjectReader(data, segment);
+        int attributeCount = 0;
         root.ReadPointer([32], _ =>
         {
             root.ReadString();
             root.ReadString();
+            root.ReadPointer(UsernameClasses, _ =>
+            {
+                root.ReadString();
+                if (root.ReadString() != "LcOaPartition")
+                {
+                    throw root.Fail("standalone partition username is not LcOaPartition");
+                }
+                return Dropped;
+            }, allowNull: false, allowBackReference: false);
+            root.ReadInt32(); // node flags
+            if (root.ReadInt32() < 0)
+            {
+                throw root.Fail("negative standalone partition element index");
+            }
+            attributeCount = root.ReadCount(sizeof(int));
             return Dropped;
         }, allowNull: false, allowBackReference: false);
 
@@ -74,6 +90,11 @@ internal static class HierarchyParser
                 reader.ReadEnd();
             }
             catch (InvalidDataException)
+            {
+                continue;
+            }
+
+            if (!HasStandaloneTrailerPrefix(data, root.Position, attributeCount, root.Next, position))
             {
                 continue;
             }
@@ -101,6 +122,54 @@ internal static class HierarchyParser
             10 => NwcLengthUnit.Microinches,
             _ => NwcLengthUnit.Unknown,
         };
+    }
+
+    private static bool HasStandaloneTrailerPrefix(
+        ReadOnlySpan<byte> data, int nodeEnd, int attributeCount, int nextObject, int metadataStart)
+    {
+        int tail = metadataStart - (3 * sizeof(double) + sizeof(int));
+        if (tail < nodeEnd || (tail & 7) != 0)
+        {
+            return false;
+        }
+        for (int i = 0; i < 3; i++)
+        {
+            if (!double.IsFinite(BinaryPrimitives.ReadDoubleLittleEndian(data[(tail + i * sizeof(double))..])))
+            {
+                return false;
+            }
+        }
+
+        int first = nodeEnd + attributeCount * sizeof(int);
+        int last = attributeCount == 0 ? Math.Min(nodeEnd, tail - 8) : tail - 8;
+        for (int start = first; start <= last; start += 4)
+        {
+            var prefix = data[start..tail];
+            int lightCount = BinaryPrimitives.ReadInt32LittleEndian(prefix[4..]);
+            if (BinaryPrimitives.ReadInt32LittleEndian(prefix) != 2 || lightCount < 0)
+            {
+                continue;
+            }
+            if (lightCount == 0)
+            {
+                if (prefix.Length == 8 || (prefix.Length == 12 && BinaryPrimitives.ReadInt32LittleEndian(prefix[8..]) == 0))
+                {
+                    return true;
+                }
+                continue;
+            }
+
+            // The first light is a new class-27 object, even when its asset uses a
+            // legacy encoding. Further lights can take as little as a back-reference.
+            if (prefix.Length >= 20 && lightCount <= (prefix.Length - 8) / 8
+                && BinaryPrimitives.ReadInt32LittleEndian(prefix[8..]) >= nextObject
+                && BinaryPrimitives.ReadInt32LittleEndian(prefix[12..]) == 27
+                && BinaryPrimitives.ReadInt32LittleEndian(prefix[16..]) == 1)
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static bool IsStandaloneLoader(ReadOnlySpan<byte> name)
