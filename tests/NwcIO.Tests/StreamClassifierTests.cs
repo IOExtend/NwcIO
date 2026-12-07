@@ -8,6 +8,28 @@ namespace NwcIO.Tests;
 public class StreamClassifierTests
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Classify_LargeTocChecksEntriesBeyondThePrefix(bool invalidLastEntry)
+    {
+        const int recordCount = 200;
+        var data = new byte[8 + sizeof(int) * (recordCount + 1)];
+        BinaryPrimitives.WriteInt32LittleEndian(data, recordCount);
+        for (int offset = 4; offset < data.Length; offset += sizeof(int))
+        {
+            BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(offset), 1);
+        }
+        if (invalidLastEntry)
+        {
+            data.AsSpan(data.Length - sizeof(int)).Clear();
+        }
+
+        Assert.Null(StreamClassifier.ClassifyPrefix(data.AsSpan(0, StreamClassifier.PrefixLength), data.Length));
+        Assert.Equal(invalidLastEntry ? NwcStreamKind.Unknown : NwcStreamKind.Toc,
+            StreamClassifier.ClassifyPrefix(data, data.Length));
+    }
+
+    [Theory]
     [InlineData(1)]
     [InlineData(2)]
     public void Classify_GuidShapedToc_ReturnsToc(int chunkCount)
