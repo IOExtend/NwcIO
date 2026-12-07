@@ -7,6 +7,9 @@ namespace NwcIO.Model;
 /// </summary>
 public sealed class NwcPropertyRecord
 {
+    // Hierarchy tabs usually carry only the display value. Keep the optional fields out of those records.
+    private OptionalValues? _optional;
+
     public required int FirstInt { get; init; }
 
     public required int Tag { get; init; }
@@ -22,19 +25,59 @@ public sealed class NwcPropertyRecord
     public string? Value { get; init; }
 
     /// <summary>Typed integer value for types 0, 2, 3, 5 and 15; null otherwise.</summary>
-    public long? IntValue { get; init; }
+    public long? IntValue
+    {
+        get => _optional?.IntValue;
+        init
+        {
+            if (value is not null || _optional is not null)
+                (_optional ??= new()).IntValue = value;
+        }
+    }
 
     /// <summary>Typed floating-point value for types 1, 6, 7, 10 and 11; null otherwise.</summary>
-    public double? DoubleValue { get; init; }
+    public double? DoubleValue
+    {
+        get => _optional?.DoubleValue;
+        init
+        {
+            if (value is not null || _optional is not null)
+                (_optional ??= new()).DoubleValue = value;
+        }
+    }
 
     /// <summary>Referenced id for type 8 records; null otherwise.</summary>
-    public int? ReferenceId { get; init; }
+    public int? ReferenceId
+    {
+        get => _optional?.ReferenceId;
+        init
+        {
+            if (value is not null || _optional is not null)
+                (_optional ??= new()).ReferenceId = value;
+        }
+    }
 
     /// <summary>Referenced tag for type 8 records; null otherwise.</summary>
-    public int? ReferenceTag { get; init; }
+    public int? ReferenceTag
+    {
+        get => _optional?.ReferenceTag;
+        init
+        {
+            if (value is not null || _optional is not null)
+                (_optional ??= new()).ReferenceTag = value;
+        }
+    }
 
     /// <summary>Referenced class for type 8 records; null otherwise.</summary>
-    public string? ReferenceClass { get; init; }
+    public string? ReferenceClass
+    {
+        get => _optional?.ReferenceClass;
+        init
+        {
+            if (value is not null || _optional is not null)
+                (_optional ??= new()).ReferenceClass = value;
+        }
+    }
 
     /// <summary>The internal name of the property tab on node properties of the strict path; null on scanned records.</summary>
     public string? TabInternalName { get; init; }
@@ -47,5 +90,23 @@ public sealed class NwcPropertyRecord
     /// and when scanned from a stream that carries the <c>-2</c> parent marker. Null when the hierarchy is derived
     /// from collection names and record order instead.
     /// </summary>
-    public int? ParentId { get; init; }
+    public int? ParentId
+    {
+        get => _optional?.ParentId;
+        init
+        {
+            if (value is not null || _optional is not null)
+                (_optional ??= new()).ParentId = value;
+        }
+    }
+
+    private sealed class OptionalValues
+    {
+        public long? IntValue;
+        public double? DoubleValue;
+        public int? ReferenceId;
+        public int? ReferenceTag;
+        public string? ReferenceClass;
+        public int? ParentId;
+    }
 }

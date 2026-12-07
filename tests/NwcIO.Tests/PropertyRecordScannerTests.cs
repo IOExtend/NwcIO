@@ -1,12 +1,45 @@
 using System.Buffers.Binary;
 using System.Text;
 using NwcIO.Internal.Parsing;
+using NwcIO.Model;
 using Xunit;
 
 namespace NwcIO.Tests;
 
 public class PropertyRecordScannerTests
 {
+    [Fact]
+    public void PropertyRecord_PreservesAbsentAndExplicitZeroValues()
+    {
+        var display = new NwcPropertyRecord { FirstInt = 0, Tag = 52, Name = "Key", Class = "Tab" };
+        Assert.Null(display.IntValue);
+        Assert.Null(display.DoubleValue);
+        Assert.Null(display.ReferenceId);
+        Assert.Null(display.ReferenceTag);
+        Assert.Null(display.ReferenceClass);
+        Assert.Null(display.ParentId);
+
+        var typed = new NwcPropertyRecord
+        {
+            FirstInt = 0,
+            Tag = 52,
+            Name = "Key",
+            Class = "Tab",
+            IntValue = 0L,
+            DoubleValue = 0.0,
+            ReferenceId = 0,
+            ReferenceTag = 0,
+            ReferenceClass = "",
+            ParentId = 0,
+        };
+        Assert.Equal(0L, typed.IntValue);
+        Assert.Equal(0.0, typed.DoubleValue);
+        Assert.Equal(0, typed.ReferenceId);
+        Assert.Equal(0, typed.ReferenceTag);
+        Assert.Equal("", typed.ReferenceClass);
+        Assert.Equal(0, typed.ParentId);
+    }
+
     [Fact]
     public void Scan_Tag52And53Records_DecodesCorrectly()
     {
