@@ -659,7 +659,11 @@ internal static class HierarchyParser
 
                 records.Add(new NwcPropertyRecord
                 {
-                    FirstInt = id, Tag = 98, Name = name, Class = tab, ValueType = 12,
+                    FirstInt = id,
+                    Tag = 98,
+                    Name = name,
+                    Class = tab,
+                    ValueType = 12,
                     Value = string.Create(CultureInfo.InvariantCulture, $"({x}, {y}, {z})"),
                 });
             }
