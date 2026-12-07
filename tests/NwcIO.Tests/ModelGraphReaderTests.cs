@@ -24,6 +24,7 @@ public class ModelGraphReaderTests
 
         Assert.Equal(FormatVectors.R1, scratch.ToArray());
         Assert.Same(document.Meshes[0].Vertices, document.Meshes[1].Vertices);
+        Assert.Equal(new BoundingBox3d(new(0, 0, 0), new(1, 1, 0)), document.Meshes[0].BoundingBox);
         Assert.Equal([new Vector3d(10, 0, 0), new(11, 0, 0), new(10, 1, 0), new(11, 1, 0)], document.Meshes[0].GetWorldVertices());
         Assert.Equal([0, 1, 2, 2, 1, 3], document.Meshes[1].Indices);
     }

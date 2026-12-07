@@ -48,7 +48,8 @@ internal sealed class GeometryScratchStore(Stream scratch, int normalBits)
             var bytes = _buffer.AsSpan(0, key.Length);
             scratch.Position = key.Offset;
             scratch.ReadExactly(bytes);
-            var decoded = GeometryRecordParser.Parse(bytes, normalBits);
+            // Write retained the bounds. Only the decoded lists are read from this replay.
+            var decoded = GeometryRecordParser.Parse(bytes, normalBits, includePositionBounds: false);
             Volatile.Write(ref _cached, new CachedRecord(key, decoded));
             return decoded;
         }

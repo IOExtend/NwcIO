@@ -131,11 +131,13 @@ public class GeometryRecordParserTests
     [InlineData(8)]
     public void Parse_R1AxisQuad_DecodesTrianglesAndAxisNormals(int bits) => AssertR1(GeometryRecordParser.Parse(FormatVectors.R1, bits));
 
-    [Fact]
-    public void Parse_SinglePrecisionPositions_PreserveSignedZeroAndSubnormal()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Parse_SinglePrecisionPositions_PreserveSignedZeroAndSubnormal(bool includePositionBounds)
     {
         byte[] record = FormatVectors.Patched(FormatVectors.R1, 24, [0, 0, 0, 0x80, 1, 0, 0, 0]);
-        var geometry = GeometryRecordParser.Parse(record, 16);
+        var geometry = GeometryRecordParser.Parse(record, 16, includePositionBounds);
         Assert.Equal(long.MinValue, BitConverter.DoubleToInt64Bits(geometry.Vertices[0].X));
         Assert.Equal((double)float.Epsilon, geometry.Vertices[0].Y);
     }
@@ -358,12 +360,14 @@ public class GeometryRecordParserTests
     }
 
     [Theory]
-    [InlineData(24, float.NaN)]                 // first position x
-    [InlineData(68, float.NegativeInfinity)]    // last position z
-    public void Parse_NonFinitePosition_Throws(int offset, float value)
+    [InlineData(24, float.NaN, true)]                 // first position x
+    [InlineData(68, float.NegativeInfinity, true)]    // last position z
+    [InlineData(24, float.NaN, false)]
+    [InlineData(68, float.NegativeInfinity, false)]
+    public void Parse_NonFinitePosition_Throws(int offset, float value, bool includePositionBounds)
     {
         var record = FormatVectors.Patched(FormatVectors.R1, offset, BitConverter.GetBytes(value));
-        var ex = Assert.Throws<InvalidDataException>(() => GeometryRecordParser.Parse(record, 16));
+        var ex = Assert.Throws<InvalidDataException>(() => GeometryRecordParser.Parse(record, 16, includePositionBounds));
         Assert.StartsWith("position is not finite at +", ex.Message, StringComparison.Ordinal);
     }
 

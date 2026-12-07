@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Collections;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Unicode;
 using NwcIO.Model;
@@ -56,7 +57,8 @@ internal static class GeometryRecordParser
 
     /// <param name="record">The record bytes, exactly its TOC length.</param>
     /// <param name="normalBits">Palette value width B: 16 in <c>.nwc</c>, 8 in <c>.nwd</c>.</param>
-    public static GeometryRecord Parse(ReadOnlySpan<byte> record, int normalBits)
+    /// <param name="includePositionBounds">False when replaying a geometry record whose position bounds are already stored.</param>
+    public static GeometryRecord Parse(ReadOnlySpan<byte> record, int normalBits, bool includePositionBounds = true)
     {
         if (normalBits is not (8 or 16))
         {
@@ -112,21 +114,28 @@ internal static class GeometryRecordParser
         }
 
         var positions = new Vector3[npos];
+        if (BitConverter.IsLittleEndian)
+        {
+            MemoryMarshal.Cast<byte, Vector3>(record.Slice(pos, 4 * p2)).CopyTo(positions);
+        }
         var bounds = BoundingBox3d.Empty;
         for (int i = 0; i < npos; i++)
         {
-            var span = record[(pos + 12 * i)..];
-            var point = new Vector3(
-                BinaryPrimitives.ReadSingleLittleEndian(span),
-                BinaryPrimitives.ReadSingleLittleEndian(span[4..]),
-                BinaryPrimitives.ReadSingleLittleEndian(span[8..]));
+            if (!BitConverter.IsLittleEndian)
+            {
+                var span = record[(pos + 12 * i)..];
+                positions[i] = new Vector3(
+                    BinaryPrimitives.ReadSingleLittleEndian(span),
+                    BinaryPrimitives.ReadSingleLittleEndian(span[4..]),
+                    BinaryPrimitives.ReadSingleLittleEndian(span[8..]));
+            }
+            var point = positions[i];
             if (!float.IsFinite(point.X) || !float.IsFinite(point.Y) || !float.IsFinite(point.Z))
             {
                 throw Fail("position is not finite", pos + 12 * i);
             }
 
-            positions[i] = point;
-            bounds = bounds.Union(new Vector3d(point.X, point.Y, point.Z));
+            if (includePositionBounds) bounds = bounds.Union(new Vector3d(point.X, point.Y, point.Z));
         }
 
         pos += 4 * p2;
