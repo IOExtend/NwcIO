@@ -997,6 +997,23 @@ public class HierarchyParserTests
     }
 
     [Fact]
+    public void Read_DwgTranslationWithUsername_KeepsTranslationAndFollowingProperty()
+    {
+        byte[] bytes = GroupWithLeaf(2, w =>
+        {
+            w.New(40);
+            w.Str(null);
+            Username(w, "Transform", "LcOpDwgInsertTransform");
+            w.Int(131072).Double(2).Double(3).Double(4);
+            PropertyTab(w, 1);
+        });
+
+        var leaf = HierarchyParser.Read(bytes, "Model")[2];
+        Assert.Equal(new Vector3d(2, 3, 4), leaf.Transform!.Translation);
+        Assert.Single(leaf.Properties);
+    }
+
+    [Fact]
     public void Read_MatrixClass39_DecodesAffineTransformAndScale()
     {
         byte[] bytes = GroupWithLeaf(1, w =>

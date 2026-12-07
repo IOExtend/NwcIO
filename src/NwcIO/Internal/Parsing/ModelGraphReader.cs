@@ -260,12 +260,17 @@ internal static class ModelGraphReader
         }
 
         int a = BinaryPrimitives.ReadInt32LittleEndian(data);
+        int n = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(4));
+        if (a == 0 && n == 0 && data.Length == 8)
+        {
+            return [];
+        }
+
         if (a != 1)
         {
             throw new InvalidDataException($"{GuidStoreSegment}: head a is {a}, not 1");
         }
 
-        int n = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(4));
         if (n < 0 || data.Length != 8 + (16L * n))
         {
             throw new InvalidDataException($"{GuidStoreSegment}: {n} GUIDs do not fill {data.Length} bytes");

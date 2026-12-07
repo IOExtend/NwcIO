@@ -31,7 +31,7 @@ internal static class HierarchyParser
 
     private static ReadOnlySpan<int> UsernameClasses => [52];
 
-    private static ReadOnlySpan<int> AttributeClasses => [86, 31, 40, 41, 39, 79, 200];
+    private static ReadOnlySpan<int> AttributeClasses => [86, 31, 40, 41, 39, 79, 200, 66];
 
     private static ReadOnlySpan<int> ExtraClasses => [185];
     private static ReadOnlySpan<int> PartitionLightClasses => [27];
@@ -666,11 +666,19 @@ internal static class HierarchyParser
             return material;
         }
 
-        // Classes 40 and 41: [str name][i32 X][i32 flags] then the translation (and rotation) doubles.
+        // Classes 40 and 41: [str name][i32 X or DWG username pointer][i32 flags], then the pose.
         private NwcTransform ReadTransform(int doubles)
         {
-            _reader.ReadString();
-            _reader.ReadInt32();
+            string? name = _reader.ReadString();
+            if (name is null && _reader.NextIsPointer(52))
+            {
+                ReadUsername();
+            }
+            else
+            {
+                _reader.ReadInt32();
+            }
+
             _reader.ReadInt32();
             double tx = _reader.ReadDouble();
             double ty = _reader.ReadDouble();

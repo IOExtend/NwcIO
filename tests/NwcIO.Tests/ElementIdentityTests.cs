@@ -126,13 +126,41 @@ public class ElementIdentityTests
 
     [Theory]
     [InlineData("head", "LcOpGuidStore: head a is 2, not 1")]
+    [InlineData("nonemptyLegacyHead", "LcOpGuidStore: head a is 0, not 1")]
     [InlineData("length", "LcOpGuidStore: 2 GUIDs do not fill 24 bytes")]
     public void Open_BrokenGuidStore_Throws(string defect, string message)
     {
         byte[] store = SyntheticNwcFile.GuidStore(G1);
-        store = defect == "head" ? FormatVectors.Patched(store, 0, BitConverter.GetBytes(2)) : FormatVectors.Patched(store, 4, BitConverter.GetBytes(2));
+        store = defect switch
+        {
+            "head" => FormatVectors.Patched(store, 0, BitConverter.GetBytes(2)),
+            "nonemptyLegacyHead" => FormatVectors.Patched(store, 0, BitConverter.GetBytes(0)),
+            _ => FormatVectors.Patched(store, 4, BitConverter.GetBytes(2)),
+        };
         var file = SyntheticNwcFile.Build(SyntheticTree.Write(1, new TreeNode("L", "LcRevitLayer", Children: [])).Hierarchy, null, [], [], extraStreams: [("LcOpGuidStore", store)]);
         Assert.Equal(message, Assert.Throws<InvalidDataException>(() => NwcDocument.Open(new MemoryStream(file))).Message);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void Open_LegacyEmptyGuidStore_StillValidatesElementReferences(int elementIndex)
+    {
+        var (hierarchy, _) = SyntheticTree.Write(1, new TreeNode("L", "LcRevitLayer", Children: [
+            new("E", "LcRevitInstance", X: elementIndex)]));
+        using var file = new MemoryStream(SyntheticNwcFile.Build(hierarchy, null, [], [],
+            extraStreams: [("LcOpGuidStore", new byte[8])]));
+        if (elementIndex == 1)
+        {
+            var ex = Assert.Throws<InvalidDataException>(() => NwcDocument.Open(file));
+            Assert.EndsWith(": element index 1 is outside the GUID table of 0", ex.Message);
+        }
+        else
+        {
+            var doc = NwcDocument.Open(file);
+            Assert.Empty(doc.Guids);
+            Assert.Equal("E", Assert.Single(Assert.Single(doc.RootNode!.Children).Children).Name);
+        }
     }
 
     [Fact]

@@ -91,6 +91,22 @@ public class PartitionPropsTests
     }
 
     [Fact]
+    public void Read_InlineDwgHandle_PreservesTheElementProperty()
+    {
+        var hierarchy = HierarchyParserTests.Begin();
+        HierarchyParserTests.Partition(hierarchy, "P", 1, w => HierarchyParserTests.Leaf(w, 1, leaf =>
+        {
+            leaf.New(66);
+            leaf.Str(null);
+            HierarchyParserTests.Username(leaf, "Entity Handle", "LcOpDwgEntityAttrib");
+            leaf.Int(0x01000000).Long(0x1234);
+        }));
+
+        var record = Assert.Single(HierarchyParser.Read(HierarchyParserTests.End(hierarchy), "Model")[2].Properties);
+        Assert.Equal(("LcOpDwgEntityAttrib", "4660"), (record.InternalName, record.Value));
+    }
+
+    [Fact]
     public void Read_SharedStoredNode_TakesItsRootsOnce()
     {
         var shared = new TreeNode("S", "LcRevitInstance", Slots: [new PTab(T1)]);
