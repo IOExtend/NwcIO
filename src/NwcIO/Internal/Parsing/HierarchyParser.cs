@@ -105,7 +105,7 @@ internal static class HierarchyParser
 
     private static bool IsStandaloneLoader(ReadOnlySpan<byte> name)
     {
-        if (name.SequenceEqual("LcNwcLoaderPlugin:lclddwg"u8))
+        if (name.SequenceEqual("LcNwcLoaderPlugin:lclddwg"u8) || name.SequenceEqual("LcNwcLoaderPlugin:lcldrvm"u8))
         {
             return true;
         }

@@ -16,11 +16,12 @@ public class PartitionLengthUnitTests
     }
 
     [Theory]
-    [InlineData("LcNwcLoaderPlugin:lclddwg", NwcLengthUnit.Millimeters)]
-    [InlineData("LcNwcLoaderPlugin:lclddwg-alias", NwcLengthUnit.Unknown)]
-    public void Open_LegacyDwgPartition_UsesOnlyTheKnownLoaderIdentifier(string loader, NwcLengthUnit unit)
+    [InlineData("LcNwcLoaderPlugin:lclddwg", 2, NwcLengthUnit.Millimeters)]
+    [InlineData("LcNwcLoaderPlugin:lcldrvm", 0, NwcLengthUnit.Meters)]
+    [InlineData("LcNwcLoaderPlugin:lclddwg-alias", 2, NwcLengthUnit.Unknown)]
+    public void Open_LegacyPartition_UsesOnlyTheKnownLoaderIdentifier(string loader, int code, NwcLengthUnit unit)
     {
-        using var input = File(Partition(2, loader));
+        using var input = File(Partition(code, loader));
         Assert.Equal(unit, NwcDocument.Open(input).LengthUnit);
     }
 
