@@ -9,6 +9,36 @@ namespace NwcIO.Tests;
 
 public class ModelGraphReaderTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Open_GeometryScratchSurvivesClosingTheInput(bool asyncOpen)
+    {
+        using var scratch = new MemoryStream();
+        var options = new NwcReaderOptions { GeometryScratch = scratch, KeepStreamCatalog = false };
+        NwcDocument document;
+        using (var input = new MemoryStream(SyntheticNwcFile.Build(FormatVectors.H1, FormatVectors.F1, [FormatVectors.R1], [120])))
+        {
+            document = asyncOpen ? await NwcDocument.OpenAsync(input, options) : NwcDocument.Open(input, options);
+        }
+
+        Assert.Equal(FormatVectors.R1, scratch.ToArray());
+        Assert.Same(document.Meshes[0].Vertices, document.Meshes[1].Vertices);
+        Assert.Equal([new Vector3d(10, 0, 0), new(11, 0, 0), new(10, 1, 0), new(11, 1, 0)], document.Meshes[0].GetWorldVertices());
+        Assert.Equal([0, 1, 2, 2, 1, 3], document.Meshes[1].Indices);
+    }
+
+    [Fact]
+    public void Open_GeometryAtScratchThreshold_StaysInMemory()
+    {
+        using var scratch = new MemoryStream();
+        using var input = new MemoryStream(SyntheticNwcFile.Build(FormatVectors.H1, FormatVectors.F1, [FormatVectors.R1], [120]));
+        var options = new NwcReaderOptions { GeometryScratch = scratch, GeometryScratchThresholdBytes = 120 };
+        var document = NwcDocument.Open(input, options);
+        Assert.Equal(0, scratch.Length);
+        Assert.Equal([0, 1, 2, 2, 1, 3], document.Meshes[1].Indices);
+    }
+
     [Fact]
     public void Open_F1File_LinksFragmentsToLeavesAndPoses()
     {

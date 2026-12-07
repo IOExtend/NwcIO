@@ -4,6 +4,7 @@ namespace NwcIO;
 public sealed class NwcReaderOptions
 {
     private int _maxExpandedPropertyReferences = Internal.Parsing.HierarchyParser.DefaultMaxExpandedPropertyReferences;
+    private long _geometryScratchThresholdBytes;
 
     public static NwcReaderOptions Default { get; } = new();
 
@@ -26,6 +27,28 @@ public sealed class NwcReaderOptions
 
     /// <summary>Parse 3D meshes from geometry streams (default: true).</summary>
     public bool ReadMeshes { get; set; } = true;
+
+    /// <summary>
+    /// Optional temporary storage for validated geometry records in models read through their DbCache directory.
+    /// Supply a separate, empty, readable, writable, seekable stream. It belongs to the caller and must remain open
+    /// and unchanged while the meshes are in use. Use <see cref="KeepStreamCatalog"/> set to false to also release
+    /// the container payloads.
+    /// </summary>
+    public Stream? GeometryScratch { get; set; }
+
+    /// <summary>
+    /// Keep geometry in memory when the sum of the inflated DbCache geometry chunks is at or below this size.
+    /// The default of zero uses <see cref="GeometryScratch"/> for every nonempty geometry segment when supplied.
+    /// </summary>
+    public long GeometryScratchThresholdBytes
+    {
+        get => _geometryScratchThresholdBytes;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            _geometryScratchThresholdBytes = value;
+        }
+    }
 
     /// <summary>Extract materials, RGBA colors, and surface parameters (default: true).</summary>
     public bool ReadMaterials { get; set; } = true;

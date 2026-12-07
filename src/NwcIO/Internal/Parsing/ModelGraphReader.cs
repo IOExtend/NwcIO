@@ -156,7 +156,12 @@ internal static class ModelGraphReader
                 throw new InvalidDataException($"{FragmentsSegment}: fragments without geometry");
             }
 
-            var records = await GeometrySegmentReader.ReadAsync(segments.GeometryChunks, segments.Toc, cancellationToken).ConfigureAwait(false);
+            var scratch = options.GeometryScratch;
+            if (scratch is not null && segments.GeometryChunks.Sum(chunk => (long)chunk.DecompressedLength) <= options.GeometryScratchThresholdBytes)
+                scratch = null;
+
+            var records = await GeometrySegmentReader.ReadAsync(segments.GeometryChunks, segments.Toc,
+                scratch, cancellationToken).ConfigureAwait(false);
             Fragment[] fragments = segments.Fragments is null ? [] : FragmentParser.Read(await segments.Fragments.GetDataAsync().ConfigureAwait(false),
                 sharedNodes, readTextures);
             CheckLinks(fragments, records, preorder);

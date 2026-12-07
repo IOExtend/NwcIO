@@ -162,6 +162,8 @@ public sealed partial class NwcDocument
         ArgumentNullException.ThrowIfNull(stream);
         options ??= NwcReaderOptions.Default;
         cancellationToken.ThrowIfCancellationRequested();
+        if (ReferenceEquals(stream, options.GeometryScratch))
+            throw new ArgumentException("Geometry scratch must be separate from the input stream.", nameof(options));
 
         bool keepStreamCatalog = options.KeepStreamCatalog;
         return NwcContainerReader.Read(stream, options.MaxDecompressedStreamBytes, options.MaxTotalDecompressedBytes,
@@ -524,6 +526,8 @@ public sealed partial class NwcDocument
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(stream);
         options ??= NwcReaderOptions.Default;
+        if (ReferenceEquals(stream, options.GeometryScratch))
+            throw new ArgumentException("Geometry scratch must be separate from the input stream.", nameof(options));
 
         bool keepStreamCatalog = options.KeepStreamCatalog;
         return await NwcContainerReader.ReadAsync(stream, options.MaxDecompressedStreamBytes, options.MaxTotalDecompressedBytes,

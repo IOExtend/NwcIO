@@ -24,24 +24,24 @@ internal sealed class GeometryRecord
     public required IReadOnlyList<int> Indices { get; init; }
 
     /// <summary>Segment pairs over <see cref="Vertices"/>; empty for triangles.</summary>
-    public required int[] LineIndices { get; init; }
+    public required IReadOnlyList<int> LineIndices { get; init; }
 
     /// <summary>One unit normal per render vertex, <see cref="Vector3d.Zero"/> for none; null for lines.</summary>
     public required IReadOnlyList<Vector3d>? Normals { get; init; }
 
     /// <summary>One texture coordinate per render vertex, when present.</summary>
-    public Vector2[]? TexCoords { get; init; }
+    public IReadOnlyList<Vector2>? TexCoords { get; init; }
 
     /// <summary>One colour per render vertex for lines; null for triangles.</summary>
-    public RgbaColor[]? LineColors { get; init; }
+    public IReadOnlyList<RgbaColor>? LineColors { get; init; }
 
     /// <summary>One colour per point when stored.</summary>
-    public RgbaColor[]? PointColors { get; init; }
+    public IReadOnlyList<RgbaColor>? PointColors { get; init; }
 
     /// <summary>Axis-aligned bounds in local geometry coordinates.</summary>
     public required BoundingBox3d Bounds { get; init; }
 
-    public int PrimitiveCount => IsPoints ? Vertices.Count : IsLines ? LineIndices.Length / 2 : Indices.Count / 3;
+    public int PrimitiveCount => IsPoints ? Vertices.Count : IsLines ? LineIndices.Count / 2 : Indices.Count / 3;
 }
 
 /// <summary>

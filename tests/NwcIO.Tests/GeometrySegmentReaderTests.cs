@@ -131,6 +131,42 @@ public class GeometrySegmentReaderTests
     }
 
     [Fact]
+    public void Read_ScratchRetainsValidatedRecordOrderAcrossChunksAndWidthRetry()
+    {
+        byte[] data = [.. FormatVectors.R1, .. FormatVectors.R5, .. FormatVectors.R7];
+        var chunks = new[] { Chunk(data[..170], 3), Chunk(data[170..], 4) };
+        var toc = Toc(3, [3, 4], [FormatVectors.R1.Length, FormatVectors.R5.Length, FormatVectors.R7.Length], padTo8: true);
+        using var scratch = new ReadTrackingStream();
+        var expected = GeometrySegmentReader.Read(chunks, toc);
+        var stored = GeometrySegmentReader.Read(chunks, toc, scratch);
+        Assert.Equal(data, scratch.ToArray());
+        Assert.Equal(expected.Select(r => r.PrimitiveCount), stored.Select(r => r.PrimitiveCount));
+        Assert.Equal(0, scratch.BytesRead);
+
+        foreach (int i in new[] { 2, 0, 1, 2 })
+        {
+            Assert.Equal(expected[i].Vertices, stored[i].Vertices);
+            Assert.Equal(expected[i].Indices, stored[i].Indices);
+            Assert.Equal(expected[i].LineIndices, stored[i].LineIndices);
+            Assert.Equal(expected[i].Normals, stored[i].Normals);
+            Assert.Equal(expected[i].LineColors, stored[i].LineColors);
+        }
+        Assert.Equal(2 * FormatVectors.R7.Length + FormatVectors.R1.Length + FormatVectors.R5.Length, scratch.BytesRead);
+    }
+
+    private sealed class ReadTrackingStream : MemoryStream
+    {
+        public int BytesRead { get; private set; }
+
+        public override int Read(Span<byte> buffer)
+        {
+            int count = base.Read(buffer);
+            BytesRead += count;
+            return count;
+        }
+    }
+
+    [Fact]
     public void Read_RecordsNeedingDifferentWidths_ThrowsLaterError()
     {
         var ex = Assert.Throws<InvalidDataException>(() => GeometrySegmentReader.Read([Chunk([.. FormatVectors.R2, .. FormatVectors.R5], 1)], Toc(2, [1], [152, 128], padTo8: true)));

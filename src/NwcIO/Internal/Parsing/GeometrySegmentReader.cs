@@ -12,22 +12,27 @@ internal static class GeometrySegmentReader
     /// <param name="chunks">The segment's inflated chunk streams, in file order.</param>
     /// <param name="toc">The inflated TOC stream: [N][ch][ch x size][N x len], zero padded to a multiple of 8.</param>
     /// <returns>The records in TOC order.</returns>
-    public static GeometryRecord[] Read(IReadOnlyList<LcRawStream> chunks, LcRawStream toc)
-        => ReadAsync(chunks, toc, default).GetSynchronousResult();
+    public static GeometryRecord[] Read(IReadOnlyList<LcRawStream> chunks, LcRawStream toc, Stream? scratch = null)
+        => ReadAsync(chunks, toc, scratch, default).GetSynchronousResult();
 
     public static async ValueTask<GeometryRecord[]> ReadAsync(
-        IReadOnlyList<LcRawStream> chunks, LcRawStream toc, CancellationToken cancellationToken)
+        IReadOnlyList<LcRawStream> chunks, LcRawStream toc, Stream? scratch, CancellationToken cancellationToken)
     {
+        if (scratch is not null && (!scratch.CanRead || !scratch.CanWrite || !scratch.CanSeek || scratch.Length != 0 || scratch.Position != 0))
+            throw new ArgumentException("Geometry scratch must be an empty readable, writable, seekable stream.", nameof(scratch));
+
         var lengths = ReadToc(chunks, await toc.GetDataAsync().ConfigureAwait(false));
 
         // 16 wins when both widths parse: a file without palettes, or a palette valid under both (docs/format-notes.md §2.6).
-        var wide = await TryParseAll(chunks, lengths, 16, cancellationToken).ConfigureAwait(false);
+        var wide = await TryParseAll(chunks, lengths, 16, scratch, cancellationToken).ConfigureAwait(false);
         if (wide.Records is not null)
         {
             return wide.Records;
         }
 
-        var narrow = await TryParseAll(chunks, lengths, 8, cancellationToken).ConfigureAwait(false);
+        // Each trial writes the same record bytes in TOC order. Restart at the first record after a width rejection.
+        if (scratch is not null) scratch.Position = 0;
+        var narrow = await TryParseAll(chunks, lengths, 8, scratch, cancellationToken).ConfigureAwait(false);
         if (narrow.Records is not null)
         {
             return narrow.Records;
@@ -106,9 +111,10 @@ internal static class GeometrySegmentReader
 
     // A record inside one chunk stays a slice of it; a crossing record is copied once. Stop at the first invalid record.
     private static async ValueTask<(GeometryRecord[]? Records, int FailedAt, InvalidDataException? Error)> TryParseAll(
-        IReadOnlyList<LcRawStream> chunks, int[] lengths, int normalBits, CancellationToken cancellationToken)
+        IReadOnlyList<LcRawStream> chunks, int[] lengths, int normalBits, Stream? scratch, CancellationToken cancellationToken)
     {
         var result = new GeometryRecord[lengths.Length];
+        var store = scratch is null ? null : new GeometryScratchStore(scratch, normalBits);
         int nextChunk = 0, offset = 0;
         byte[] data = [];
         for (int k = 0; k < lengths.Length; k++)
@@ -145,14 +151,17 @@ internal static class GeometrySegmentReader
                 record = copy;
             }
 
+            GeometryRecord decoded;
             try
             {
-                result[k] = GeometryRecordParser.Parse(record.Span, normalBits);
+                decoded = GeometryRecordParser.Parse(record.Span, normalBits);
             }
             catch (InvalidDataException ex)
             {
                 return (null, k, ex);
             }
+
+            result[k] = store is null ? decoded : store.Write(decoded, record.Span);
         }
 
         return (result, -1, null);
