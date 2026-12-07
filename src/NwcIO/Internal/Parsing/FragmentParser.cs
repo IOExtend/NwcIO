@@ -36,7 +36,7 @@ internal static class FragmentParser
 
     private static ReadOnlySpan<int> MaterialClasses => [54];
 
-    private static ReadOnlySpan<int> ExtraClasses => [185];
+    private static ReadOnlySpan<int> ExtraClasses => [182, 185];
 
     private static ReadOnlySpan<int> GeometryClasses => [93];
 
@@ -93,6 +93,8 @@ internal static class FragmentParser
             55 => ReadAppearance(),
             54 => ReadMaterial(),
             93 => ReadGeometry(),
+            182 => LegacyAppearanceAssetParser.ReadAsset(_reader, _readBody),
+            183 => LegacyAppearanceAssetParser.ReadSchema(_reader, _readBody),
             185 => HierarchyParser.ReadMaterialJson(_reader, _readTextures),
             _ => throw new InvalidOperationException($"class {classId} has no body reader"),
         };
@@ -174,7 +176,7 @@ internal static class FragmentParser
             return double.IsFinite(value) ? value : throw _reader.Fail("pose value is not finite");
         }
 
-        // Class 55: [flags][ptr 54], then [ptr 185, a shared index, or null] when flags & 32.
+        // Class 55: [flags][ptr 54], then [ptr 182/185, a shared index, or null] when flags & 32.
         private FragmentLook ReadAppearance()
         {
             int flags = _reader.ReadInt32();
@@ -182,7 +184,8 @@ internal static class FragmentParser
             if ((flags & 32) == 0) return look;
 
             bool newInlineAsset = false;
-            if (_sharedNodes?.TryReadMaterial(_reader, out string? texturePath) != true)
+            string? texturePath = null;
+            if (_reader.NextIsPointer(182) || _sharedNodes?.TryReadMaterial(_reader, out texturePath) != true)
             {
                 newInlineAsset = _reader.PeekInt32() == _reader.Next;
                 texturePath = _reader.ReadPointer(ExtraClasses, _readBody) as string;
