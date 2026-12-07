@@ -36,6 +36,32 @@ public class ModelGraphReaderTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
+    public void Open_CompactTriangleMesh_UsesLiteralIndicesAndKeepsPlacement(bool tree)
+    {
+        var w = new LcGraphWriter().Int(100).Int(94).Int(101).Int(60).Int(4).Int(12);
+        w.Float(0).Float(0).Float(0).Float(1).Float(0).Float(0);
+        w.Float(0).Float(1).Float(0).Float(1).Float(1).Float(0);
+        // Empty slots, two strips of three corners, then F0 literal indices [2,1,0,1,2,3].
+        w.Int(0).Int(0).Int(0).Int(2).Int(2).Int(2).Int(unchecked((int)0xF0000000)).Int(6);
+        byte[] record = [.. w.ToArray(padTo8: false), 0xF0, 0, 2, 0xF0, 0, 1, 0xF0, 0, 0,
+            0xF0, 0, 1, 0xF0, 0, 2, 0xF0, 0, 3, 0, 0];
+        byte[] fragments = SyntheticFragments.Build(new Frag(0, new(7, 8, 9), 1, 0, 4, Rec: 1,
+            Look: new Look(1, 0, 0, 0, 0), TranslationOnly: true));
+        using var file = new MemoryStream(SyntheticNwcFile.Build(null, fragments[..^4], [record[..80], record[80..]],
+            [record.Length], padGeometryToc: false));
+
+        var doc = NwcDocument.Open(file, new NwcReaderOptions { BuildSceneTree = tree });
+
+        var mesh = Assert.Single(doc.Meshes);
+        Assert.Equal([2, 1, 0, 1, 2, 3], mesh.Indices);
+        Assert.Equal([new Vector3d(7, 8, 9), new(8, 8, 9), new(7, 9, 9), new(8, 9, 9)], mesh.GetWorldVertices());
+        Assert.Equal(1.0f, mesh.Material!.Color.R);
+        Assert.Null(mesh.Node);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public void Open_Class17Pose_PreservesAffineWorldPlacementAndWinding(bool tree)
     {
         var translation = new Vector3d(10, 20, 30);

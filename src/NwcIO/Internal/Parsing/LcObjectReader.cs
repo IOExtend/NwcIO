@@ -250,12 +250,12 @@ internal sealed class LcObjectReader
         return read;
     }
 
-    /// <summary>Zero bytes up to a multiple of 8, then the end of the data.</summary>
-    public void ReadEnd()
+    /// <summary>Zero bytes up to the stream's alignment, then the end of the data.</summary>
+    public void ReadEnd(int alignment = 8)
     {
-        if (_data.Length != ((Position + 7) & ~7))
+        if (_data.Length != ((Position + alignment - 1) & ~(alignment - 1)))
         {
-            throw Fail("data does not end at the zero pad to a multiple of 8");
+            throw Fail($"data does not end at the zero pad to a multiple of {alignment}");
         }
 
         if (_data.AsSpan(Position).IndexOfAnyExcept((byte)0) >= 0)
