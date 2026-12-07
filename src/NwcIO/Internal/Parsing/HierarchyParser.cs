@@ -55,12 +55,14 @@ internal static class HierarchyParser
         IReadOnlyList<Guid>? guids = null,
         Func<IReadOnlyList<byte[]>?>? partitionProps = null,
         int maxExpandedPropertyReferences = DefaultMaxExpandedPropertyReferences,
-        SharedNodeTable? sharedNodes = null)
+        SharedNodeTable? sharedNodes = null,
+        PropertyScratchStore? propertyScratch = null)
     {
         guids ??= [];
         var (top, total) = new Parser(new LcObjectReader(data, Segment), guids.Count, partitionProps ?? (() => null),
-            maxExpandedPropertyReferences, sharedNodes).ReadStream();
-        return Expand(top, rootName, total, includeProperties, guids);
+            maxExpandedPropertyReferences, sharedNodes, propertyScratch).ReadStream();
+        propertyScratch?.Flush();
+        return Expand(top, rootName, total, includeProperties, guids, propertyScratch is not null);
     }
 
     /// <summary>Reads a class-185 body (material JSON with embedded files, docs/format-notes.md §2.2), which the fragments stream holds too.</summary>
@@ -94,6 +96,7 @@ internal static class HierarchyParser
     {
         foreach (var tab in tabs)
         {
+            if (tab.InternalName != "LcRevitData_Element") continue;
             foreach (var record in tab.Properties)
             {
                 if (record.TabInternalName == "LcRevitData_Element" && record.InternalName == "lcldrevit_parameter_-1019000" && record.ValueType == 4)
@@ -153,7 +156,8 @@ internal static class HierarchyParser
     }
 
     // Preorder with an explicit stack: children in stored order, a back-referenced subtree walked again in full.
-    private static List<NwcNode> Expand(Node[] top, string rootName, long total, bool includeProperties, IReadOnlyList<Guid> guids)
+    private static List<NwcNode> Expand(Node[] top, string rootName, long total, bool includeProperties, IReadOnlyList<Guid> guids,
+        bool lazyProperties)
     {
         var root = new NwcNode { Id = 0, Name = rootName, Class = "Model", Tag = 0 };
         var nodes = new List<NwcNode>((int)total) { root };
@@ -181,11 +185,20 @@ internal static class HierarchyParser
             };
             if (includeProperties)
             {
-                occurrence.Properties.EnsureCapacity((int)node.OwnProperties - node.Tabs.Count);
                 occurrence.PropertyTabs.AddRange(node.Tabs);
-                foreach (var tab in node.Tabs)
+                int count = (int)node.OwnProperties - node.Tabs.Count;
+                if (count > 0)
                 {
-                    occurrence.Properties.AddRange(tab.Properties);
+                    if (lazyProperties)
+                    {
+                        occurrence.SetLazyProperties(node.Tabs, count);
+                    }
+                    else
+                    {
+                        occurrence.Properties.EnsureCapacity(count);
+                        foreach (var tab in node.Tabs)
+                            occurrence.Properties.AddRange(tab.Properties);
+                    }
                 }
 
                 if (node.Hyperlinks.Count > 0)
@@ -280,6 +293,7 @@ internal static class HierarchyParser
         private readonly int _guidCount;
         private readonly int _maxExpandedPropertyReferences;
         private readonly SharedNodeTable? _sharedNodes;
+        private readonly PropertyScratchStore? _propertyScratch;
 
         // Null in a parser of one LcOaPartitionProps stream, which holds roots and no nodes.
         private readonly Func<IReadOnlyList<byte[]>?>? _partitionProps;
@@ -289,12 +303,14 @@ internal static class HierarchyParser
         private PartitionRoots? _roots;
 
         public Parser(LcObjectReader reader, int guidCount, Func<IReadOnlyList<byte[]>?>? partitionProps,
-            int maxExpandedPropertyReferences = DefaultMaxExpandedPropertyReferences, SharedNodeTable? sharedNodes = null)
+            int maxExpandedPropertyReferences = DefaultMaxExpandedPropertyReferences, SharedNodeTable? sharedNodes = null,
+            PropertyScratchStore? propertyScratch = null)
         {
             _reader = reader;
             _guidCount = guidCount;
             _maxExpandedPropertyReferences = maxExpandedPropertyReferences;
             _sharedNodes = sharedNodes;
+            _propertyScratch = propertyScratch;
             _partitionProps = partitionProps;
             _readBody = ReadBody;
         }
@@ -309,7 +325,7 @@ internal static class HierarchyParser
                 rootCounts[i] = _reader.ReadCount(0);
             }
 
-            _roots = new PartitionRoots(_reader, rootCounts, _partitionProps!);
+            _roots = new PartitionRoots(_reader, rootCounts, _partitionProps!, _propertyScratch);
             _reader.ReadImplicitRoot();
             var top = ReadNodes(k == 0 ? TopLevelClassesWithoutPropertyStreams : TopLevelClasses);
             var (total, _, _) = Measure(top, 0);
@@ -576,7 +592,7 @@ internal static class HierarchyParser
                 });
             }
 
-            return new NwcPropertyTab { Name = tab, InternalName = username.Internal, Properties = records };
+            return CreateTab(tab, username.Internal, records);
         }
 
         // Class 66 (docs/format-notes.md §2.2.1): [str name = null][ptr 52 key][i32 flags] PAD8 [i64 value in 1..2^31-1],
@@ -626,7 +642,7 @@ internal static class HierarchyParser
             return SingleProperty(key, 4, _reader.ReadString(), label: label);
         }
 
-        private static NwcPropertyTab SingleProperty(Username key, int valueType, string? value, long? intValue = null, string? label = null)
+        private NwcPropertyTab SingleProperty(Username key, int valueType, string? value, long? intValue = null, string? label = null)
         {
             string name = label ?? key.Display ?? "";
             var record = new NwcPropertyRecord
@@ -641,8 +657,11 @@ internal static class HierarchyParser
                 TabInternalName = key.Internal,
                 InternalName = key.Internal,
             };
-            return new NwcPropertyTab { Name = name, InternalName = key.Internal, Properties = [record] };
+            return CreateTab(name, key.Internal, [record]);
         }
+
+        private NwcPropertyTab CreateTab(string name, string? internalName, IReadOnlyList<NwcPropertyRecord> records) =>
+            new() { Name = name, InternalName = internalName, Properties = _propertyScratch?.Store(name, internalName, records) ?? records };
 
         // The DWG form inserts a username and a zero word before its fourteen doubles.
         private Material ReadMaterial()
@@ -865,6 +884,7 @@ internal static class HierarchyParser
         private readonly LcObjectReader _hierarchy;
         private readonly int[] _counts;
         private readonly Func<IReadOnlyList<byte[]>?> _source;
+        private readonly PropertyScratchStore? _propertyScratch;
         private IReadOnlyList<byte[]> _streams = [];
         private long _unread;
         private bool _checked;
@@ -875,11 +895,13 @@ internal static class HierarchyParser
         private int _taken;
         private Parser? _current;
 
-        public PartitionRoots(LcObjectReader hierarchy, int[] counts, Func<IReadOnlyList<byte[]>?> source)
+        public PartitionRoots(LcObjectReader hierarchy, int[] counts, Func<IReadOnlyList<byte[]>?> source,
+            PropertyScratchStore? propertyScratch)
         {
             _hierarchy = hierarchy;
             _counts = counts;
             _source = source;
+            _propertyScratch = propertyScratch;
             _unread = counts.Sum(c => (long)c);
         }
 
@@ -950,6 +972,7 @@ internal static class HierarchyParser
             }
         }
 
-        private Parser Current() => _current ??= new Parser(new LcObjectReader(_streams[_stream], $"{PropsSegment} stream {_stream}"), 0, null);
+        private Parser Current() => _current ??= new Parser(new LcObjectReader(_streams[_stream], $"{PropsSegment} stream {_stream}"),
+            0, null, propertyScratch: _propertyScratch);
     }
 }

@@ -46,6 +46,8 @@ dotnet add package NwcIO
 
 The library targets .NET 8 and .NET 10. It uses managed code without native dependencies or Windows-only APIs and supports Windows, Linux, and macOS.
 
+For large DbCache models, `NwcReaderOptions.PropertyScratch` accepts an empty, readable, writable, seekable stream for validated property tabs. Iterating `NwcNode.PropertyTabs` reads one tab at a time. Accessing `NwcNode.Properties` materializes the node's editable flat list. Keep the scratch stream open and unchanged while using the document.
+
 ## Command line
 
 Export to IFC, glTF GLB, Wavefront OBJ, or JSON:

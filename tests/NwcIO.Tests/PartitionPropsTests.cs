@@ -131,6 +131,44 @@ public class PartitionPropsTests
     public void Open_ModelFile_AttachesTheProps() =>
         Assert.Equal(3, NwcDocument.Open(new MemoryStream(File(null))).RootNode!.Children[0].Children[0].PropertyTabs.Count);
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Open_PropertyScratchPreservesTabsAfterClosingInput(bool asyncOpen)
+    {
+        using var input = new MemoryStream(File(null));
+        using var scratch = new BufferedStream(new MemoryStream(), 128);
+        var options = new NwcReaderOptions { PropertyScratch = scratch, KeepStreamCatalog = false };
+        var document = asyncOpen ? await NwcDocument.OpenAsync(input, options) : NwcDocument.Open(input, options);
+        input.Dispose();
+
+        Assert.True(scratch.Length > 0);
+        var leaves = document.RootNode!.Children[0].Children;
+        Assert.Same(leaves[0].PropertyTabs[1], leaves[1].PropertyTabs[1]);
+        var shared = leaves[0].PropertyTabs[1];
+        leaves[0].PropertyTabs.Clear();
+
+        Assert.Equal("T", Assert.Single(shared.Properties).Value);
+        Assert.Equal("1002", Assert.Single(leaves[1].PropertyTabs[2].Properties).Value);
+        Assert.Equal(["1001", "T", "1001"], leaves[0].Properties.Select(record => record.Value));
+        Assert.Equal(["1002", "T", "1002"], leaves[1].Properties.Select(record => record.Value));
+        leaves[0].Properties.Clear();
+        Assert.Empty(leaves[0].Properties);
+        Assert.Equal("T", Assert.Single(shared.Properties).Value);
+    }
+
+    [Fact]
+    public void Open_PropertyScratchRejectsSharedOrNonemptyStorage()
+    {
+        using var input = new MemoryStream(File(null));
+        using var scratch = new MemoryStream();
+        Assert.Throws<ArgumentException>(() => NwcDocument.Open(input, new NwcReaderOptions { PropertyScratch = input }));
+        Assert.Throws<ArgumentException>(() => NwcDocument.Open(input,
+            new NwcReaderOptions { PropertyScratch = scratch, GeometryScratch = scratch }));
+        scratch.WriteByte(1);
+        Assert.Throws<ArgumentException>(() => NwcDocument.Open(input, new NwcReaderOptions { PropertyScratch = scratch }));
+    }
+
     [Fact]
     public async Task Open_DeferredPropertyStreams_AreReadOnlyWhenRequested()
     {

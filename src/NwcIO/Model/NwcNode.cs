@@ -25,8 +25,31 @@ public sealed class NwcNode
     /// <summary>Child nodes nested under this item.</summary>
     public List<NwcNode> Children { get; } = [];
 
+    private List<NwcPropertyRecord>? _properties;
+    private IReadOnlyList<NwcPropertyTab>? _parsedTabs;
+    private int _parsedPropertyCount;
+
     /// <summary>Properties attached directly to this node.</summary>
-    public List<NwcPropertyRecord> Properties { get; } = [];
+    public List<NwcPropertyRecord> Properties
+    {
+        get
+        {
+            if (_properties is { } properties) return properties;
+
+            properties = new List<NwcPropertyRecord>(_parsedPropertyCount);
+            if (_parsedTabs is { } tabs)
+            {
+                foreach (var tab in tabs) properties.AddRange(tab.Properties);
+            }
+            return Interlocked.CompareExchange(ref _properties, properties, null) ?? properties;
+        }
+    }
+
+    internal void SetLazyProperties(IReadOnlyList<NwcPropertyTab> tabs, int count)
+    {
+        _parsedTabs = tabs;
+        _parsedPropertyCount = count;
+    }
 
     /// <summary>Property tabs in DbCache slot order, or grouped by record class for a linked writer cache. Tab records also appear in <see cref="Properties"/>.</summary>
     public List<NwcPropertyTab> PropertyTabs { get; } = [];
@@ -81,5 +104,5 @@ public sealed class NwcNode
     /// <summary>Every mesh instance placed at this node in a DbCache model or a linked writer cache.</summary>
     public List<NwcMesh> Meshes { get; } = [];
 
-    public override string ToString() => $"{Name} ({Class}) [Children: {Children.Count}, Props: {Properties.Count}]";
+    public override string ToString() => $"{Name} ({Class}) [Children: {Children.Count}, Props: {_properties?.Count ?? _parsedPropertyCount}]";
 }

@@ -164,6 +164,7 @@ public sealed partial class NwcDocument
         cancellationToken.ThrowIfCancellationRequested();
         if (ReferenceEquals(stream, options.GeometryScratch))
             throw new ArgumentException("Geometry scratch must be separate from the input stream.", nameof(options));
+        ValidatePropertyScratch(stream, options);
 
         bool keepStreamCatalog = options.KeepStreamCatalog;
         return NwcContainerReader.Read(stream, options.MaxDecompressedStreamBytes, options.MaxTotalDecompressedBytes,
@@ -528,12 +529,20 @@ public sealed partial class NwcDocument
         options ??= NwcReaderOptions.Default;
         if (ReferenceEquals(stream, options.GeometryScratch))
             throw new ArgumentException("Geometry scratch must be separate from the input stream.", nameof(options));
+        ValidatePropertyScratch(stream, options);
 
         bool keepStreamCatalog = options.KeepStreamCatalog;
         return await NwcContainerReader.ReadAsync(stream, options.MaxDecompressedStreamBytes, options.MaxTotalDecompressedBytes,
             deferPayloads: !keepStreamCatalog,
             container => ParseContainer(container, options, keepStreamCatalog, fallbackName, progress, cancellationToken),
             cancellationToken).ConfigureAwait(false);
+    }
+
+    private static void ValidatePropertyScratch(Stream input, NwcReaderOptions options)
+    {
+        if (options.PropertyScratch is { } scratch &&
+            (ReferenceEquals(input, scratch) || ReferenceEquals(options.GeometryScratch, scratch)))
+            throw new ArgumentException("Property scratch must be separate from the input and geometry scratch.", nameof(options));
     }
 
     /// <summary>Saves the document to a file using asynchronous I/O.</summary>

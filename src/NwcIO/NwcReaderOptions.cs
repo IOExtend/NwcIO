@@ -37,6 +37,13 @@ public sealed class NwcReaderOptions
     public Stream? GeometryScratch { get; set; }
 
     /// <summary>
+    /// Optional temporary storage for validated DbCache property tabs. Supply an empty, readable, writable, seekable
+    /// stream, distinct from the input and geometry scratch. The caller owns it and keeps it open and unchanged while
+    /// the tabs are in use. The records of each tab are loaded on demand.
+    /// </summary>
+    public Stream? PropertyScratch { get; set; }
+
+    /// <summary>
     /// Keep geometry in memory when the sum of the inflated DbCache geometry chunks is at or below this size.
     /// The default of zero uses <see cref="GeometryScratch"/> for every nonempty geometry segment when supplied.
     /// </summary>

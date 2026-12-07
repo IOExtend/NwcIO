@@ -158,10 +158,20 @@ public class HierarchyParserTests
         props.Str(null);
         Username(props, "Handle", "LcOpDwgEntityAttrib");
         props.Int(flags).Long(handle);
-        var leaf = HierarchyParser.Read(End(hierarchy), "Model", partitionProps: () => [props.ToArray()])[2];
+        byte[] hierarchyBytes = End(hierarchy);
+        byte[] propertyBytes = props.ToArray();
+        using var scratch = new MemoryStream();
+        var inMemory = HierarchyParser.Read(hierarchyBytes, "Model", partitionProps: () => [propertyBytes])[2];
+        var stored = HierarchyParser.Read(hierarchyBytes, "Model", partitionProps: () => [propertyBytes],
+            propertyScratch: new PropertyScratchStore(scratch))[2];
 
-        Assert.Equal([(15, "-9007199254740993", (long?)-value), (handleType, handleText, handleType == 15 ? (long?)handle : null)],
-            leaf.Properties.Select(p => (p.ValueType, p.Value, p.IntValue)));
+        var expected = new (int, string?, long?)[]
+        {
+            (15, "-9007199254740993", -value),
+            (handleType, handleText, handleType == 15 ? handle : null),
+        };
+        Assert.Equal(expected, inMemory.Properties.Select(p => (p.ValueType, p.Value, p.IntValue)));
+        Assert.Equal(expected, stored.Properties.Select(p => (p.ValueType, p.Value, p.IntValue)));
     }
 
     [Theory]
