@@ -7,10 +7,9 @@ namespace NwcIO.Scene;
 
 public static partial class NwcSceneReader
 {
-    private static readonly HashSet<string> KeyedTabs = new(StringComparer.Ordinal)
-    {
-        "LcRevitData_Element", "LcRevitData_Type", "LcRevitMaterialProperties", "LcRevitId",
-    };
+    private static readonly Dictionary<string, string> TabKeys =
+        new[] { "LcRevitData_Element", "LcRevitData_Type", "LcRevitMaterialProperties", "LcRevitId" }
+            .ToDictionary(static name => name, static name => "nwc:" + name, StringComparer.Ordinal);
 
     private static readonly HashSet<string> KeyedProperties = new(StringComparer.Ordinal)
     {
@@ -21,7 +20,8 @@ public static partial class NwcSceneReader
     // The ids of the sets of the node's tabs in slot order, each once; a tab's set is made at its first use, and a tab whose
     // properties are all left out has none (null in tabSets).
     // valuesSkipped counts the values of each tab once, at the tab's first use.
-    private static List<int> PropertySetIds(NwcNode node, SceneDocument scene, Dictionary<NwcPropertyTab, int?> tabSets, NwcLengthUnit unit, ref int valuesSkipped)
+    private static List<int> PropertySetIds(NwcNode node, SceneDocument scene, Dictionary<NwcPropertyTab, int?> tabSets,
+        PropertyKeyCache propertyKeys, NwcLengthUnit unit, ref int valuesSkipped)
     {
         var ids = new List<int>();
         var seen = new HashSet<int>();   // a crafted file can give one node any number of tabs, so the dedup stays linear
@@ -29,7 +29,7 @@ public static partial class NwcSceneReader
         {
             if (!tabSets.TryGetValue(tab, out int? id))
             {
-                id = AddPropertySet(scene, tab, unit, ref valuesSkipped);
+                id = AddPropertySet(scene, tab, propertyKeys, unit, ref valuesSkipped);
                 tabSets.Add(tab, id);
             }
 
@@ -42,9 +42,10 @@ public static partial class NwcSceneReader
         return ids;
     }
 
-    private static int? AddPropertySet(SceneDocument scene, NwcPropertyTab tab, NwcLengthUnit unit, ref int valuesSkipped)
+    private static int? AddPropertySet(SceneDocument scene, NwcPropertyTab tab, PropertyKeyCache propertyKeys,
+        NwcLengthUnit unit, ref int valuesSkipped)
     {
-        string? setKey = tab.InternalName is { } tabName && KeyedTabs.Contains(tabName) ? "nwc:" + tabName : null;
+        string? setKey = tab.InternalName is { } tabName ? TabKeys.GetValueOrDefault(tabName) : null;
         var properties = new List<SceneProperty>();
         foreach (var record in tab.Properties)
         {
@@ -54,9 +55,7 @@ public static partial class NwcSceneReader
                 continue;
             }
 
-            // Only these names have one display name and one value type each; the folded lcldrevit_parameter_<text> names are lossy and repeat.
-            string? key = setKey is not null && record.InternalName is { } name
-                && (KeyedProperties.Contains(name) || StablePropertyName().IsMatch(name)) ? setKey + "." + name : null;
+            string? key = setKey is not null && record.InternalName is { } name ? propertyKeys.Get(setKey, name) : null;
             properties.Add(new SceneProperty { Name = record.Name, Key = key, Value = SceneValue.FromText(text) });
         }
 
@@ -68,6 +67,24 @@ public static partial class NwcSceneReader
         int id = scene.PropertySets.Count + 1;
         scene.PropertySets.Add(new ScenePropertySet { Id = id, Name = tab.Name, Key = setKey, Properties = properties });
         return id;
+    }
+
+    // Property names repeat across elements. Bound the cache so custom names cannot turn it into another copy of the model.
+    private sealed class PropertyKeyCache
+    {
+        private readonly Dictionary<(string Tab, string Name), string?> _keys = [];
+
+        public string? Get(string tab, string name)
+        {
+            var pair = (tab, name);
+            if (_keys.TryGetValue(pair, out string? key)) return key;
+
+            // Folded lcldrevit_parameter_<text> names are lossy and repeat, unlike keys for built-in parameters.
+            key = KeyedProperties.Contains(name) || StablePropertyName().IsMatch(name) ? tab + "." + name : null;
+            if (_keys.Count < 16_384 && name.Length <= 256)
+                _keys.Add(pair, key);
+            return key;
+        }
     }
 
     // RvtIO.Scene's display text: the invariant culture, six significant digits and its exact factors from Revit's internal units
