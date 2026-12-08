@@ -10,6 +10,9 @@ namespace NwcIO.Internal.Parsing;
 /// </summary>
 internal static class StreamClassifier
 {
+    // Saved-view signatures may start 512 bytes into the stream and need 96 bytes of remaining data.
+    internal const int PrefixLength = 608;
+
     public static void ClassifyAll(IReadOnlyList<LcRawStream> streams) =>
         ClassifyAllAsync(streams, default).GetSynchronousResult();
 
@@ -18,7 +21,8 @@ internal static class StreamClassifier
         for (int i = 0; i < streams.Count; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            streams[i].Kind = Classify(await streams[i].GetDataAsync().ConfigureAwait(false));
+            var stream = streams[i];
+            stream.Kind = stream.VerifiedPrefixKind ?? Classify(await stream.GetDataAsync().ConfigureAwait(false));
         }
 
         // Post-pass: TOC catalogs preceding geometry chunks in Section 0
@@ -37,9 +41,12 @@ internal static class StreamClassifier
         }
     }
 
-    public static NwcStreamKind Classify(LcRawStream stream) => Classify(stream.Data);
+    public static NwcStreamKind Classify(LcRawStream stream) => stream.VerifiedPrefixKind ?? Classify(stream.Data);
 
-    private static NwcStreamKind Classify(byte[] data)
+    private static NwcStreamKind Classify(byte[] data) => ClassifyPrefix(data, data.Length)!.Value;
+
+    // A TOC whose entries extend past the prefix still needs its full data.
+    internal static NwcStreamKind? ClassifyPrefix(ReadOnlySpan<byte> data, int length)
     {
         if (data.Length < 8)
         {
@@ -48,7 +55,7 @@ internal static class StreamClassifier
 
         // Partition header: starts with int64 7, then a length-prefixed source path, or a null path [-1] and the -1 marker.
         if (BinaryPrimitives.ReadInt64LittleEndian(data) == 7 &&
-            (LooksLikeLengthPrefixedText(data, 8) || (ReadInt32(data, 8) == -1 && ReadInt32(data, 12) == -1)))
+            (LooksLikeLengthPrefixedText(data, 8, length) || (ReadInt32(data, 8) == -1 && ReadInt32(data, 12) == -1)))
         {
             return NwcStreamKind.PartitionHeader;
         }
@@ -85,7 +92,7 @@ internal static class StreamClassifier
             var p1 = ReadInt32(data, 16);
             var p2 = ReadInt32(data, 20);
             var vertexCount = p2 > 0 && p2 % 3 == 0 ? p2 / 3 : p1;
-            if (vertexCount >= 3 && 24L + 12L * vertexCount <= data.Length)
+            if (vertexCount >= 3 && 24L + 12L * vertexCount <= length)
             {
                 return NwcStreamKind.Geometry;
             }
@@ -100,8 +107,13 @@ internal static class StreamClassifier
             if (recCount > 0 && recCount < 1_000_000 && chunkCount > 0 && chunkCount < 5000)
             {
                 var expected = 8 + 4 * chunkCount + 4 * recCount;
-                if (data.Length == expected || data.Length == expected + 4)
+                if (length == expected || length == expected + 4)
                 {
+                    if (data.Length < expected)
+                    {
+                        return null;
+                    }
+
                     // GUID bytes can also match the header; catalog sizes and lengths must be positive.
                     var validEntries = true;
                     for (var offset = 8; offset < expected; offset += 4)
@@ -121,10 +133,10 @@ internal static class StreamClassifier
         }
 
         // GUID table: [a][count] followed by exactly count 16-byte GUIDs.
-        if (data.Length >= 8 && (data.Length - 8) % 16 == 0)
+        if ((length - 8) % 16 == 0)
         {
             int count = ReadInt32(data, 4);
-            if (count > 0 && count == (data.Length - 8) / 16)
+            if (count > 0 && count == (length - 8) / 16)
             {
                 return NwcStreamKind.Guids;
             }
@@ -170,7 +182,7 @@ internal static class StreamClassifier
         return NwcStreamKind.Unknown;
     }
 
-    private static bool IsSavedViewsStream(byte[] data)
+    private static bool IsSavedViewsStream(ReadOnlySpan<byte> data)
     {
         int limit = Math.Min(data.Length - 96, 512);
         for (int i = 0; i <= limit; i += 4)
@@ -178,10 +190,10 @@ internal static class StreamClassifier
             if (ReadInt32(data, i) == 517 && ReadInt32(data, i + 4) is 0 or 1)
             {
                 // Check if quaternion at i + 36 is approximately normalized
-                double qx = BinaryPrimitives.ReadDoubleLittleEndian(data.AsSpan(i + 36));
-                double qy = BinaryPrimitives.ReadDoubleLittleEndian(data.AsSpan(i + 44));
-                double qz = BinaryPrimitives.ReadDoubleLittleEndian(data.AsSpan(i + 52));
-                double qw = BinaryPrimitives.ReadDoubleLittleEndian(data.AsSpan(i + 60));
+                double qx = BinaryPrimitives.ReadDoubleLittleEndian(data[(i + 36)..]);
+                double qy = BinaryPrimitives.ReadDoubleLittleEndian(data[(i + 44)..]);
+                double qz = BinaryPrimitives.ReadDoubleLittleEndian(data[(i + 52)..]);
+                double qw = BinaryPrimitives.ReadDoubleLittleEndian(data[(i + 60)..]);
                 double norm = qx * qx + qy * qy + qz * qz + qw * qw;
                 // W = 0 is a 180° turn, so the camera position, not W, rules out a chance match
                 if (Math.Abs(norm - 1.0) < 0.005 && HasFinitePosition(data, i))
@@ -193,15 +205,15 @@ internal static class StreamClassifier
         return false;
     }
 
-    private static bool HasFinitePosition(byte[] data, int offset) =>
-        double.IsFinite(BinaryPrimitives.ReadDoubleLittleEndian(data.AsSpan(offset + 12))) &&
-        double.IsFinite(BinaryPrimitives.ReadDoubleLittleEndian(data.AsSpan(offset + 20))) &&
-        double.IsFinite(BinaryPrimitives.ReadDoubleLittleEndian(data.AsSpan(offset + 28)));
+    private static bool HasFinitePosition(ReadOnlySpan<byte> data, int offset) =>
+        double.IsFinite(BinaryPrimitives.ReadDoubleLittleEndian(data[(offset + 12)..])) &&
+        double.IsFinite(BinaryPrimitives.ReadDoubleLittleEndian(data[(offset + 20)..])) &&
+        double.IsFinite(BinaryPrimitives.ReadDoubleLittleEndian(data[(offset + 28)..]));
 
-    private static int ReadInt32(byte[] data, int offset) =>
-        offset + 4 <= data.Length ? BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(offset)) : 0;
+    private static int ReadInt32(ReadOnlySpan<byte> data, int offset) =>
+        offset + 4 <= data.Length ? BinaryPrimitives.ReadInt32LittleEndian(data[offset..]) : 0;
 
-    private static bool LooksLikeLengthPrefixedText(byte[] data, int offset)
+    private static bool LooksLikeLengthPrefixedText(ReadOnlySpan<byte> data, int offset, int length)
     {
         if (offset + 4 > data.Length)
         {
@@ -209,7 +221,7 @@ internal static class StreamClassifier
         }
 
         int len = ReadInt32(data, offset);
-        if (len is <= 0 or > 8192 || offset + 4 + len > data.Length)
+        if (len is <= 0 or > 8192 || offset + 4 + len > length)
         {
             return false;
         }
@@ -227,7 +239,7 @@ internal static class StreamClassifier
         return true;
     }
 
-    private static bool ContainsAscii(byte[] data, int start, int end, string needle)
+    private static bool ContainsAscii(ReadOnlySpan<byte> data, int start, int end, string needle)
     {
         if (end + needle.Length > data.Length)
         {

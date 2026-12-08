@@ -7,6 +7,52 @@ namespace NwcIO.Tests;
 
 public class StreamClassifierTests
 {
+    [Fact]
+    public void ClassifyPrefix_LongPartitionPath_UsesTheStreamLength()
+    {
+        const int pathLength = 2_000;
+        var data = new byte[12 + pathLength];
+        BinaryPrimitives.WriteInt64LittleEndian(data, 7);
+        BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(8), pathLength);
+        data.AsSpan(12).Fill((byte)'a');
+
+        var prefix = data.AsSpan(0, StreamClassifier.PrefixLength);
+        Assert.Equal(NwcStreamKind.PartitionHeader, StreamClassifier.ClassifyPrefix(prefix, data.Length));
+        Assert.Equal(NwcStreamKind.Unknown, StreamClassifier.ClassifyPrefix(prefix, data.Length - 1));
+    }
+
+    [Fact]
+    public void ClassifyPrefix_SavedViewAtLastSupportedOffset_ReturnsSavedViews()
+    {
+        var data = new byte[2_000];
+        SavedViewStream(1).Data.CopyTo(data, 512);
+
+        Assert.Equal(NwcStreamKind.SavedViews,
+            StreamClassifier.ClassifyPrefix(data.AsSpan(0, StreamClassifier.PrefixLength), data.Length));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Classify_LargeTocChecksEntriesBeyondThePrefix(bool invalidLastEntry)
+    {
+        const int recordCount = 200;
+        var data = new byte[8 + sizeof(int) * (recordCount + 1)];
+        BinaryPrimitives.WriteInt32LittleEndian(data, recordCount);
+        for (int offset = 4; offset < data.Length; offset += sizeof(int))
+        {
+            BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(offset), 1);
+        }
+        if (invalidLastEntry)
+        {
+            data.AsSpan(data.Length - sizeof(int)).Clear();
+        }
+
+        Assert.Null(StreamClassifier.ClassifyPrefix(data.AsSpan(0, StreamClassifier.PrefixLength), data.Length));
+        Assert.Equal(invalidLastEntry ? NwcStreamKind.Unknown : NwcStreamKind.Toc,
+            StreamClassifier.ClassifyPrefix(data, data.Length));
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(2)]

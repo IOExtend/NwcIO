@@ -66,6 +66,7 @@ internal sealed record LcRawStream
             : this;
     public int DeferredLength { get; init; }
     public int DecompressedLength => _data?.Length ?? DeferredLength;
+    internal NwcStreamKind? VerifiedPrefixKind { get; init; }
 
     public NwcStreamKind Kind { get; set; } = NwcStreamKind.Unknown;
 
