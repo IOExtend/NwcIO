@@ -192,7 +192,10 @@ public sealed partial class NwcDocument
 
         fileInfo.FormatVersion ??= container.Sections.Select(s => s.InternalVersion).FirstOrDefault(v => v is not null);
         bool linkedWriterCache = segments is null && fileInfo.Options.Contains(WriterSceneLinks.MetreCacheOption);
-        fileInfo.LengthUnit = options.LengthUnit ?? (linkedWriterCache ? NwcLengthUnit.Meters : InferLengthUnit(fileInfo.LoaderPlugin));
+        var declaredUnit = options.LengthUnit ?? await ModelGraphReader.ReadPartitionUnitAsync(container, segments).ConfigureAwait(false);
+        fileInfo.LengthUnit = options.LengthUnit is not null || declaredUnit != NwcLengthUnit.Unknown
+            ? declaredUnit
+            : linkedWriterCache ? NwcLengthUnit.Meters : InferLengthUnit(fileInfo.LoaderPlugin);
         fileInfo.Encoding ??= container.Sections.Select(s => s.Encoding).FirstOrDefault(e => e is not null);
         fileInfo.ChunkMarker ??= container.Sections.Select(s => s.Marker).FirstOrDefault(m => m is not null);
 

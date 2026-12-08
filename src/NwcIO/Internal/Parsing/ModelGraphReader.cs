@@ -121,6 +121,47 @@ internal static class ModelGraphReader
             sharedNodesStream, () => PartitionRootStreams(streams, props));
     }
 
+    public static async ValueTask<NwcLengthUnit> ReadPartitionUnitAsync(NwcContainer container, ModelSegments? segments)
+    {
+        const string name = "LcOpNwdPartition";
+        NwcDbCacheEntry? partition = null;
+        if (segments is null)
+        {
+            return NwcLengthUnit.Unknown;
+        }
+
+        foreach (var entry in segments.Directory.Entries)
+        {
+            if (!entry.Name.AsSpan(entry.Name.LastIndexOf('\\') + 1).SequenceEqual(name))
+            {
+                continue;
+            }
+
+            if (partition is not null)
+            {
+                return NwcLengthUnit.Unknown;
+            }
+
+            partition = entry;
+        }
+
+        if (partition is null)
+        {
+            return NwcLengthUnit.Unknown;
+        }
+
+        try
+        {
+            var stream = SingleStream(container.Streams, partition, name);
+            return HierarchyParser.ReadStandalonePartitionUnit(await stream.GetDataAsync().ConfigureAwait(false));
+        }
+        catch (InvalidDataException)
+        {
+            // This optional metadata must not turn readable geometry into an error or imply a unit.
+            return NwcLengthUnit.Unknown;
+        }
+    }
+
     /// <summary>The tree first, so a tree that cannot be read fails before any geometry work; then geometry, fragments and links.</summary>
     /// <exception cref="InvalidDataException">A segment breaks its grammar or a fragment breaks a link rule.</exception>
     public static async ValueTask<ModelGraph> ReadAsync(ModelSegments segments, NwcReaderOptions options, string rootName,

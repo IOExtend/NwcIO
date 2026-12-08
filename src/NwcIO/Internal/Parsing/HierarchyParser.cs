@@ -42,6 +42,245 @@ internal static class HierarchyParser
 
     private static ReadOnlySpan<int> KnownClasses => [53, 22, 32, 52, 86, 31, 40, 41, 39, 79, 200, 185];
 
+    public static NwcLengthUnit ReadStandalonePartitionUnit(byte[] data)
+    {
+        int? unit = null;
+        // Publish attributes and light assets have release-specific bodies. Check the
+        // surrounding node and trailer framing without interpreting those bodies.
+        const string segment = "LcOpNwdPartition";
+        const int maxMetadataBytes = 64 * 1024;
+        var root = new LcObjectReader(data, segment);
+        int attributeCount = 0;
+        root.ReadPointer([32], _ =>
+        {
+            root.ReadString();
+            root.ReadString();
+            root.ReadPointer(UsernameClasses, _ =>
+            {
+                root.ReadString();
+                if (root.ReadString() != "LcOaPartition")
+                {
+                    throw root.Fail("standalone partition username is not LcOaPartition");
+                }
+                return Dropped;
+            }, allowNull: false, allowBackReference: false);
+            root.ReadInt32(); // node flags
+            if (root.ReadInt32() < 0)
+            {
+                throw root.Fail("negative standalone partition element index");
+            }
+            attributeCount = root.ReadCount(sizeof(int));
+            return Dropped;
+        }, allowNull: false, allowBackReference: false);
+
+        for (int position = Math.Max(root.Position, (data.Length - maxMetadataBytes + 3) & ~3);
+            position <= data.Length - 12; position += 4)
+        {
+            var candidate = data.AsSpan(position);
+            int length = BinaryPrimitives.ReadInt32LittleEndian(candidate);
+            if (length is < 6 or > 64 || length > candidate.Length - 4 || !IsStandaloneLoader(candidate.Slice(4, length)))
+            {
+                continue;
+            }
+
+            var reader = new LcObjectReader(data, segment, position);
+            int code;
+            try
+            {
+                code = ReadStandalonePartitionSourceMetadata(reader);
+                reader.ReadEnd();
+            }
+            catch (InvalidDataException)
+            {
+                continue;
+            }
+
+            if (!HasStandaloneTrailerPrefix(data, root.Position, attributeCount, root.Next, position))
+            {
+                continue;
+            }
+
+            if (unit is not null)
+            {
+                return NwcLengthUnit.Unknown;
+            }
+
+            unit = code;
+        }
+
+        return unit switch
+        {
+            0 => NwcLengthUnit.Meters,
+            1 => NwcLengthUnit.Centimeters,
+            2 => NwcLengthUnit.Millimeters,
+            3 => NwcLengthUnit.Feet,
+            4 => NwcLengthUnit.Inches,
+            5 => NwcLengthUnit.Yards,
+            6 => NwcLengthUnit.Kilometers,
+            7 => NwcLengthUnit.Miles,
+            8 => NwcLengthUnit.Micrometers,
+            9 => NwcLengthUnit.Mils,
+            10 => NwcLengthUnit.Microinches,
+            _ => NwcLengthUnit.Unknown,
+        };
+    }
+
+    private static bool HasStandaloneTrailerPrefix(
+        byte[] data, int nodeEnd, int attributeCount, int nextObject, int metadataStart)
+    {
+        int tail = metadataStart - (3 * sizeof(double) + sizeof(int));
+        if (tail < nodeEnd || (tail & 7) != 0)
+        {
+            return false;
+        }
+        for (int i = 0; i < 3; i++)
+        {
+            if (!double.IsFinite(BinaryPrimitives.ReadDoubleLittleEndian(data.AsSpan(tail + i * sizeof(double)))))
+            {
+                return false;
+            }
+        }
+
+        int first = nodeEnd + attributeCount * sizeof(int);
+        int last = attributeCount == 0 ? Math.Min(nodeEnd, tail - 8) : tail - 8;
+        for (int start = first; start <= last; start += 4)
+        {
+            var prefix = data.AsSpan(start, tail - start);
+            int lightCount = BinaryPrimitives.ReadInt32LittleEndian(prefix[4..]);
+            if (BinaryPrimitives.ReadInt32LittleEndian(prefix) != 2 || lightCount < 0)
+            {
+                continue;
+            }
+            if (lightCount == 0)
+            {
+                if (prefix.Length == 8 || (prefix.Length == 12 && BinaryPrimitives.ReadInt32LittleEndian(prefix[8..]) == 0))
+                {
+                    return true;
+                }
+                continue;
+            }
+
+            if (prefix.Length < 20 || lightCount > (prefix.Length - 8) / 8
+                || BinaryPrimitives.ReadInt32LittleEndian(prefix[12..]) != 27)
+            {
+                continue;
+            }
+
+            int lightId = BinaryPrimitives.ReadInt32LittleEndian(prefix[8..]);
+            if (lightId >= nextObject && lightId - nextObject <= (start - nodeEnd) / 8
+                && HasCompleteStandaloneLights(data, start + 8, tail, lightId, lightCount))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool HasCompleteStandaloneLights(byte[] data, int start, int end, int firstId, int count)
+    {
+        // Earlier opaque attributes can advance object IDs but cannot supply a light back-reference.
+        var reader = new LcObjectReader(data, "LcOpNwdPartition", start, firstId);
+        object ReadAsset(int cls) => cls switch
+        {
+            182 => LegacyAppearanceAssetParser.ReadAsset(reader, ReadAsset),
+            183 => LegacyAppearanceAssetParser.ReadSchema(reader, ReadAsset),
+            _ => ReadMaterialJson(reader),
+        };
+        int light = 0;
+        object ReadLight(int _)
+        {
+            if (reader.ReadInt32() != 1)
+            {
+                throw reader.Fail("class-27 light marker is not 1");
+            }
+
+            bool hasAsset = reader.PeekInt32() is not (0 or 1);
+            if (hasAsset)
+            {
+                reader.ReadPointer([182, 185], ReadAsset, allowNull: false);
+            }
+            else
+            {
+                reader.ReadInt32();
+            }
+
+            for (int i = 0; i < 12; i++) reader.ReadDouble();
+            // Asset lights can omit the final value at the end of the standalone light list.
+            if (hasAsset && light + 1 == count && reader.Position == end)
+            {
+                return Dropped;
+            }
+
+            int next = reader.Next;
+            if (!hasAsset || light + 1 == count
+                || (!reader.NextWordsAre([next, 27, 1, next + 1, 182])
+                    && !reader.NextWordsAre([next, 27, 1, next + 1, 185])))
+            {
+                reader.ReadDouble();
+            }
+
+            return Dropped;
+        }
+
+        try
+        {
+            Func<int, object> readLight = ReadLight;
+            for (; light < count; light++)
+            {
+                reader.ReadPointer(PartitionLightClasses, readLight, allowNull: false);
+            }
+
+            return reader.Position == end || (reader.Position == end - 4 && reader.ReadInt32() == 0);
+        }
+        catch (InvalidDataException)
+        {
+            return false;
+        }
+    }
+
+    private static bool IsStandaloneLoader(ReadOnlySpan<byte> name)
+    {
+        if (name.SequenceEqual("LcNwcLoaderPlugin:lclddwg"u8) || name.SequenceEqual("LcNwcLoaderPlugin:lcldrvm"u8))
+        {
+            return true;
+        }
+
+        if (!name.StartsWith("lcodp"u8))
+        {
+            return false;
+        }
+        foreach (byte value in name[5..])
+        {
+            if (!char.IsAsciiLetterOrDigit((char)value) && value != (byte)'_')
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static int ReadStandalonePartitionSourceMetadata(LcObjectReader reader)
+    {
+        reader.ReadString();
+        int version = reader.ReadInt32();
+        int linearUnit = reader.ReadInt32();
+        int angularUnit = reader.ReadInt32();
+        if (version <= 0 || angularUnit is not (0 or 1))
+        {
+            throw reader.Fail("invalid source version or angular unit");
+        }
+
+        for (int i = 0; i < 6; i++) reader.ReadDouble();
+        reader.ReadInt32();
+        reader.ReadString();
+        reader.ReadInt32();
+        reader.ReadString();
+        for (int i = 0; i < 7; i++) reader.ReadDouble();
+        reader.ReadInt32();
+        reader.ReadInt32();
+        return linearUnit;
+    }
+
     /// <param name="includeProperties">False leaves every node's properties empty; the class-86 bodies are still read and checked.</param>
     /// <param name="guids">The <c>LcOpGuidStore</c> table that element indices point into; null is an empty table.</param>
     /// <param name="partitionProps">

@@ -13,25 +13,26 @@ internal sealed class LcObjectReader
     // shortcut: fixed cap on pointer nesting and expanded tree height, so parsing and the recursive tree walkers (MaterialParser, JsonExporter, diff, sets) cannot overflow the stack; raise it if a measured real tree comes near it
     public const int MaxNestingDepth = 256;
 
-    private const int FirstId = 100;
-
     private readonly byte[] _data;
     private readonly string _segment;
+    private readonly int _firstId;
 
-    // Index = id - FirstId; Body stays null until the object's body is finished.
+    // Index = id - _firstId; Body stays null until the object's body is finished.
     private readonly List<(int ClassId, object? Body)> _objects = [];
     private int _depth;
 
-    public LcObjectReader(byte[] data, string segment)
+    public LcObjectReader(byte[] data, string segment, int position = 0, int firstId = 100)
     {
         _data = data;
         _segment = segment;
+        _firstId = firstId;
+        Position = position;
     }
 
     public int Position { get; private set; }
 
     /// <summary>The id the next new object takes; inside a body, the body's own id is <c>Next - 1</c> until it reads a pointer.</summary>
-    public int Next => FirstId + _objects.Count;
+    public int Next => _firstId + _objects.Count;
 
     public int PeekInt32() => BinaryPrimitives.TryReadInt32LittleEndian(_data.AsSpan(Position), out int value)
         ? value : throw Fail("i32 passes the end of the data");
@@ -51,12 +52,12 @@ internal sealed class LcObjectReader
             return next == classId;
         }
 
-        if (lead != 1 || next < FirstId || next >= Next)
+        if (lead != 1 || next < _firstId || next >= Next)
         {
             return false;
         }
 
-        var reference = _objects[next - FirstId];
+        var reference = _objects[next - _firstId];
         return reference.Body is not null && reference.ClassId == classId;
     }
 
@@ -216,12 +217,12 @@ internal sealed class LcObjectReader
             }
 
             int id = ReadInt32();
-            if (id < FirstId || id >= Next)
+            if (id < _firstId || id >= Next)
             {
                 throw Fail($"back-reference to unknown id {id}");
             }
 
-            var (classId, body) = _objects[id - FirstId];
+            var (classId, body) = _objects[id - _firstId];
             if (body is null)
             {
                 throw Fail($"back-reference to unfinished object {id}");
