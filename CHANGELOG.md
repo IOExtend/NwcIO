@@ -4,6 +4,20 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-08
+
+### Added
+
+- Read the declared length unit from supported NWD root partition metadata. Explicit `NwcReaderOptions.LengthUnit` overrides still take precedence (#307).
+- Read packed geometry tables and four-byte-aligned triangle records in geometry-only NWD caches (#303).
+
+### Fixed
+
+- Read legacy DWG partitions with empty GUID stores, inline entity handles, DWG insert and pose transforms, and short partition trailers with back-references (#301, #302, #305).
+- Read legacy typed appearance assets in fragments and hierarchy attributes, and retain arbitrary-plane vectors and origins as properties (#304, #306, #308).
+- Open legacy partition hierarchies whose property stream table is absent or empty (#308).
+- Accept single-precision rounding at individual triangle bounds and planar meshes on one face of a symmetric stored extent (#309).
+
 ## [0.19.0] - 2026-12-06
 
 ### Added
