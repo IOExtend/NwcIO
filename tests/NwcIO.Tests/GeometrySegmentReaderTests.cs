@@ -150,9 +150,9 @@ public class GeometrySegmentReaderTests
     public void Read_RecordValidUnderBothWidths_DecodesSixteenBits()
     {
         var record = BuildBothWidths();
-        Assert.Equal(3 * 102, GeometryRecordParser.Parse(record, 8).Indices.Length);
+        Assert.Equal(3 * 102, GeometryRecordParser.Parse(record, 8).Indices.Count);
         var decoded = GeometrySegmentReader.Read([Chunk(record, 1)], Toc(1, [1], [record.Length], padTo8: true)).Single();
-        Assert.Equal(3 * 30, decoded.Indices.Length);
+        Assert.Equal(3 * 30, decoded.Indices.Count);
         Assert.Equal(GeometryRecordParser.Parse(record, 16).Normals, decoded.Normals);
     }
 
