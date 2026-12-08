@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Collections;
 using System.Numerics;
 using System.Text;
 using System.Text.Unicode;
@@ -16,10 +17,10 @@ internal sealed class GeometryRecord
     public int? TextStyleIndex { get; init; }
 
     /// <summary>Render vertices: render vertex r sits at position VMap[r].</summary>
-    public required Vector3d[] Vertices { get; init; }
+    public required IReadOnlyList<Vector3d> Vertices { get; init; }
 
     /// <summary>Triangles over <see cref="Vertices"/>, counter-clockwise; empty for lines.</summary>
-    public required int[] Indices { get; init; }
+    public required IReadOnlyList<int> Indices { get; init; }
 
     /// <summary>Segment pairs over <see cref="Vertices"/>; empty for triangles.</summary>
     public required int[] LineIndices { get; init; }
@@ -39,7 +40,7 @@ internal sealed class GeometryRecord
     /// <summary>Axis-aligned bounds in local geometry coordinates.</summary>
     public required BoundingBox3d Bounds { get; init; }
 
-    public int PrimitiveCount => IsPoints ? Vertices.Length : IsLines ? LineIndices.Length / 2 : Indices.Length / 3;
+    public int PrimitiveCount => IsPoints ? Vertices.Count : IsLines ? LineIndices.Length / 2 : Indices.Count / 3;
 }
 
 /// <summary>
@@ -120,25 +121,26 @@ internal static class GeometryRecordParser
             throw Fail("compact positions require one position per vertex", at);
         }
 
-        var positions = new Vector3d[npos];
+        var positions = new Vector3[npos];
         var bounds = BoundingBox3d.Empty;
         for (int i = 0; i < npos; i++)
         {
             var span = record[(pos + 12 * i)..];
-            positions[i] = new Vector3d(
+            var point = new Vector3(
                 BinaryPrimitives.ReadSingleLittleEndian(span),
                 BinaryPrimitives.ReadSingleLittleEndian(span[4..]),
                 BinaryPrimitives.ReadSingleLittleEndian(span[8..]));
-            if (!double.IsFinite(positions[i].X) || !double.IsFinite(positions[i].Y) || !double.IsFinite(positions[i].Z))
+            if (!float.IsFinite(point.X) || !float.IsFinite(point.Y) || !float.IsFinite(point.Z))
             {
                 throw Fail("position is not finite", pos + 12 * i);
             }
 
-            bounds = bounds.Union(positions[i]);
+            positions[i] = point;
+            bounds = bounds.Union(new Vector3d(point.X, point.Y, point.Z));
         }
 
         pos += 4 * p2;
-        var vertices = p1 == npos ? positions : Array.ConvertAll(Tokens(record, ref pos, p1, npos, false), i => positions[i]);
+        var vertices = new FloatPositions(positions, p1 == npos ? null : Tokens(record, ref pos, p1, npos, false));
 
         int nextId = 102;
         at = pos;
@@ -413,13 +415,50 @@ internal static class GeometryRecordParser
         {
             IsLines = lines,
             Vertices = vertices,
-            Indices = indices,
+            Indices = indices.Length > 0 && p1 <= ushort.MaxValue + 1
+                ? new NarrowIndices(Array.ConvertAll(indices, i => (ushort)i))
+                : indices,
             LineIndices = lineIndices,
             Normals = normals,
             TexCoords = texCoords,
             LineColors = lines ? colors : null,
             Bounds = bounds,
         };
+    }
+
+    // Source positions are binary32. Widening on access preserves the exact values and the render-vertex map.
+    private sealed class FloatPositions(Vector3[] positions, int[]? map) : IReadOnlyList<Vector3d>
+    {
+        public int Count => map?.Length ?? positions.Length;
+
+        public Vector3d this[int index]
+        {
+            get
+            {
+                var point = positions[map is null ? index : map[index]];
+                return new Vector3d(point.X, point.Y, point.Z);
+            }
+        }
+
+        public IEnumerator<Vector3d> GetEnumerator()
+        {
+            for (int i = 0; i < Count; i++) yield return this[i];
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private sealed class NarrowIndices(ushort[] indices) : IReadOnlyList<int>
+    {
+        public int Count => indices.Length;
+        public int this[int index] => indices[index];
+
+        public IEnumerator<int> GetEnumerator()
+        {
+            foreach (ushort index in indices) yield return index;
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     private static GeometryRecord ReadParametric(ReadOnlySpan<byte> record, int pos, bool hasSide)
