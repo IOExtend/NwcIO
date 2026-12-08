@@ -1,12 +1,32 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
 using NwcIO.Internal.Container;
+using NwcIO.Internal.Parsing;
 using Xunit;
 
 namespace NwcIO.Tests;
 
 public class ContainerReaderTests
 {
+    [Fact]
+    public void Read_DeferredGeometry_ClassifiesWithoutReplayingThePayload()
+    {
+        var payload = new byte[70_000];
+        BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(4), 94);
+        BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(12), 60);
+        BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(16), 1000);
+        using var input = new MemoryStream(ContainerWith(CompressZlib(payload)));
+        var container = NwcContainerReader.Read(input, NwcContainerReader.DefaultMaxDecompressedStreamBytes,
+            NwcContainerReader.DefaultMaxTotalDecompressedBytes, deferPayloads: true, static result => result, default);
+        var stream = Assert.Single(container.Streams);
+        Assert.Equal(payload.Length, stream.DecompressedLength);
+        Assert.Equal(NwcStreamKind.Geometry, stream.VerifiedPrefixKind);
+
+        var guarded = stream with { ReadPayload = static () => throw new InvalidOperationException("Unexpected replay.") };
+        StreamClassifier.ClassifyAll([guarded]);
+        Assert.Equal(NwcStreamKind.Geometry, guarded.Kind);
+    }
+
     [Fact]
     public void Read_SyntheticBackToBackStreams_InflatesAndPreservesLengths()
     {

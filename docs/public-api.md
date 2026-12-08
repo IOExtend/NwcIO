@@ -40,7 +40,9 @@ Exceeding it throws `InvalidDataException` before the reader expands the tree. A
 `NwcDocument.Open` overloads for paths and streams accept an `IProgress<NwcProgress>` and
 `CancellationToken`. Cancellation is checked during container scanning and between parsing phases.
 A non-seekable input uses a temporary file. With `KeepStreamCatalog = false`, stream payloads
-are inflated on demand during parsing.
+are inflated on demand during parsing. The initial validation pass also classifies streams whose
+headers identify their type. A table of contents that needs more bytes is checked when its payload is read.
+Synchronous opens also inflate deferred hierarchy property streams one at a time as the parser needs them.
 
 `NwcDocument.Save` and `SaveJson` accept cancellation and progress for paths and streams.
 Path saves replace the destination after the output has been written successfully. A cancelled stream

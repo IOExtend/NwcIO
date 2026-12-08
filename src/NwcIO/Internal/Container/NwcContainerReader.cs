@@ -3,6 +3,7 @@ using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using NwcIO.Internal.Parsing;
 
 namespace NwcIO.Internal.Container;
 
@@ -153,6 +154,7 @@ internal static class NwcContainerReader
         var sections = new List<LcUStreamHeader>();
         var streams = new List<LcRawStream>();
         var inflateBuffer = new byte[InflateBufferSize];
+        var prefix = deferPayloads ? new byte[StreamClassifier.PrefixLength] : [];
         var budget = new InflateBudget(maxDecompressedStreamBytes, maxTotalDecompressedBytes);
         long pos = 0;
         while (pos < source.Length)
@@ -171,7 +173,7 @@ internal static class NwcContainerReader
                 }
 
                 if (IsZlibSignature(bytes.Span) &&
-                    await TryInflateAt(source, candidate, inflateBuffer, budget, deferPayloads).ConfigureAwait(false) is { } stream)
+                    await TryInflateAt(source, candidate, inflateBuffer, prefix, budget, deferPayloads).ConfigureAwait(false) is { } stream)
                 {
                     streams.Add(stream with
                     {
@@ -245,6 +247,7 @@ internal static class NwcContainerReader
         BufferedInput source,
         long offset,
         byte[] buffer,
+        byte[] prefix,
         InflateBudget budget,
         bool deferPayload)
     {
@@ -275,6 +278,11 @@ internal static class NwcContainerReader
                 }
 
                 budget.Charge(offset, length, count);
+                if (length < prefix.Length)
+                {
+                    var take = Math.Min(count, prefix.Length - length);
+                    target.Span[..take].CopyTo(prefix.AsSpan(length));
+                }
                 length += count;
                 if (!stored && !replay)
                 {
@@ -316,6 +324,7 @@ internal static class NwcContainerReader
                 ? stream with
                 {
                     DeferredLength = length,
+                    VerifiedPrefixKind = StreamClassifier.ClassifyPrefix(prefix.AsSpan(0, Math.Min(length, prefix.Length)), length),
                     ReadPayload = () => ReadPayload(source, offset, compressedLength, length),
                     RequiresAsyncRead = source.Asynchronous,
                 }
