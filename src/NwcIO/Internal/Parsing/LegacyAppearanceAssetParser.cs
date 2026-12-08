@@ -39,7 +39,7 @@ internal static class LegacyAppearanceAssetParser
         int type = reader.ReadInt32();
         reader.ReadInt32();
         reader.ReadString();
-        int choices = reader.ReadCount(type == 15 ? 8 : 0);
+        int choices = reader.ReadCount(type is 9 or 15 ? 8 : 0);
         reader.ReadInt32();
         int connections = reader.ReadCount(8);
         for (int i = 0; i < connections; i++)
@@ -58,6 +58,9 @@ internal static class LegacyAppearanceAssetParser
                 break;
             case 8:
                 reader.ReadDouble();
+                break;
+            case 9:
+                for (int i = 0; i < choices; i++) reader.ReadDouble();
                 break;
             case 10:
             case 12:

@@ -126,7 +126,7 @@ internal static class HierarchyParser
     }
 
     private static bool HasStandaloneTrailerPrefix(
-        ReadOnlySpan<byte> data, int nodeEnd, int attributeCount, int nextObject, int metadataStart)
+        byte[] data, int nodeEnd, int attributeCount, int nextObject, int metadataStart)
     {
         int tail = metadataStart - (3 * sizeof(double) + sizeof(int));
         if (tail < nodeEnd || (tail & 7) != 0)
@@ -135,7 +135,7 @@ internal static class HierarchyParser
         }
         for (int i = 0; i < 3; i++)
         {
-            if (!double.IsFinite(BinaryPrimitives.ReadDoubleLittleEndian(data[(tail + i * sizeof(double))..])))
+            if (!double.IsFinite(BinaryPrimitives.ReadDoubleLittleEndian(data.AsSpan(tail + i * sizeof(double)))))
             {
                 return false;
             }
@@ -145,7 +145,7 @@ internal static class HierarchyParser
         int last = attributeCount == 0 ? Math.Min(nodeEnd, tail - 8) : tail - 8;
         for (int start = first; start <= last; start += 4)
         {
-            var prefix = data[start..tail];
+            var prefix = data.AsSpan(start, tail - start);
             int lightCount = BinaryPrimitives.ReadInt32LittleEndian(prefix[4..]);
             if (BinaryPrimitives.ReadInt32LittleEndian(prefix) != 2 || lightCount < 0)
             {
@@ -160,17 +160,82 @@ internal static class HierarchyParser
                 continue;
             }
 
-            // The first light is a new class-27 object, even when its asset uses a
-            // legacy encoding. Further lights can take as little as a back-reference.
-            if (prefix.Length >= 20 && lightCount <= (prefix.Length - 8) / 8
-                && BinaryPrimitives.ReadInt32LittleEndian(prefix[8..]) >= nextObject
-                && BinaryPrimitives.ReadInt32LittleEndian(prefix[12..]) == 27
-                && BinaryPrimitives.ReadInt32LittleEndian(prefix[16..]) == 1)
+            if (prefix.Length < 20 || lightCount > (prefix.Length - 8) / 8
+                || BinaryPrimitives.ReadInt32LittleEndian(prefix[12..]) != 27)
+            {
+                continue;
+            }
+
+            int lightId = BinaryPrimitives.ReadInt32LittleEndian(prefix[8..]);
+            if (lightId >= nextObject && lightId - nextObject <= (start - nodeEnd) / 8
+                && HasCompleteStandaloneLights(data, start + 8, tail, lightId, lightCount))
             {
                 return true;
             }
         }
         return false;
+    }
+
+    private static bool HasCompleteStandaloneLights(byte[] data, int start, int end, int firstId, int count)
+    {
+        // Earlier opaque attributes can advance object IDs but cannot supply a light back-reference.
+        var reader = new LcObjectReader(data, "LcOpNwdPartition", start, firstId);
+        object ReadAsset(int cls) => cls switch
+        {
+            182 => LegacyAppearanceAssetParser.ReadAsset(reader, ReadAsset),
+            183 => LegacyAppearanceAssetParser.ReadSchema(reader, ReadAsset),
+            _ => ReadMaterialJson(reader),
+        };
+        int light = 0;
+        object ReadLight(int _)
+        {
+            if (reader.ReadInt32() != 1)
+            {
+                throw reader.Fail("class-27 light marker is not 1");
+            }
+
+            bool hasAsset = reader.PeekInt32() is not (0 or 1);
+            if (hasAsset)
+            {
+                reader.ReadPointer([182, 185], ReadAsset, allowNull: false);
+            }
+            else
+            {
+                reader.ReadInt32();
+            }
+
+            for (int i = 0; i < 12; i++) reader.ReadDouble();
+            // Asset lights can omit the final value at the end of the standalone light list.
+            if (hasAsset && light + 1 == count && reader.Position == end)
+            {
+                return Dropped;
+            }
+
+            int next = reader.Next;
+            if (!hasAsset || light + 1 == count
+                || (!reader.NextWordsAre([next, 27, 1, next + 1, 182])
+                    && !reader.NextWordsAre([next, 27, 1, next + 1, 185])))
+            {
+                reader.ReadDouble();
+            }
+
+            return Dropped;
+        }
+
+        try
+        {
+            Func<int, object> readLight = ReadLight;
+            for (; light < count; light++)
+            {
+                reader.ReadPointer(PartitionLightClasses, readLight, allowNull: false);
+            }
+
+            return reader.Position == end || (reader.Position == end - 4 && reader.ReadInt32() == 0);
+        }
+        catch (InvalidDataException)
+        {
+            return false;
+        }
     }
 
     private static bool IsStandaloneLoader(ReadOnlySpan<byte> name)
