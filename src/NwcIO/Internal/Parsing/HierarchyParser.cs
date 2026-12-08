@@ -86,7 +86,7 @@ internal static class HierarchyParser
             int code;
             try
             {
-                code = ReadPartitionSourceMetadata(reader, standalone: true);
+                code = ReadStandalonePartitionSourceMetadata(reader);
                 reader.ReadEnd();
             }
             catch (InvalidDataException)
@@ -193,13 +193,13 @@ internal static class HierarchyParser
         return true;
     }
 
-    private static int ReadPartitionSourceMetadata(LcObjectReader reader, bool standalone = false)
+    private static int ReadStandalonePartitionSourceMetadata(LcObjectReader reader)
     {
         reader.ReadString();
         int version = reader.ReadInt32();
         int linearUnit = reader.ReadInt32();
         int angularUnit = reader.ReadInt32();
-        if (standalone && (version <= 0 || angularUnit is not (0 or 1)))
+        if (version <= 0 || angularUnit is not (0 or 1))
         {
             throw reader.Fail("invalid source version or angular unit");
         }
@@ -615,7 +615,18 @@ internal static class HierarchyParser
 
             SkipDoubles(3);
             _reader.ReadInt32();
-            ReadPartitionSourceMetadata(_reader);
+            _reader.ReadString();
+            _reader.ReadInt32();
+            _reader.ReadInt32();
+            _reader.ReadInt32();
+            SkipDoubles(6);
+            _reader.ReadInt32();
+            _reader.ReadString();
+            _reader.ReadInt32();
+            _reader.ReadString();
+            SkipDoubles(7);
+            _reader.ReadInt32();
+            _reader.ReadInt32();
         }
 
         private object ReadPartitionLight(bool hasFollowingLight)
