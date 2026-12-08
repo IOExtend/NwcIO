@@ -375,11 +375,12 @@ internal static class GeometryRecordParser
 
         CheckEnd(record, ref pos, compact ? 4 : 8);
 
-        int[] indices = [], lineIndices = [];
-        int start = 0;
+        IReadOnlyList<int> indices = [];
+        int[] lineIndices = [];
         if (lines)
         {
             lineIndices = new int[2 * (p1 - count)];
+            int start = 0;
             int k = 0;
             foreach (int length in lengths)
             {
@@ -394,36 +395,45 @@ internal static class GeometryRecordParser
         }
         else
         {
-            indices = new int[3 * (corners.Length - (2 * count))];
-            int k = 0;
-            foreach (int length in lengths)
-            {
-                for (int i = 0; i + 2 < length; i++)
-                {
-                    // Odd strip triangles swap their first two corners so every triangle stays counter-clockwise.
-                    int a = corners[start + i], b = corners[start + i + 1];
-                    indices[k++] = i % 2 == 0 ? a : b;
-                    indices[k++] = i % 2 == 0 ? b : a;
-                    indices[k++] = corners[start + i + 2];
-                }
-
-                start += length;
-            }
+            indices = p1 <= ushort.MaxValue + 1
+                ? new NarrowIndices(DecodeTriangleIndices<ushort>(corners, lengths))
+                : DecodeTriangleIndices<int>(corners, lengths);
         }
 
         return new GeometryRecord
         {
             IsLines = lines,
             Vertices = vertices,
-            Indices = indices.Length > 0 && p1 <= ushort.MaxValue + 1
-                ? new NarrowIndices(Array.ConvertAll(indices, i => (ushort)i))
-                : indices,
+            Indices = indices,
             LineIndices = lineIndices,
             Normals = normals,
             TexCoords = texCoords,
             LineColors = lines ? colors : null,
             Bounds = bounds,
         };
+    }
+
+    private static T[] DecodeTriangleIndices<T>(int[] corners, int[] lengths) where T : IBinaryInteger<T>
+    {
+        var indices = new T[3 * (corners.Length - (2 * lengths.Length))];
+        int start = 0;
+        int k = 0;
+        foreach (int length in lengths)
+        {
+            for (int i = 0; i + 2 < length; i++)
+            {
+                // Corners are already in range. Swap the first two on odd triangles to preserve winding.
+                T a = T.CreateTruncating(corners[start + i]);
+                T b = T.CreateTruncating(corners[start + i + 1]);
+                indices[k++] = i % 2 == 0 ? a : b;
+                indices[k++] = i % 2 == 0 ? b : a;
+                indices[k++] = T.CreateTruncating(corners[start + i + 2]);
+            }
+
+            start += length;
+        }
+
+        return indices;
     }
 
     // Source positions are binary32. Widening on access preserves the exact values and the render-vertex map.

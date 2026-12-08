@@ -156,6 +156,29 @@ public class GeometryRecordParserTests
         Assert.Equal([0, 1, (int)ushort.MaxValue], record.Indices);
     }
 
+    [Theory]
+    [InlineData(ushort.MaxValue + 1, sizeof(ushort))]
+    [InlineData(ushort.MaxValue + 2, sizeof(int))]
+    public void Parse_CompactStrip_AllocatesOnlyTheFinalTriangleIndexBuffer(int vertexCount, int bytesPerIndex)
+    {
+        const int lengthBits = 17;
+        var header = new LcGraphWriter().Int(100).Int(94).Int(101).Int(60).Int(vertexCount).Int(3 * vertexCount);
+        var tail = new LcGraphWriter().Int(0).Int(0).Int(0)
+            .Int(1).Int(lengthBits).Int(1).Int(vertexCount << (32 - lengthBits)).Int(0);
+        byte[] data = [.. header.ToArray(), .. new byte[12 * vertexCount], .. tail.ToArray()];
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var record = GeometryRecordParser.Parse(data, 16, compact: true);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        int indexCount = 3 * (vertexCount - 2);
+        Assert.Equal(indexCount, record.Indices.Count);
+        Assert.Equal(vertexCount - 1, record.Indices[^1]);
+        // Position, corner and triangle arrays dominate, with room for object headers and parser bookkeeping.
+        long expected = (12L + sizeof(int)) * vertexCount + (long)bytesPerIndex * indexCount;
+        Assert.InRange(allocated, 0L, expected + 16 * 1024);
+    }
+
     // Normals (docs/format-notes.md §2.6): D0 +X, D1 -X, D2 +Y, D3 -Y, D4 +Z, D5 -Z; R1 bytes 92..95 are its four NTOK codes
     [Theory]
     [InlineData("D0D0D0D0", 1, 0, 0)]
