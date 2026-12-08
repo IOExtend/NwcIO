@@ -568,7 +568,7 @@ internal static class ModelGraphReader
             {
                 bool matches = record.IsParametric
                     ? EnclosesParametricBounds(fragment.Bounds, record.Bounds)
-                    : record.Indices.Length != 0 && MatchesTriangleBounds(fragment.Bounds, record.Bounds);
+                    : record.Indices.Count != 0 && MatchesTriangleBounds(fragment.Bounds, record.Bounds);
                 if (!matches)
                 {
                     throw Link(k, "bounding box differs from the record's");
