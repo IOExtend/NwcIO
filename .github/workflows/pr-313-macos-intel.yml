@@ -1,0 +1,28 @@
+name: PR 313 macOS Intel
+
+on:
+  push:
+    branches: [codex/nwcio-pr313-macos-intel]
+
+permissions:
+  contents: read
+
+jobs:
+  test-macos-intel:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: f0d2644dc14123344b147b51e2aa49390dbcfd1e
+          persist-credentials: false
+      - run: |
+          git rev-parse HEAD
+          uname -m
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - run: dotnet restore NwcIO.slnx
+      - run: dotnet build NwcIO.slnx -c Release --no-restore
+      - run: dotnet test NwcIO.slnx -c Release --no-build
