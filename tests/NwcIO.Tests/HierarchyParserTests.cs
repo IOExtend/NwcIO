@@ -119,6 +119,57 @@ public class HierarchyParserTests
         Assert.Same(leaf.PropertyTabs[0].Properties[0], leaf.Properties[0]);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Read_LegacyAppearance_KeepsFollowingNodeAttributesAndChildren(bool hasGroups)
+    {
+        var w = Begin();
+        w.New(53);
+        w.Str("Assembly");
+        Username(w, "Group", "LcTestGroup");
+        w.Int(0).Int(0).Int(2);
+        w.New(97);
+        w.Str("Legacy appearance").Int(0).Int(0);
+        if (hasGroups)
+        {
+            w.Int(1).Str("image").Int(1).Str("file").Int(10).Str("albedo.png");
+            w.Int(0);
+            w.Int(1).Str("plastic").Int(2);
+            w.Str("roughness").Int(3).Double(0.5);
+            w.Str("colour").Int(7).Double(0.1).Double(0.2).Double(0.3);
+            w.Int(1).Str("layout").Int(1).Str("scale").Int(3).Double(0.25);
+            w.Int(0);
+        }
+        else
+        {
+            w.Int(0).Int(0).Int(0).Int(0).Int(0);
+        }
+
+        Hyperlinks(w);
+        w.Int(1);
+        Leaf(w, 0, _ => { });
+
+        var nodes = HierarchyParser.Read(End(w), "Model");
+        Assert.Equal("a", Assert.Single(nodes[1].Hyperlinks).Name);
+        Assert.Same(nodes[1], nodes[2].Parent);
+    }
+
+    [Fact]
+    public void Read_LegacyAppearance_RejectsAnUnknownFieldType()
+    {
+        var bytes = GroupWithLeaf(1, w =>
+        {
+            w.New(97);
+            w.Str("Legacy appearance").Int(0).Int(0);
+            w.Int(1).Str("group").Int(1).Str("field").Int(99);
+            w.Int(0).Int(0).Int(0).Int(0);
+        });
+
+        var error = Assert.Throws<InvalidDataException>(() => HierarchyParser.Read(bytes, "Model"));
+        Assert.Contains("class-97 field type 99", error.Message);
+    }
+
     [Fact]
     public void Read_ValueType9_IsAString()
     {
@@ -752,6 +803,121 @@ public class HierarchyParserTests
         Assert.InRange(allocated, 0, 16 << 20);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Open_ImplicitRootWithoutPropertyCounts_KeepsConsecutivePartitions(bool emptyToc)
+    {
+        var w = new LcGraphWriter();
+        w.ImplicitRoot();
+        w.Int(2);
+        Partition(w, "First", 1, children => Leaf(children, 1, leaf => PropertyTab(leaf, 1)));
+        Partition(w, "Second", 0, _ => { });
+
+        using var file = new MemoryStream(SyntheticNwcFile.Build(End(w), null, [], [],
+            partitionProps: emptyToc ? [] : null));
+        var root = NwcDocument.Open(file).RootNode!;
+
+        Assert.Equal(["First", "Second"], root.Children.Select(node => node.Name));
+        Assert.Single(Assert.Single(root.Children[0].Children).Properties);
+    }
+
+    [Fact]
+    public void Read_RegularPropertyCountsTakePrecedenceWhenHeaderMatchesLegacyPrefix()
+    {
+        int[] counts = [2, 101, 32, .. new int[97]];
+        int total = counts.Sum();
+        var w = Begin(k: counts.Length, roots: counts);
+        Partition(w, "Modern", 1, children => Leaf(children, total, leaf =>
+        {
+            for (int i = 0; i < total; i++) leaf.Null();
+        }));
+        var streams = counts.Select(count =>
+        {
+            var props = new LcGraphWriter();
+            for (int i = 0; i < count; i++) PropertyTab(props, 1);
+            return props.ToArray();
+        }).ToArray();
+
+        var leaf = HierarchyParser.Read(End(w), "Model", partitionProps: () => streams)[2];
+
+        Assert.Equal(total, leaf.Properties.Count);
+    }
+
+    [Fact]
+    public void Read_InlineLegacyAsset_KeepsFollowingNodeProperty()
+    {
+        var data = GroupWithLeaf(2, w =>
+        {
+            w.New(200);
+            w.Str("appearance").Int(0).Int(0);
+            w.New(182);
+            w.Str("library").Str("material").Int(0).Null();
+            w.Int(0).Int(0).Int(0).Int(0); // GUID
+            w.Int(0).Int(0).Int(0).Str("identifier").Str("").Str("description");
+            PropertyTab(w, 1);
+        });
+
+        var leaf = HierarchyParser.Read(data, "Model")[2];
+
+        Assert.Single(leaf.Properties);
+    }
+
+    [Fact]
+    public void Read_ShortDwgTrailer_LeavesFollowingPartitionPointer()
+    {
+        var w = Begin(n: 2);
+        Partition(w, "First", 0, _ => { }, shortTrailer: true);
+        Partition(w, "Second", 0, _ => { });
+
+        var nodes = HierarchyParser.Read(End(w), "Model");
+
+        Assert.Equal(["First", "Second"], nodes.Skip(1).Select(node => node.Name));
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void Read_DwgTrailer_LeavesFollowingPartitionBackReference(bool current, bool shortTrailer)
+    {
+        var w = Begin(n: current ? 2 : 3);
+        int first = w.Next;
+        Partition(w, "First", 0, _ => { }, shortTrailer: current && shortTrailer);
+        if (!current)
+        {
+            Partition(w, "Second", 0, _ => { }, shortTrailer: shortTrailer);
+        }
+        w.Ref(first);
+
+        var nodes = HierarchyParser.Read(End(w), "Model");
+
+        string[] names = current ? ["First", "First"] : ["First", "Second", "First"];
+        Assert.Equal(names, nodes.Skip(1).Select(node => node.Name));
+    }
+
+    [Fact]
+    public void Read_ShortDwgTrailer_LeavesFinalHierarchyMarker()
+    {
+        var w = Begin();
+        Partition(w, "Last", 0, _ => { }, shortTrailer: true);
+
+        var nodes = HierarchyParser.Read(End(w), "Model");
+
+        Assert.Equal("Last", nodes[1].Name);
+    }
+
+    [Fact]
+    public void Read_ShortDwgTrailer_RejectsTruncatedFollowingPointer()
+    {
+        var w = Begin(n: 2);
+        Partition(w, "First", 0, _ => { }, shortTrailer: true);
+        int nextId = w.Next;
+        w.Int(nextId);
+
+        AssertRule("i32 passes the end of the data", w.ToArray(padTo8: false));
+    }
+
     // [k = 1][roots ?? 0][root 100][n = 1], then the top-level partition node (docs/format-notes.md §2.2): an empty string + a class-53
     // body named "P" with no attributes and no children + its trailer.
     internal static byte[] PartitionHierarchy(int[]? roots = null) => End(Partition(Begin(roots: roots), "P", 0, _ => { }));
@@ -770,7 +936,7 @@ public class HierarchyParserTests
     // A class-32 node named after its source file: an empty string, a class-53 body without attributes whose childCount children
     // the callback writes, then the trailer.
     internal static LcGraphWriter Partition(LcGraphWriter w, string name, int childCount, Action<LcGraphWriter> children,
-        int trailerTag = 2, Action<LcGraphWriter>[]? lights = null)
+        int trailerTag = 2, Action<LcGraphWriter>[]? lights = null, bool shortTrailer = false)
     {
         w.New(32);
         w.Str("");
@@ -786,12 +952,12 @@ public class HierarchyParserTests
         }
 
         w.Double(0).Double(0).Double(0).Int(0);
-        w.Str("Loader").Int(448).Int(0).Int(1);
+        w.Str(shortTrailer ? "lcodpdbx0" : "Loader").Int(448).Int(0).Int(1);
         w.Double(0).Double(0).Double(1).Double(0).Double(1).Double(0);
         w.Int(0).Str(null).Int(1).Str("dir/" + name);
         w.Double(0).Double(1).Double(double.Epsilon);
         w.Double(10).Double(20).Double(30).Double(40);
-        return w.Int(1).Int(0);
+        return shortTrailer ? w.Int(0) : w.Int(1).Int(0);
     }
 
     private static void PartitionLight(LcGraphWriter w, int marker = 1, int selector = 0, int? assetClass = null, int tailDoubles = 13)

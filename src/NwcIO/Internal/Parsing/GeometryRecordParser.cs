@@ -54,7 +54,8 @@ internal static class GeometryRecordParser
 
     /// <param name="record">The record bytes, exactly its TOC length.</param>
     /// <param name="normalBits">Palette value width B: 16 in <c>.nwc</c>, 8 in <c>.nwd</c>.</param>
-    public static GeometryRecord Parse(ReadOnlySpan<byte> record, int normalBits)
+    /// <param name="compact">Read the geometry-only encoding with literal corner indices and no per-vertex attributes.</param>
+    public static GeometryRecord Parse(ReadOnlySpan<byte> record, int normalBits, bool compact = false)
     {
         if (normalBits is not (8 or 16))
         {
@@ -65,6 +66,11 @@ internal static class GeometryRecordParser
         Expect(record, ref pos, 100, "record id is not 100");
         int at = pos;
         int cls = ReadInt32(record, ref pos);
+        if (compact && cls != 94)
+        {
+            throw Fail("compact geometry must be a triangle record", at);
+        }
+
         if (cls == 103)
         {
             return ReadText(record, pos);
@@ -107,6 +113,11 @@ internal static class GeometryRecordParser
         if (p1 < npos)
         {
             throw Fail("render vertex count is below the position count", at);
+        }
+
+        if (compact && p1 != npos)
+        {
+            throw Fail("compact positions require one position per vertex", at);
         }
 
         var positions = new Vector3d[npos];
@@ -266,7 +277,7 @@ internal static class GeometryRecordParser
 
         bool invalidSlots = cls switch
         {
-            94 => normals is null,
+            94 => compact ? hasUv || normals is not null || hasColour : normals is null,
             95 => hasUv,
             _ => hasUv || normals is not null,
         };
@@ -332,7 +343,7 @@ internal static class GeometryRecordParser
                 throw Fail("corner count is negative", at);
             }
 
-            if (s > 0 && s <= p1)
+            if (!compact && s > 0 && s <= p1)
             {
                 throw Fail("corner count is not above p1", at);
             }
@@ -344,7 +355,8 @@ internal static class GeometryRecordParser
             }
 
             CheckDensity(cornerCount, record, "corner count is above the record length", at);
-            corners = s == 0 ? Enumerable.Range(0, p1).ToArray() : Tokens(record, ref pos, s, p1, false);
+            corners = s == 0 ? Enumerable.Range(0, p1).ToArray()
+                : compact ? ReadLiteralCorners(record, ref pos, s, p1) : Tokens(record, ref pos, s, p1, false);
             if (sum != corners.Length)
             {
                 throw Fail("primitive lengths do not sum to the corner count", lengthsAt);
@@ -359,7 +371,7 @@ internal static class GeometryRecordParser
             throw Fail("line index count is above the array limit", at);
         }
 
-        CheckEnd(record, ref pos);
+        CheckEnd(record, ref pos, compact ? 4 : 8);
 
         int[] indices = [], lineIndices = [];
         int start = 0;
@@ -566,13 +578,42 @@ internal static class GeometryRecordParser
         return float.IsFinite(value) ? value : throw Fail(error, pos - 4);
     }
 
-    private static void CheckEnd(ReadOnlySpan<byte> record, ref int pos)
+    private static void CheckEnd(ReadOnlySpan<byte> record, ref int pos, int alignment = 8)
     {
-        Pad(record, ref pos, 8);
+        Pad(record, ref pos, alignment);
         if (pos != record.Length)
         {
             throw Fail("record does not end at its TOC length", pos);
         }
+    }
+
+    private static int[] ReadLiteralCorners(ReadOnlySpan<byte> record, ref int pos, int count, int vertexCount)
+    {
+        if (count > (record.Length - pos) / 3)
+        {
+            throw Fail("literal corners pass the end", pos);
+        }
+
+        var corners = new int[count];
+        for (int i = 0; i < count; i++)
+        {
+            int at = pos;
+            if (ReadByte(record, ref pos) != 0xF0)
+            {
+                throw Fail("compact corner is not a literal", at);
+            }
+
+            int index = (ReadByte(record, ref pos) << 8) | ReadByte(record, ref pos);
+            if (index >= vertexCount)
+            {
+                throw Fail("compact corner index is outside the vertex array", at);
+            }
+
+            corners[i] = index;
+        }
+
+        Pad(record, ref pos, 4);
+        return corners;
     }
 
     private static Vector2 ReadUv(ReadOnlySpan<byte> data, int offset)

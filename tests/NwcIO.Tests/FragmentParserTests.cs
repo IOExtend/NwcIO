@@ -114,9 +114,10 @@ public class FragmentParserTests
         Assert.Equal(new Fragment(7, 1, 2, new(0.5, 0.5, 0), Quaterniond.Identity, 1.0, box, new FragmentLook(0, 0, 0, 0)), f[1]);
     }
 
-    // flags & 32 adds a class-185 slot after the material; null and a new class 185 both read as F1 does
+    // flags & 32 adds an asset slot after the material; the fragments retain their geometry and basic appearance.
     [Theory]
     [InlineData("extra185")]
+    [InlineData("extra182")]
     [InlineData("extraNull")]
     public void Read_AppearanceWithExtraSlot_ReadsLikeF1(string variant) =>
         Assert.Equal(FragmentParser.Read(FormatVectors.F1), FragmentParser.Read(BuildF1(variant)));
@@ -157,6 +158,43 @@ public class FragmentParserTests
     {
         Assert.Equal(FragmentParser.Read(FormatVectors.F1),
             FragmentParser.Read(BuildF1("extra185", appearanceFlags: 0x21, inlineGeometryMarker: true)));
+    }
+
+    [Fact]
+    public void Read_InlineLegacyAssetTakesPrecedenceOverSameSharedIndex()
+    {
+        var shared = new LcGraphWriter().Int(110);
+        for (int i = 0; i < 110; i++) shared.Null();
+        var table = new SharedNodeTable(shared.ToArray(), readTextures: false);
+
+        Assert.Equal(FragmentParser.Read(FormatVectors.F1), FragmentParser.Read(BuildF1("extra182"), table));
+    }
+
+    [Fact]
+    public void Read_UnknownLegacyAssetField_RejectsRatherThanMovingTheGeometryPointer()
+        => AssertRule("unsupported class-182 property type 99", BuildF1("bad182Type"));
+
+    private static void LegacyAsset(LcGraphWriter w, bool malformed)
+    {
+        w.New(182);
+        w.Str("Library").Str("Material").Int(2);
+        w.Int(malformed ? 99 : 11).Int(0).Str("connection").Int(1).Int(1).Int(1);
+        w.New(182);
+        w.Str("Library").Str("Texture").Int(0);
+        int schema = w.New(183);
+        w.Str("Schema").Str("Texture").Str("<AssetSchema/>").Null();
+        LegacyMetadata(w);
+        w.Int(15).Int(0).Str("finish").Int(2).Int(1).Int(0);
+        w.Int(1).Int(0).Str("glossy").Int(1).Str("matte");
+        w.Ref(schema);
+        LegacyMetadata(w);
+    }
+
+    private static void LegacyMetadata(LcGraphWriter w)
+    {
+        w.Int(0).Int(0).Int(0).Int(0); // GUID
+        w.Int(1).Str("thumbnail.png").Int(0).Int(1).Str("material");
+        w.Str("Identifier").Str("Swatch").Str("Description");
     }
 
     private static void AssertRule(string rule, byte[] bytes)
@@ -235,7 +273,7 @@ public class FragmentParserTests
     // Class-55 body: [flags][ptr 54], then [ptr 185 or null] when flags & 32.
     private static void Appearance(LcGraphWriter w, string? variant, int? appearanceFlags, int? appearanceTrailer)
     {
-        w.Int(appearanceFlags ?? (variant is "extra185" or "extraNull" ? 33 : 1));
+        w.Int(appearanceFlags ?? (variant is "extra182" or "bad182Type" or "extra185" or "extraNull" ? 33 : 1));
         if (variant == "materialNull")
         {
             w.Null();
@@ -256,6 +294,10 @@ public class FragmentParserTests
         {
             w.New(185);
             w.Str("j").Str("i").Int(0);
+        }
+        else if (variant is "extra182" or "bad182Type")
+        {
+            LegacyAsset(w, malformed: variant == "bad182Type");
         }
         else if (variant == "extraNull")
         {

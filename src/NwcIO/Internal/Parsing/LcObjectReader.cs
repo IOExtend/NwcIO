@@ -82,6 +82,16 @@ internal sealed class LcObjectReader
         return true;
     }
 
+    public bool NextInt32IsEnd(int value)
+    {
+        int end = (Position + sizeof(int) + 7) & ~7;
+        var remaining = _data.AsSpan(Position);
+        return _data.Length == end
+            && remaining.Length >= sizeof(int)
+            && BinaryPrimitives.ReadInt32LittleEndian(remaining) == value
+            && remaining[sizeof(int)..].IndexOfAnyExcept((byte)0) < 0;
+    }
+
     public int ReadInt32() => BinaryPrimitives.ReadInt32LittleEndian(Take(4, "i32"));
 
     public float ReadSingle() => BinaryPrimitives.ReadSingleLittleEndian(Take(4, "f32"));
@@ -251,12 +261,12 @@ internal sealed class LcObjectReader
         return read;
     }
 
-    /// <summary>Zero bytes up to a multiple of 8, then the end of the data.</summary>
-    public void ReadEnd()
+    /// <summary>Zero bytes up to the stream's alignment, then the end of the data.</summary>
+    public void ReadEnd(int alignment = 8)
     {
-        if (_data.Length != ((Position + 7) & ~7))
+        if (_data.Length != ((Position + alignment - 1) & ~(alignment - 1)))
         {
-            throw Fail("data does not end at the zero pad to a multiple of 8");
+            throw Fail($"data does not end at the zero pad to a multiple of {alignment}");
         }
 
         if (_data.AsSpan(Position).IndexOfAnyExcept((byte)0) >= 0)

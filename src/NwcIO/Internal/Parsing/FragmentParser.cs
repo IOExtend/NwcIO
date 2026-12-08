@@ -36,15 +36,15 @@ internal static class FragmentParser
 
     private static ReadOnlySpan<int> MaterialClasses => [54];
 
-    private static ReadOnlySpan<int> ExtraClasses => [185];
+    private static ReadOnlySpan<int> ExtraClasses => [182, 185];
 
     private static ReadOnlySpan<int> GeometryClasses => [93];
 
-    public static Fragment[] Read(byte[] data, SharedNodeTable? sharedNodes = null, bool readTextures = false)
+    public static Fragment[] Read(byte[] data, SharedNodeTable? sharedNodes = null, bool readTextures = false, bool compact = false)
     {
         bool paddedCount = data.Length >= 16 && BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(4)) == 0 &&
             BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(8)) == 100 && BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(12)) == 13;
-        return new Parser(new LcObjectReader(data, Segment), sharedNodes, readTextures).ReadStream(paddedCount);
+        return new Parser(new LcObjectReader(data, Segment), sharedNodes, readTextures).ReadStream(paddedCount, compact);
     }
 
     private sealed record Pose(Vector3d Translation, Quaterniond Rotation, double Scale, double[]? Matrix = null);
@@ -69,8 +69,8 @@ internal static class FragmentParser
             _readTextures = readTextures;
         }
 
-        // [n] PTR{n}, each a new class 13, then the zero pad to 8 (docs/format-notes.md §2.4).
-        public Fragment[] ReadStream(bool paddedCount)
+        // [n] PTR{n}, each a new class 13, then padding to the stream's alignment (docs/format-notes.md §2.4).
+        public Fragment[] ReadStream(bool paddedCount, bool compact)
         {
             var fragments = new Fragment[_reader.ReadCount(MinFragmentBytes)];
             if (paddedCount) _reader.ReadInt32();
@@ -79,7 +79,7 @@ internal static class FragmentParser
                 fragments[i] = (Fragment)_reader.ReadPointer(FragmentClasses, _readBody, allowNull: false, allowBackReference: false)!;
             }
 
-            _reader.ReadEnd();
+            _reader.ReadEnd(compact ? 4 : 8);
             return fragments;
         }
 
@@ -93,6 +93,8 @@ internal static class FragmentParser
             55 => ReadAppearance(),
             54 => ReadMaterial(),
             93 => ReadGeometry(),
+            182 => LegacyAppearanceAssetParser.ReadAsset(_reader, _readBody),
+            183 => LegacyAppearanceAssetParser.ReadSchema(_reader, _readBody),
             185 => HierarchyParser.ReadMaterialJson(_reader, _readTextures),
             _ => throw new InvalidOperationException($"class {classId} has no body reader"),
         };
@@ -174,7 +176,7 @@ internal static class FragmentParser
             return double.IsFinite(value) ? value : throw _reader.Fail("pose value is not finite");
         }
 
-        // Class 55: [flags][ptr 54], then [ptr 185, a shared index, or null] when flags & 32.
+        // Class 55: [flags][ptr 54], then [ptr 182/185, a shared index, or null] when flags & 32.
         private FragmentLook ReadAppearance()
         {
             int flags = _reader.ReadInt32();
@@ -182,7 +184,8 @@ internal static class FragmentParser
             if ((flags & 32) == 0) return look;
 
             bool newInlineAsset = false;
-            if (_sharedNodes?.TryReadMaterial(_reader, out string? texturePath) != true)
+            string? texturePath = null;
+            if (_reader.NextIsPointer(182) || _sharedNodes?.TryReadMaterial(_reader, out texturePath) != true)
             {
                 newInlineAsset = _reader.PeekInt32() == _reader.Next;
                 texturePath = _reader.ReadPointer(ExtraClasses, _readBody) as string;

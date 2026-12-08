@@ -107,6 +107,28 @@ public class PartitionPropsTests
     }
 
     [Fact]
+    public void Read_LegacyPlaneRoot_KeepsVectorsAndFollowingProperty()
+    {
+        var hierarchy = HierarchyParserTests.Begin(roots: [2]);
+        HierarchyParserTests.Partition(hierarchy, "P", 1, w => HierarchyParserTests.Leaf(w, 2, leaf => leaf.Null().Null()));
+        var props = new LcGraphWriter();
+        props.New(98);
+        props.Str(null).Null().Int(0).Int(1).Str("arbitrary plane").Int(3);
+        props.Str("normal vector").Int(8).Double(0).Double(0).Double(1);
+        props.Str("up").Int(8).Double(0).Double(1).Double(0);
+        props.Str("origin").Int(9).Double(4).Double(5).Double(6);
+        HierarchyParserTests.PropertyTab(props, 1);
+
+        var leaf = Read(HierarchyParserTests.End(hierarchy), [props.ToArray()])[2];
+        Assert.Equal(2, leaf.PropertyTabs.Count);
+        var plane = leaf.PropertyTabs[0];
+        Assert.Equal("arbitrary plane", plane.Name);
+        Assert.Equal([("normal vector", "(0, 0, 1)"), ("up", "(0, 1, 0)"), ("origin", "(4, 5, 6)")],
+            plane.Properties.Select(p => (p.Name, p.Value)));
+        Assert.Single(leaf.PropertyTabs[1].Properties);
+    }
+
+    [Fact]
     public void Read_SharedStoredNode_TakesItsRootsOnce()
     {
         var shared = new TreeNode("S", "LcRevitInstance", Slots: [new PTab(T1)]);

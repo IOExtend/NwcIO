@@ -197,10 +197,12 @@ internal static class ModelGraphReader
                 throw new InvalidDataException($"{FragmentsSegment}: fragments without geometry");
             }
 
-            var records = await GeometrySegmentReader.ReadAsync(segments.GeometryChunks, segments.Toc, cancellationToken).ConfigureAwait(false);
+            // Some geometry-only caches have a packed TOC, four-byte-aligned records and literal triangle indices.
+            var (records, compact) = await GeometrySegmentReader.ReadAsync(segments.GeometryChunks, segments.Toc, cancellationToken,
+                allowCompact: segments.Hierarchy is null && segments.Fragments is not null).ConfigureAwait(false);
             Fragment[] fragments = segments.Fragments is null ? [] : FragmentParser.Read(await segments.Fragments.GetDataAsync().ConfigureAwait(false),
-                sharedNodes, readTextures);
-            CheckLinks(fragments, records, preorder);
+                sharedNodes, readTextures, compact);
+            CheckLinks(fragments, records, compact ? null : preorder, compact);
             object? elementKey = null;
             for (int k = 0; k < fragments.Length; k++)
             {
@@ -225,7 +227,7 @@ internal static class ModelGraphReader
                 {
                     // Meshes of one record share its arrays: it is decoded once.
                     var record = records[fragment.Record - 1];
-                    var leaf = preorder?[fragment.Seq];
+                    var leaf = compact ? null : preorder?[fragment.Seq];
                     // Seq never decreases, so the fragments of one leaf are consecutive; a new object keeps keys apart across documents.
                     elementKey = k > 0 && fragment.Seq == fragments[k - 1].Seq ? elementKey : new object();
                     var mesh = new NwcMesh
@@ -248,7 +250,7 @@ internal static class ModelGraphReader
                         Node = leaf,
                         ElementKey = elementKey,
 
-                        Material = options.ReadMaterials && (leaf is not null || fragment.Look.DiffuseTexturePath is not null)
+                        Material = options.ReadMaterials && (compact || leaf is not null || fragment.Look.DiffuseTexturePath is not null)
                             ? MaterialOf(leaf?.MaterialName, fragment.Look, references, materialsByKey, materials) : null,
                     };
                     meshes.Add(mesh);
@@ -496,11 +498,21 @@ internal static class ModelGraphReader
     private static long EndOf(LcRawStream stream) => stream.FileOffset + stream.CompressedLength;
 
     // The links of docs/format-notes.md §2.2, §2.4 and §2.5, all checked before any mesh or transform is built.
-    private static void CheckLinks(Fragment[] fragments, GeometryRecord[] records, IReadOnlyList<NwcNode>? preorder)
+    private static void CheckLinks(Fragment[] fragments, GeometryRecord[] records, IReadOnlyList<NwcNode>? preorder, bool compact)
     {
+        if (compact && fragments.Length != records.Length)
+        {
+            throw new InvalidDataException($"{FragmentsSegment}: compact fragment count differs from the geometry record count");
+        }
+
         for (int k = 0; k < fragments.Length; k++)
         {
             var fragment = fragments[k];
+            if (compact && (fragment.Seq != k || fragment.Record != k + 1 || fragment.PrimitiveCount != 0))
+            {
+                throw Link(k, "compact fragment does not match the record order or has a stored primitive count");
+            }
+
             if (k > 0 && fragment.Seq < fragments[k - 1].Seq)
             {
                 throw Link(k, "seq is less than the previous fragment's");
@@ -525,17 +537,68 @@ internal static class ModelGraphReader
             }
 
             var record = records[fragment.Record - 1];
-            if (fragment.Bounds != record.Bounds && !(record.IsParametric && EnclosesParametricBounds(fragment.Bounds, record.Bounds)))
+            if (fragment.Bounds != record.Bounds)
             {
-                throw Link(k, "bounding box differs from the record's");
+                bool matches = record.IsParametric
+                    ? EnclosesParametricBounds(fragment.Bounds, record.Bounds)
+                    : record.Indices.Length != 0 && MatchesTriangleBounds(fragment.Bounds, record.Bounds);
+                if (!matches)
+                {
+                    throw Link(k, "bounding box differs from the record's");
+                }
             }
 
             // Text records carry the annotation and its bounds. Their glyph triangles are not in the record.
-            if (record.Text is null && fragment.PrimitiveCount != record.PrimitiveCount)
+            if (!compact && record.Text is null && fragment.PrimitiveCount != record.PrimitiveCount)
             {
                 throw Link(k, "primitive count differs from the record's");
             }
         }
+    }
+
+    private static bool MatchesTriangleBounds(BoundingBox3d stored, BoundingBox3d actual) =>
+        MatchesAxis(stored.Min.X, stored.Max.X, actual.Min.X, actual.Max.X)
+        && MatchesAxis(stored.Min.Y, stored.Max.Y, actual.Min.Y, actual.Max.Y)
+        && MatchesAxis(stored.Min.Z, stored.Max.Z, actual.Min.Z, actual.Max.Z);
+
+    private static bool MatchesAxis(double storedMin, double storedMax, double actualMin, double actualMax)
+    {
+        if (storedMin == actualMin && storedMax == actualMax)
+        {
+            return true;
+        }
+
+        // A stored symmetric extent may include both faces even when the mesh is flat on only one face.
+        if (actualMin == actualMax && storedMin == -storedMax && (actualMin == storedMin || actualMax == storedMax))
+        {
+            return true;
+        }
+
+        if (WithinFloatSteps((float)storedMin, (float)actualMin, 4)
+            && WithinFloatSteps((float)storedMax, (float)actualMax, 4))
+        {
+            return true;
+        }
+
+        // A small positive residual can lose precision when an axis crossing zero is
+        // rounded as a span. Require the exact negative anchor and cap the drift as
+        // well as the rounded span distance; a very large span cannot mask a bad box.
+        const double singleStepAtOne = 1.0 / (1 << 23);
+        float actualSpan = (float)(actualMax - actualMin);
+        return storedMin == actualMin && actualMin < 0 && storedMax > 0 && actualMax > 0
+            && Math.Abs(storedMax - actualMax) <= singleStepAtOne
+            && float.IsFinite(actualSpan)
+            && WithinFloatSteps((float)(storedMax - storedMin), actualSpan, 1);
+    }
+
+    private static bool WithinFloatSteps(float stored, float actual, int steps) =>
+        Math.Abs(OrderedFloatBits(stored) - OrderedFloatBits(actual)) <= steps;
+
+    private static long OrderedFloatBits(float value)
+    {
+        int bits = BitConverter.SingleToInt32Bits(value);
+        // The signed encodings are reverse-ordered on the negative side of zero.
+        return bits < 0 ? (long)int.MinValue - bits : bits;
     }
 
     // Parametric primitives may have conservative fragment boxes stored with single-precision rounding.
