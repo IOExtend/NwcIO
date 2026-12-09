@@ -309,15 +309,16 @@ public class HierarchyParserTests
     }
 
     [Theory]
-    [InlineData(0)]
-    [InlineData(1)]
-    public void Read_Class200Selector_PreservesFollowingPartitionProperty(int selector)
+    [InlineData(-1, null)]
+    [InlineData(0, "Finish")]
+    [InlineData(1, "Finish")]
+    public void Read_Class200Selector_PreservesFollowingPartitionProperty(int selector, string? name)
     {
         var hierarchy = Begin(roots: [1]);
         Partition(hierarchy, "P", 1, w => Leaf(w, 3, leaf =>
         {
             leaf.New(200);
-            leaf.Str("Finish").Int(0).Int(0).Int(selector);
+            leaf.Str(name).Int(0).Int(0).Int(selector);
             leaf.Null();
             PropertyTab(leaf, 2);
         }));
@@ -327,6 +328,25 @@ public class HierarchyParserTests
         var nodes = HierarchyParser.Read(End(hierarchy), "Model", partitionProps: () => [props.ToArray()]);
 
         Assert.Equal([1, 2], nodes[2].PropertyTabs.Select(tab => tab.Properties.Count));
+    }
+
+    [Fact]
+    public void Read_Class200Selector_KeepsFollowingGroup()
+    {
+        var w = Begin();
+        Group(w, 2);
+        Leaf(w, 1, leaf =>
+        {
+            leaf.New(200);
+            leaf.Str("Finish").Int(0).Int(0).Int(1);
+        });
+        Group(w, 1);
+        Leaf(w, 0, _ => { });
+
+        var nodes = HierarchyParser.Read(End(w), "Model");
+
+        Assert.Equal(["Model", "G", "L", "G", "L"], nodes.Select(n => n.Name));
+        Assert.Same(nodes[1], nodes[3].Parent);
     }
 
     [Fact]
@@ -642,6 +662,7 @@ public class HierarchyParserTests
         var w = Begin(n: 2);
         Partition(w, "A", 1, p => Leaf(p, 0, _ => { }), lights:
         [
+            p => PartitionLight(p, selector: -1),
             p => PartitionLight(p, selector: 0),
             p => PartitionLight(p, selector: 1),
             p => PartitionLight(p, assetClass: 185),

@@ -8,6 +8,7 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 
 - Read class-92 publish attributes in NWD partition property streams (#310).
 - Read nested partitions in federated NWD hierarchies (#310).
+- Read legacy material and light selectors in NWD hierarchies, including `-1` and a material selector followed by a new group (#310).
 
 ## [0.20.0] - 2026-12-08
 
