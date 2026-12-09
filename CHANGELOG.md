@@ -4,6 +4,10 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 
 ## [Unreleased]
 
+### Fixed
+
+- Read zero-valued type-16 properties in class-182 appearance assets in both fragments and hierarchy attributes (#310).
+
 ## [0.20.0] - 2026-12-08
 
 ### Added

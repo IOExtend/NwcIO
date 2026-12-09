@@ -177,13 +177,14 @@ public class FragmentParserTests
     private static void LegacyAsset(LcGraphWriter w, bool malformed)
     {
         w.New(182);
-        w.Str("Library").Str("Material").Int(2);
+        w.Str("Library").Str("Material").Int(3);
         w.Int(malformed ? 99 : 11).Int(0).Str("connection").Int(1).Int(1).Int(1);
         w.New(182);
         w.Str("Library").Str("Texture").Int(0);
         int schema = w.New(183);
         w.Str("Schema").Str("Texture").Str("<AssetSchema/>").Null();
         LegacyMetadata(w);
+        w.Int(16).Int(0).Str("optional-id").Int(1).Int(1).Int(0).Int(0);
         w.Int(15).Int(0).Str("finish").Int(2).Int(1).Int(0);
         w.Int(1).Int(0).Str("glossy").Int(1).Str("matte");
         w.Ref(schema);

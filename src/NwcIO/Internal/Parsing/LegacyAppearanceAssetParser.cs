@@ -76,6 +76,13 @@ internal static class LegacyAppearanceAssetParser
                     reader.ReadString();
                 }
                 break;
+            case 16:
+                // shortcut: only a zero word is documented by #310; extend when a nonzero encoding is verified.
+                if (reader.ReadInt32() != 0)
+                {
+                    throw reader.Fail("unsupported nonzero class-182 property type 16 value");
+                }
+                break;
             default:
                 throw reader.Fail($"unsupported class-182 property type {type}");
         }
