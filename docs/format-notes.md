@@ -81,14 +81,15 @@ SEGMENT := [int32 0]  ZSTREAM{k}  ZTOC          contiguous zlib streams from off
 ZTOC    := [int32 k] [k x int32 compressed length of ZSTREAM i] zero pad to 8      (length roundup8(4 + 4k))
 HIERARCHY HEADER := [int32 k >= 0] [k x int32 n_i]          n_i = number of roots in ZSTREAM i
 ZSTREAM i := ROOT{n_i} zero pad to 8                          ids from 100 per stream, no implicit root
-ROOT      := a new object (never null, never a back-reference) of class 86, 79, 66, 70 or 76; nested objects are class 52
+ROOT      := a new object (never null, never a back-reference) of class 66, 70, 76, 79, 86, 92 or 98; nested objects are class 52
 66        := [str name = null] [ptr 52 key] [i32 flags] PAD8 [i64 value]
 70        := [str value] [ptr 52 key] [i32 flags]
 76        := [str label] [ptr 52 key] [i32 flags] [str value]
+92        := [str name] [ptr 52 key or null] [i32 attribute flags] [i32 publish flags] [4 x str] PAD8 [2 x i64] [4 x str]
 LINK      := the n-th null attribute slot of a hierarchy node, in byte order, takes the n-th root of ZSTREAM 0 ‖ ZSTREAM 1 ‖ ...
 ```
 
-The roots are the tabs a node uses once (element, parameter, type, material and room tabs) and its element id; tabs shared by two or more nodes stay in the hierarchy. A class-66 root becomes a one-property tab named by its key. A class-76 root becomes one text property, using the key's display name when no label is stored. Revit IDs use flags `0x01000000` or `0x00020000` and values in `1..2^31-1`. DWG handles (`LcOpDwgEntityAttrib`) accept flags `0`, `0x02000000` and `0x03000000` as well and retain their 64-bit value. Handles already accepted under the legacy flags and range keep their existing type-2 representation. The per-node order the exporter writes (`86* 79? 66?`, the 66 last) is not enforced.
+The roots are the tabs a node uses once (element, parameter, type, material and room tabs) and its element id; tabs shared by two or more nodes stay in the hierarchy. A class-66 root becomes a one-property tab named by its key. A class-76 root becomes one text property, using the key's display name when no label is stored. A class-92 publish attribute (`LcOaExPublishAttribute`) fills its slot without adding node properties. Revit IDs use flags `0x01000000` or `0x00020000` and values in `1..2^31-1`. DWG handles (`LcOpDwgEntityAttrib`) accept flags `0`, `0x02000000` and `0x03000000` as well and retain their 64-bit value. Handles already accepted under the legacy flags and range keep their existing type-2 representation. The per-node order the exporter writes (`86* 79? 66?`, the 66 last) is not enforced.
 
 ### 2.2.2 Lenient fallback scene tree
 

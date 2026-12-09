@@ -38,7 +38,7 @@ internal static class HierarchyParser
     private static ReadOnlySpan<int> NodeAssetClasses => [182, 185];
     private static ReadOnlySpan<int> PartitionLightClasses => [27];
 
-    private static ReadOnlySpan<int> PartitionRootClasses => [86, 79, 66, 70, 76, 98];
+    private static ReadOnlySpan<int> PartitionRootClasses => [86, 79, 66, 70, 76, 92, 98];
 
     private static ReadOnlySpan<int> KnownClasses => [53, 22, 32, 52, 86, 31, 40, 41, 39, 79, 200, 185];
 
@@ -600,6 +600,7 @@ internal static class HierarchyParser
             66 => ReadElementId(),
             70 => ReadStringProperty(),
             76 => ReadTextProperty(),
+            92 => ReadPublishAttribute(),
             97 => ReadLegacyAppearance(),
             98 => ReadPlaneProperty(),
             _ => throw new InvalidOperationException($"class {classId} has no body reader"),
@@ -891,6 +892,20 @@ internal static class HierarchyParser
             var key = ReadUsername();
             _reader.ReadInt32();
             return SingleProperty(key, 4, _reader.ReadString(), label: label);
+        }
+
+        // Class 92 publish metadata has four strings on each side of the aligned timestamps.
+        private object ReadPublishAttribute()
+        {
+            _reader.ReadString();
+            _reader.ReadPointer(UsernameClasses, _readBody);
+            _reader.ReadInt32();
+            _reader.ReadInt32();
+            for (int i = 0; i < 4; i++) _reader.ReadString();
+            _reader.ReadInt64();
+            _reader.ReadInt64();
+            for (int i = 0; i < 4; i++) _reader.ReadString();
+            return Dropped;
         }
 
         // Legacy class 98: an unnamed attribute with one named group of vectors (8) and points (9).
