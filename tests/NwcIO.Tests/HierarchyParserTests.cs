@@ -617,6 +617,26 @@ public class HierarchyParserTests
     }
 
     [Fact]
+    public void Read_NestedPartitions_KeepsParentsAndPreorder()
+    {
+        var w = Begin(n: 2);
+        Partition(w, "outer.nwd", 2, children =>
+        {
+            Partition(children, "inner.nwd", 1, child => Leaf(child, 0, _ => { }));
+            Leaf(children, 0, _ => { });
+        });
+        Partition(w, "following.nwd", 0, _ => { });
+
+        var nodes = HierarchyParser.Read(End(w), "Model");
+
+        Assert.Equal(["Model", "outer.nwd", "inner.nwd", "L", "L", "following.nwd"], nodes.Select(n => n.Name));
+        Assert.Equal("LcOaPartition", nodes[2].Class);
+        Assert.Same(nodes[1], nodes[2].Parent);
+        Assert.Same(nodes[2], nodes[3].Parent);
+        Assert.Same(nodes[1], nodes[4].Parent);
+    }
+
+    [Fact]
     public void Read_PartitionLights_PreserveTheFollowingPartition()
     {
         var w = Begin(n: 2);

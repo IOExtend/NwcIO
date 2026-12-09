@@ -29,6 +29,7 @@ internal static class HierarchyParser
     private static ReadOnlySpan<int> TopLevelClassesWithoutPropertyStreams => [22, 53, 32];
 
     private static ReadOnlySpan<int> ChildClasses => [22, 53];
+    private static ReadOnlySpan<int> PartitionChildClasses => [22, 53, 32];
 
     private static ReadOnlySpan<int> UsernameClasses => [52];
 
@@ -670,7 +671,12 @@ internal static class HierarchyParser
                 }
             }
 
-            Node[] children = classId is 53 or 32 ? ReadNodes(ChildClasses) : [];
+            Node[] children = classId switch
+            {
+                53 => ReadNodes(ChildClasses),
+                32 => ReadNodes(PartitionChildClasses),
+                _ => [],
+            };
             if (classId == 32)
             {
                 ReadPartitionTrailer(nodeId);
