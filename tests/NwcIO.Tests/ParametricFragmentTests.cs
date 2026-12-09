@@ -6,21 +6,24 @@ namespace NwcIO.Tests;
 
 public class ParametricFragmentTests
 {
-    private static byte[] Record(bool side, int flags, float radius, float endZ = 0, bool rotated = false)
+    private static byte[] Record(bool side, int flags, float radius, float endZ = 0, bool rotated = false, float centerX = 0)
     {
-        var w = new LcGraphWriter().Int(100).Int(side ? 105 : 104).Int(flags).Float(0).Float(0).Float(0);
-        if (side) w.Float(0).Float(0).Float(endZ);
+        var w = new LcGraphWriter().Int(100).Int(side ? 105 : 104).Int(flags).Float(centerX).Float(0).Float(0);
+        if (side) w.Float(centerX).Float(0).Float(endZ);
         float u = rotated ? 0.6f : 1, v = rotated ? 0.8f : 0;
         return w.Float(u).Float(v).Float(0).Float(-v).Float(u).Float(0).Float(radius).ToArray();
     }
 
     private static NwcMesh Open(byte[] record, int count, BoundingBox3d box, bool transforms = true)
+        => Assert.Single(OpenDocument(record, count, box, transforms).Meshes);
+
+    private static NwcDocument OpenDocument(byte[] record, int count, BoundingBox3d box, bool transforms, Vector3d translation = default)
     {
-        var fragment = new Frag(2, Vector3d.Zero, 1, count, 4, Rec: 1, Min: box.Min,
+        var fragment = new Frag(2, translation, 1, count, 4, Rec: 1, Min: box.Min,
             MaxX: (float)box.Max.X, MaxY: (float)box.Max.Y, MaxZ: (float)box.Max.Z);
         using var file = new MemoryStream(SyntheticNwcFile.Build(FormatVectors.H1, SyntheticFragments.Build(fragment),
             [record], [record.Length]));
-        return Assert.Single(NwcDocument.Open(file, new NwcReaderOptions { ReadTransforms = transforms }).Meshes);
+        return NwcDocument.Open(file, new NwcReaderOptions { ReadTransforms = transforms });
     }
 
     [Theory]
@@ -39,6 +42,27 @@ public class ParametricFragmentTests
     }
 
     [Theory]
+    [InlineData(false, 4, false)]
+    [InlineData(false, 4, true)]
+    [InlineData(true, 8, false)]
+    [InlineData(true, 8, true)]
+    public void ZeroLayoutPlacesTheAnchorInWorldSpace(bool side, int count, bool transforms)
+    {
+        var local = new Vector3d(3, 0, 0);
+        var translation = new Vector3d(2, -5, 7);
+        var record = Record(side, 0, 0, centerX: (float)local.X);
+        var document = OpenDocument(record, count, new(local, local), transforms, translation);
+        var mesh = Assert.Single(document.Meshes);
+        var anchor = transforms ? local + translation : local;
+        var expected = new BoundingBox3d(anchor, anchor);
+        Assert.Empty(mesh.GetWorldVertices());
+        Assert.Equal(0, mesh.TriangleCount);
+        Assert.Equal(expected, mesh.GetWorldBoundingBox());
+        Assert.Equal(expected, document.BoundingBox);
+        Assert.Same(mesh, Assert.Single(document.SpatialIndex.QueryBox(expected)));
+    }
+
+    [Theory]
     [InlineData(false, 1, 0)]
     [InlineData(true, 0, 1)]
     public void ZeroLayoutRequiresZeroRadiusAndCoincidentCenters(bool side, float radius, float endZ)
@@ -51,7 +75,10 @@ public class ParametricFragmentTests
     {
         var disk = Record(false, 3, 1, rotated: true);
         var projected = new BoundingBox3d(new(-1.4f, -1.4f, 0), new(1.4f, 1.4f, 0));
-        Assert.Equal(32, Open(disk, 32, projected).TriangleCount);
+        var mesh = Open(disk, 32, projected, transforms: false);
+        Assert.Equal(32, mesh.TriangleCount);
+        double radius = Math.Sqrt((double)0.6f * 0.6f + (double)0.8f * 0.8f);
+        Assert.Equal(new BoundingBox3d(new(-radius, -radius, 0), new(radius, radius, 0)), mesh.GetWorldBoundingBox());
         var tight = new BoundingBox3d(new(-1, -1, 0), new(1, 1, 0));
         Assert.Equal(32, Open(disk, 32, tight).TriangleCount);
         var other = new BoundingBox3d(new(-1.2f, -1.2f, 0), new(1.2f, 1.2f, 0));
@@ -88,5 +115,13 @@ public class ParametricFragmentTests
         Assert.True(bounds.Contains(box.Min) && bounds.Contains(box.Max));
         Assert.All(mesh.Vertices, vertex => Assert.True(bounds.Contains(vertex)));
         if (transforms) Assert.Equal(bounds, mesh.Transform!.BoundingBox);
+        var surface = new BoundingBox3d(new(-1, -1, 0), new(1, 1, 1));
+        // The identity pose preserves each sampled vertex. Without a pose the reader uses the analytic box.
+        var expected = transforms
+            ? mesh.Vertices.Aggregate(BoundingBox3d.Empty, static (box, vertex) => box.Union(vertex))
+            : surface;
+        Assert.Equal(expected, mesh.GetWorldBoundingBox());
+        mesh.Transform = null;
+        Assert.Equal(surface, mesh.GetWorldBoundingBox());
     }
 }

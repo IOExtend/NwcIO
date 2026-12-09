@@ -3,27 +3,27 @@ using NwcIO.Model;
 namespace NwcIO.Internal.Parsing;
 
 // Zero-subdivision entries still declare a primitive count in the fragment stream.
-internal sealed record ParametricFragment(int StoredPrimitiveCount, BoundingBox3d OuterBounds, bool IsDisk)
+internal sealed record ParametricFragment(int StoredPrimitiveCount, BoundingBox3d SurfaceBounds, BoundingBox3d OuterBounds, bool IsDisk)
 {
-    public bool MatchesBounds(BoundingBox3d stored, BoundingBox3d geometry)
+    public bool MatchesBounds(BoundingBox3d stored)
     {
         if (stored.IsEmpty)
         {
             return false;
         }
 
-        if (geometry.Min == geometry.Max)
+        if (SurfaceBounds.Min == SurfaceBounds.Max)
         {
-            return stored == geometry;
+            return stored == SurfaceBounds;
         }
 
         if (IsDisk)
         {
             // A disk has either tight bounds or the projection of its own square.
-            return Fits(stored, geometry, geometry) || Fits(stored, OuterBounds, OuterBounds);
+            return Fits(stored, SurfaceBounds, SurfaceBounds) || Fits(stored, OuterBounds, OuterBounds);
         }
 
-        return Fits(stored, geometry, OuterBounds);
+        return Fits(stored, SurfaceBounds, OuterBounds);
     }
 
     private static bool Fits(BoundingBox3d stored, BoundingBox3d inner, BoundingBox3d outer) =>

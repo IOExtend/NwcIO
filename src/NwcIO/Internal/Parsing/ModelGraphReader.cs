@@ -249,6 +249,7 @@ internal static class ModelGraphReader
                         TextStyleIndex = record.TextStyleIndex,
                         GeometryIndex = fragment.Record - 1,
                         BoundingBox = parametricBounds ?? record.Bounds,
+                        Parametric = record.Parametric,
                         Transform = transform,
                         Node = leaf,
                         ElementKey = elementKey,
@@ -569,7 +570,7 @@ internal static class ModelGraphReader
             if (fragment.Bounds != record.Bounds)
             {
                 bool matches = record.Parametric is { } parametric
-                    ? parametric.MatchesBounds(fragment.Bounds, record.Bounds)
+                    ? parametric.MatchesBounds(fragment.Bounds)
                     : record.Indices.Count != 0 && MatchesTriangleBounds(fragment.Bounds, record.Bounds);
                 if (!matches)
                 {

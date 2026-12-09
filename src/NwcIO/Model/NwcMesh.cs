@@ -1,4 +1,5 @@
 using System.Numerics;
+using NwcIO.Internal.Parsing;
 
 namespace NwcIO.Model;
 
@@ -61,6 +62,9 @@ public sealed class NwcMesh
     /// <summary>Axis-aligned bounding box of the mesh in local coordinates.</summary>
     public BoundingBox3d? BoundingBox { get; init; }
 
+    // Shared by instances whose stored local box can be wider than the round surface.
+    internal ParametricFragment? Parametric { get; init; }
+
     /// <summary>Optional 3D world transformation associated with this mesh instance.</summary>
     public NwcTransform? Transform
     {
@@ -103,17 +107,18 @@ public sealed class NwcMesh
             return _cachedWorldBounds.Value;
         }
 
-        if (Transform is null)
+        if (Transform is null && (Parametric?.SurfaceBounds ?? BoundingBox) is { IsEmpty: false } localBounds)
         {
-            if (BoundingBox.HasValue && !BoundingBox.Value.IsEmpty)
-            {
-                _cachedWorldBounds = BoundingBox.Value;
-                return BoundingBox.Value;
-            }
+            _cachedWorldBounds = localBounds;
+            return localBounds;
         }
 
         IReadOnlyList<Vector3d> worldVerts;
-        if (Text is not null && BoundingBox is { IsEmpty: false } textBounds)
+        if (Parametric is { } round && Vertices.Count == 0)
+        {
+            worldVerts = TransformVertices([round.SurfaceBounds.Min], cancellationToken);
+        }
+        else if (Text is not null && BoundingBox is { IsEmpty: false } textBounds)
         {
             var (a, b) = (textBounds.Min, textBounds.Max);
             worldVerts = TransformVertices(
