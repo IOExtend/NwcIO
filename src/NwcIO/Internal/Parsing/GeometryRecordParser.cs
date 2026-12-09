@@ -497,7 +497,12 @@ internal static class GeometryRecordParser
             var point = new BoundingBox3d(start, start);
             return new GeometryRecord
             {
-                IsLines = false, Vertices = [], Indices = [], LineIndices = [], Normals = [], Bounds = point,
+                IsLines = false,
+                Vertices = [],
+                Indices = [],
+                LineIndices = [],
+                Normals = [],
+                Bounds = point,
                 Parametric = new(hasSide ? 8 : 4, point, point, IsDisk: !hasSide),
             };
         }
