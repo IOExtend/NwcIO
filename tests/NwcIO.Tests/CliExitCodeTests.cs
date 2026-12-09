@@ -114,6 +114,50 @@ public class CliExitCodeTests
         }
     }
 
+    [Theory]
+    [InlineData("--max-decompressed-stream-bytes", "1023", "1024", "per-stream", false)]
+    [InlineData("--max-decompressed-stream-bytes", "1023", "1024", "per-stream", true)]
+    [InlineData("--max-total-decompressed-bytes", "2047", "4294967296", "total", false)]
+    [InlineData("--max-total-decompressed-bytes", "2047", "4294967296", "total", true)]
+    public void DecompressionLimits_ApplyToInputAndDiffBaseline(
+        string option, string lowLimit, string sufficientLimit, string limitKind, bool useBaseline)
+    {
+        string root = TempRoot();
+        Directory.CreateDirectory(root);
+        try
+        {
+            string input = Path.Combine(root, "input.nwd");
+            string output = Path.Combine(root, "out.json");
+            string baseline = Path.Combine(root, "baseline.nwd");
+            string diff = Path.Combine(root, "diff.json");
+            string[] args = [input, output, "--no-tree"];
+            var (hierarchy, _) = SyntheticTree.Write(1);
+            byte[] model = SyntheticNwcFile.Build(hierarchy, null, [], [],
+                extraStreams: [("extra1", new byte[1024]), ("extra2", new byte[1024])]);
+            File.WriteAllBytes(useBaseline ? baseline : input, model);
+            if (useBaseline)
+            {
+                File.WriteAllBytes(input, SyntheticNwcFile.Build(hierarchy, null, [], []));
+                args = [.. args, "--diff", baseline, "--diff-json", diff];
+            }
+
+            string expectedOutput = useBaseline ? diff : output;
+            using var error = new StringWriter();
+            Assert.Equal(3, NwcIO.Cli.Program.Run([.. args, option, lowLimit], errorWriter: error));
+            Assert.Contains($"{limitKind} limit of {lowLimit} bytes", error.ToString());
+            Assert.False(File.Exists(expectedOutput));
+
+            using var retryError = new StringWriter();
+            int exit = NwcIO.Cli.Program.Run([.. args, option, sufficientLimit], errorWriter: retryError);
+            Assert.True(exit == 0, retryError.ToString());
+            Assert.True(File.Exists(expectedOutput));
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+
     [Fact]
     public void PartitionHierarchyFolder_OpensWithAndWithoutTree()
     {

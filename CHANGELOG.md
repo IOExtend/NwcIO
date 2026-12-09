@@ -4,6 +4,10 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 
 ## [Unreleased]
 
+### Added
+
+- Override the CLI decompression limits per stream and per file with `--max-decompressed-stream-bytes` and `--max-total-decompressed-bytes` (#310).
+
 ## [0.20.0] - 2026-12-08
 
 ### Added

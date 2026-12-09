@@ -86,6 +86,24 @@ public class CliArgumentValidationTests
         Assert.Contains("Missing argument for --max-property-refs", error);
     }
 
+    [Theory]
+    [InlineData("--max-decompressed-stream-bytes")]
+    [InlineData("--max-total-decompressed-bytes")]
+    public void DecompressionLimit_RejectsInvalidAndMissingValues(string option)
+    {
+        foreach (string value in new[] { "0", "-1", "9223372036854775808", "1.5", "abc" })
+        {
+            var (exit, _, error) = Run(option, value);
+            Assert.Equal(1, exit);
+            Assert.Contains($"for {option}", error);
+            Assert.Contains("Expected a positive 64-bit integer in bytes", error);
+        }
+
+        var (missingExit, _, missingError) = Run(option, "--report");
+        Assert.Equal(1, missingExit);
+        Assert.Contains($"Missing argument for {option}", missingError);
+    }
+
     [Fact]
     public void ValueOption_ConsumingFlagOrOption_Exits1WithError()
     {
