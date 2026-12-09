@@ -1,5 +1,6 @@
 using NwcIO.Internal.Parsing;
 using NwcIO.Model;
+using NwcIO.Model.Clash;
 using Xunit;
 
 namespace NwcIO.Tests;
@@ -60,6 +61,51 @@ public class ParametricFragmentTests
         Assert.Equal(expected, mesh.GetWorldBoundingBox());
         Assert.Equal(expected, document.BoundingBox);
         Assert.Same(mesh, Assert.Single(document.SpatialIndex.QueryBox(expected)));
+    }
+
+    [Theory]
+    [InlineData(false, 4)]
+    [InlineData(true, 8)]
+    public void ZeroLayoutDoesNotProduceHardClashes(bool side, int count)
+    {
+        var point = new BoundingBox3d(Vector3d.Zero, Vector3d.Zero);
+        var anchor = OpenDocument(Record(side, 0, 0), count, point, true, new(3, 3, 0));
+        var triangle = new NwcMesh { Id = 1, Vertices = [new(0, 0, 0), new(4, 0, 0), new(0, 4, 0)], Indices = [0, 1, 2] };
+        var document = NwcDocument.Create(meshes: [anchor.Meshes[0], triangle]);
+        var assembly = NwcAssembly.Create("Federation", NwcDocument.Create(meshes: [triangle]), anchor);
+
+        // The point lies inside the triangle's box, outside the triangle itself.
+        Assert.Single(assembly.FindClashes());
+        Assert.Empty(document.RunClashDetection(new NwcClashTest("Hard", NwcClashTestType.Hard, 0)).Results);
+        Assert.Empty(assembly.RunClashDetection(tolerance: 0).Results);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ZeroLayoutsDoNotProvideDuplicateGeometry(bool useMatrix)
+    {
+        var point = new BoundingBox3d(Vector3d.Zero, Vector3d.Zero);
+        var disk = Open(Record(false, 0, 0), 4, point);
+        var side = Open(Record(true, 0, 0), 8, point);
+        var assembly = NwcAssembly.Create("Federation",
+            NwcDocument.Create(fileInfo: new NwcFileInfo { SourcePath = "disk.nwc" }, meshes: [disk]),
+            NwcDocument.Create(fileInfo: new NwcFileInfo { SourcePath = "side.nwc" }, meshes: [side]));
+
+        if (useMatrix)
+        {
+            var matrix = NwcClashMatrix.CreateFromAssembly(assembly);
+            var cell = Assert.Single(matrix.Cells);
+            cell.TestType = NwcClashTestType.Duplicates;
+            matrix.Run(assembly);
+            Assert.Equal(0, cell.ClashCount);
+        }
+        else
+        {
+            var test = new NwcClashTest("Duplicates", NwcClashTestType.Duplicates);
+            NwcClashDetector.Run(assembly, test);
+            Assert.Empty(test.Results);
+        }
     }
 
     [Theory]
