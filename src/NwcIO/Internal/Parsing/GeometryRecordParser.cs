@@ -12,7 +12,7 @@ internal sealed class GeometryRecord
 {
     public required bool IsLines { get; init; }
     public bool IsPoints { get; init; }
-    public bool IsParametric { get; init; }
+    public ParametricFragment? Parametric { get; init; }
     public string? Text { get; init; }
     public int? TextStyleIndex { get; init; }
 
@@ -473,7 +473,12 @@ internal static class GeometryRecordParser
 
     private static GeometryRecord ReadParametric(ReadOnlySpan<byte> record, int pos, bool hasSide)
     {
-        Expect(record, ref pos, hasSide ? 0x00030003 : 3, "unsupported parametric geometry flags");
+        int flagsOffset = pos;
+        int flags = ReadInt32(record, ref pos);
+        if (flags != 0 && flags != (hasSide ? 0x00030003 : 3))
+        {
+            throw Fail("unsupported parametric geometry flags", flagsOffset);
+        }
         Vector3d start = ReadParametricVector(record, ref pos);
         Vector3d end = hasSide ? ReadParametricVector(record, ref pos) : start;
         int basisOffset = pos;
@@ -481,6 +486,22 @@ internal static class GeometryRecordParser
         Vector3d v = ReadParametricVector(record, ref pos);
         int radiusOffset = pos;
         double radius = ReadFiniteSingle(record, ref pos, "parametric radius is not finite");
+        if (flags == 0)
+        {
+            if (radius != 0 || start != end)
+            {
+                throw Fail("zero subdivision requires a zero radius and coincident centers", flagsOffset);
+            }
+
+            CheckEnd(record, ref pos);
+            var point = new BoundingBox3d(start, start);
+            return new GeometryRecord
+            {
+                IsLines = false, Vertices = [], Indices = [], LineIndices = [], Normals = [], Bounds = point,
+                Parametric = new(hasSide ? 8 : 4, point, IsDisk: !hasSide),
+            };
+        }
+
         if (radius <= 0)
         {
             throw Fail("parametric radius is not positive", radiusOffset);
@@ -551,17 +572,28 @@ internal static class GeometryRecordParser
 
         var radiusBounds = radius * new Vector3d(Math.Sqrt(u.X * u.X + v.X * v.X), Math.Sqrt(u.Y * u.Y + v.Y * v.Y),
             Math.Sqrt(u.Z * u.Z + v.Z * v.Z));
-        var min = new Vector3d(Math.Min(start.X, end.X), Math.Min(start.Y, end.Y), Math.Min(start.Z, end.Z)) - radiusBounds;
-        var max = new Vector3d(Math.Max(start.X, end.X), Math.Max(start.Y, end.Y), Math.Max(start.Z, end.Z)) + radiusBounds;
+        var centers = new BoundingBox3d(start, start).Union(end);
+        var bounds = new BoundingBox3d(centers.Min - radiusBounds, centers.Max + radiusBounds);
+        // A sampled vertex and the analytic extent can round in opposite directions.
+        foreach (var vertex in vertices)
+        {
+            bounds = bounds.Union(vertex);
+        }
+
+        // Disk fragment boxes can project the frame-aligned square. A cylinder's section
+        // square can be rotated about its axis; its projection is bounded by sqrt(2) radii.
+        var outerRadius = hasSide ? Math.Sqrt(2) * radiusBounds : radius * new Vector3d(
+            Math.Abs(u.X) + Math.Abs(v.X), Math.Abs(u.Y) + Math.Abs(v.Y), Math.Abs(u.Z) + Math.Abs(v.Z));
+        var outer = new BoundingBox3d(centers.Min - outerRadius, centers.Max + outerRadius);
         return new GeometryRecord
         {
             IsLines = false,
-            IsParametric = true,
+            Parametric = new(indices.Length / 3, outer, IsDisk: !hasSide),
             Vertices = vertices,
             Normals = normals,
             Indices = indices,
             LineIndices = [],
-            Bounds = new BoundingBox3d(min, max),
+            Bounds = bounds,
         };
     }
 

@@ -4,6 +4,10 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 
 ## [Unreleased]
 
+### Fixed
+
+- Read zero-subdivision disks and cylinder sides without losing their fragment links. Validate round fragment bounds against the section and retain an envelope that contains the reconstructed vertices.
+
 ## [0.20.0] - 2026-12-08
 
 ### Added

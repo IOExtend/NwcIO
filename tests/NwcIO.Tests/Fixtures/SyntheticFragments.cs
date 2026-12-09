@@ -6,12 +6,12 @@ namespace NwcIO.Tests;
 internal sealed record Look(float R, float G, float B, float Shininess, float Transparency,
     string? MaterialJson = null, int? SharedMaterial = null, bool EditedMaterial = false);
 
-/// <summary>One fragment: LinearPose writes the nine linear coefficients of a class-17 pose; TranslationOnly writes class 14, else S 1 writes class 15, else class 16. A new class 93 with bbox (0,0,0)-(MaxX,MaxY,MaxZ), or a back-reference
+/// <summary>One fragment: LinearPose writes the nine linear coefficients of a class-17 pose; TranslationOnly writes class 14, else S 1 writes class 15, else class 16. A new class 93 with bbox Min-(MaxX,MaxY,MaxZ), or a back-reference
 /// to fragment SharesGeometryOf's. SharesPoseOf back-references an earlier pose. Look writes a new appearance;
 /// null back-references fragment SharesLookOf's (fragment 0 writes Look(0,0,0,0,0)).</summary>
 internal sealed record Frag(int Seq, Vector3d T, double S, int A, int B, int Rec = 0, float MaxZ = 0, int SharesGeometryOf = -1,
                             float MaxX = 1, float MaxY = 1, Look? Look = null, int SharesLookOf = 0, bool TranslationOnly = false,
-                            int SharesPoseOf = -1, float[]? LinearPose = null);
+                            int SharesPoseOf = -1, float[]? LinearPose = null, Vector3d Min = default);
 
 /// <summary>Writes <c>LcOpNwdFragments</c> streams in the F1 layout (docs/format-notes.md §2.4).</summary>
 internal static class SyntheticFragments
@@ -92,7 +92,7 @@ internal static class SyntheticFragments
             else
             {
                 geometry[k] = w.New(93);
-                w.Float(0).Float(0).Float(0).Float(f.MaxX).Float(f.MaxY).Float(f.MaxZ);
+                w.Float((float)f.Min.X).Float((float)f.Min.Y).Float((float)f.Min.Z).Float(f.MaxX).Float(f.MaxY).Float(f.MaxZ);
                 w.Double(0.5).Double(0.5).Double(0);
                 w.Float(0).Int(7).Int(f.Rec);
             }

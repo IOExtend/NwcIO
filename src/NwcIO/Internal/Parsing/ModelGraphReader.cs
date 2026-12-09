@@ -209,6 +209,9 @@ internal static class ModelGraphReader
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var fragment = fragments[k];
+                var record = records[fragment.Record - 1];
+                // Keep the source envelope and include vertices beyond its rounded float endpoints.
+                var parametricBounds = record.Parametric is null ? (BoundingBox3d?)null : fragment.Bounds.Union(record.Bounds);
                 NwcTransform? transform = null;
                 if (options.ReadTransforms)
                 {
@@ -219,7 +222,7 @@ internal static class ModelGraphReader
                         Rotation = fragment.Rotation,
                         Scale = fragment.Scale,
                         Matrix = fragment.Matrix,
-                        BoundingBox = fragment.Bounds,
+                        BoundingBox = parametricBounds ?? fragment.Bounds,
                     };
                     transforms.Add(transform);
                 }
@@ -227,7 +230,6 @@ internal static class ModelGraphReader
                 if (options.ReadMeshes)
                 {
                     // Meshes of one record share its arrays: it is decoded once.
-                    var record = records[fragment.Record - 1];
                     var leaf = compact ? null : preorder?[fragment.Seq];
                     // Seq never decreases, so the fragments of one leaf are consecutive; a new object keeps keys apart across documents.
                     elementKey = k > 0 && fragment.Seq == fragments[k - 1].Seq ? elementKey : new object();
@@ -246,7 +248,7 @@ internal static class ModelGraphReader
                         Text = record.Text,
                         TextStyleIndex = record.TextStyleIndex,
                         GeometryIndex = fragment.Record - 1,
-                        BoundingBox = record.Bounds,
+                        BoundingBox = parametricBounds ?? record.Bounds,
                         Transform = transform,
                         Node = leaf,
                         ElementKey = elementKey,
@@ -566,8 +568,8 @@ internal static class ModelGraphReader
             var record = records[fragment.Record - 1];
             if (fragment.Bounds != record.Bounds)
             {
-                bool matches = record.IsParametric
-                    ? EnclosesParametricBounds(fragment.Bounds, record.Bounds)
+                bool matches = record.Parametric is { } parametric
+                    ? parametric.MatchesBounds(fragment.Bounds, record.Bounds)
                     : record.Indices.Count != 0 && MatchesTriangleBounds(fragment.Bounds, record.Bounds);
                 if (!matches)
                 {
@@ -576,7 +578,7 @@ internal static class ModelGraphReader
             }
 
             // Text records carry the annotation and its bounds. Their glyph triangles are not in the record.
-            if (!compact && record.Text is null && fragment.PrimitiveCount != record.PrimitiveCount)
+            if (!compact && record.Text is null && fragment.PrimitiveCount != (record.Parametric?.StoredPrimitiveCount ?? record.PrimitiveCount))
             {
                 throw Link(k, "primitive count differs from the record's");
             }
@@ -626,15 +628,6 @@ internal static class ModelGraphReader
         int bits = BitConverter.SingleToInt32Bits(value);
         // The signed encodings are reverse-ordered on the negative side of zero.
         return bits < 0 ? (long)int.MinValue - bits : bits;
-    }
-
-    // Parametric primitives may have conservative fragment boxes stored with single-precision rounding.
-    private static bool EnclosesParametricBounds(BoundingBox3d stored, BoundingBox3d actual)
-    {
-        double rounding = Math.Max(actual.Min.Length, actual.Max.Length) * 1e-6;
-        var tolerance = new Vector3d(rounding, rounding, rounding);
-        var enclosing = new BoundingBox3d(stored.Min - tolerance, stored.Max + tolerance);
-        return enclosing.Contains(actual.Min) && enclosing.Contains(actual.Max);
     }
 
     private static InvalidDataException Entry(string segment, NwcDbCacheEntry entry, string rule) =>
