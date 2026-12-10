@@ -331,7 +331,8 @@ public class GeometryRecordParserTests
     [InlineData("R4", 84, "00000000", "UV float count is not positive and even")]              // raw UV fc = 0
     [InlineData("R1", 20, "0D000000", "position float count is not a positive multiple of 3")] // p2 % 3 != 0
     [InlineData("R1", 16, "03000000", "render vertex count is below the position count")]      // p1 < npos
-    [InlineData("R1", 16, "FCFFFFFF", "render vertex count is not positive")]                  // negative p1 (quantised positions: never seen)
+    [InlineData("R1", 16, "00000000", "render vertex count is not positive")]                  // p1 = 0
+    [InlineData("R1", 16, "00000080", "render vertex count is not positive")]                  // p1 = int.MinValue has no quantised count
     [InlineData("R1", 112, "00000020", "primitive length is too short")]                       // L = [2] < 3 for class 94
     [InlineData("R1", 112, "00000050", "primitive lengths do not sum to the corner count")]    // L = [5]: ΣL != corner count
     [InlineData("R1", 108, "02000000", "second primitive count differs")]                      // second P count differs

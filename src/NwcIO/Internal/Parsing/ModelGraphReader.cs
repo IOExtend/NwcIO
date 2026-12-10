@@ -9,6 +9,7 @@ namespace NwcIO.Internal.Parsing;
 /// <summary>
 /// The model segments a DbCache directory locates (docs/format-notes.md §2.7); an absent segment is null or empty. PartitionProps
 /// locates and checks the <c>LcOaPartitionProps</c> segment only when called, and returns null when the directory names none.
+/// FormatVersion is the version a section header declares (docs/format-notes.md §1.1), or null.
 /// </summary>
 internal sealed record ModelSegments(
     NwcDbCacheDirectory Directory,
@@ -18,7 +19,8 @@ internal sealed record ModelSegments(
     LcRawStream? Toc,
     LcRawStream? GuidStore,
     LcRawStream? SharedNodes,
-    Func<ValueTask<IReadOnlyList<byte[]>?>> PartitionProps);
+    Func<ValueTask<IReadOnlyList<byte[]>?>> PartitionProps,
+    int? FormatVersion = null);
 
 /// <summary>
 /// The strictly read model: the tree root (null without a scene tree), one mesh and transform per fragment, the GUID table (empty when
@@ -119,7 +121,8 @@ internal static class ModelGraphReader
         }
 
         return new ModelSegments(directory, hierarchyStream, fragmentsStream, chunks, toc, guidStoreStream,
-            sharedNodesStream, () => PartitionRootStreams(streams, props));
+            sharedNodesStream, () => PartitionRootStreams(streams, props),
+            container.Sections.Select(s => s.InternalVersion).FirstOrDefault(v => v is not null));
     }
 
     public static async ValueTask<NwcLengthUnit> ReadPartitionUnitAsync(NwcContainer container, ModelSegments? segments)
@@ -200,7 +203,7 @@ internal static class ModelGraphReader
 
             // Some geometry-only caches have a packed TOC, four-byte-aligned records and literal triangle indices.
             var (records, compact) = await GeometrySegmentReader.ReadAsync(segments.GeometryChunks, segments.Toc, cancellationToken,
-                allowCompact: segments.Hierarchy is null && segments.Fragments is not null).ConfigureAwait(false);
+                allowCompact: segments.Hierarchy is null && segments.Fragments is not null, segments.FormatVersion).ConfigureAwait(false);
             Fragment[] fragments = segments.Fragments is null ? [] : FragmentParser.Read(await segments.Fragments.GetDataAsync().ConfigureAwait(false),
                 sharedNodes, readTextures, compact);
             CheckLinks(fragments, records, compact ? null : preorder, compact);
