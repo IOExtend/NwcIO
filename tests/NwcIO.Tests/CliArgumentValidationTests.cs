@@ -281,15 +281,87 @@ public class CliArgumentValidationTests
     }
 
     [Fact]
-    public void Scene_WithFolderInput_Exits1()
+    public void Scene_WithFolderInput_WritesOnlyTheScene()
     {
         string dir = Path.Combine(Path.GetTempPath(), "cli-scene-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         try
         {
-            var (exit, _, err) = Run([dir, "--scene", Path.Combine(dir, "out.scene.json")]);
+            File.WriteAllBytes(Path.Combine(dir, "a.nwc"), SyntheticNwcFile.PointSet());
+            File.WriteAllBytes(Path.Combine(dir, "b.nwc"), SyntheticNwcFile.PointSet());
+            string scene = Path.Combine(dir, "out.scene.json");
+            var (exit, stdout, err) = Run([dir, "--scene", scene, "--scene-length-unit", "m"]);
+            Assert.True(exit == 0, err);
+            var document = IOScene.SceneJson.Load(scene);
+            Assert.Empty(document.Validate());
+            Assert.Equal(["a.nwc", "b.nwc"], document.Models.Select(m => m.Key).OrderBy(k => k, StringComparer.Ordinal));
+            Assert.All(document.Models, m => Assert.Equal("m", m.SourceLengthUnit));
+            Assert.Equal(2, document.Instances.Count);
+            Assert.Contains($"models: 2, geometries: {document.Geometries.Count}, instances: 2", stdout);
+            Assert.All(document.Instances, instance =>
+            {
+                var geometry = Assert.Single(document.Geometries, g => g.Id == instance.GeometryId);
+                Assert.Equal(IOScene.SceneTopology.Points, geometry.Topology);
+                var transform = Assert.IsType<IOScene.Transform3d>(instance.Transform);
+                Assert.Equal([new IOScene.Vector3d(10, 0, 0), new IOScene.Vector3d(11, 2, 3)], geometry.Vertices.Select(transform.Apply));
+            });
+            Assert.Empty(Directory.GetFiles(dir, "*.glb"));
+
+            var (invalid, _, warning) = Run([dir, "--scene", scene, "--no-tree"]);
+            Assert.Equal(1, invalid);
+            Assert.Contains("cannot be combined with --no-meshes", warning);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Scene_WithSameAssemblyOutput_RejectsBeforeWriting(bool useDotSegment)
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "cli-scene-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            File.WriteAllBytes(Path.Combine(dir, "a.nwc"), SyntheticNwcFile.PointSet());
+            string output = Path.Combine(dir, "out.scene.json");
+            string scene = useDotSegment ? Path.Combine(dir, ".", "out.scene.json") : output;
+            File.WriteAllText(output, "existing output");
+
+            var (exit, _, err) = Run([dir, output, "--scene", scene, "--scene-length-unit", "m"]);
+
             Assert.Equal(1, exit);
-            Assert.Contains("only supported for a single", err);
+            Assert.Contains("--scene and the primary output must use different paths", err);
+            Assert.Equal("existing output", File.ReadAllText(output));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void Scene_WithUnknownAssemblyUnit_ReportsOnlyExportedGeometry()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "cli-scene-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            File.WriteAllBytes(Path.Combine(dir, "a.nwc"), SyntheticNwcFile.PointSet());
+            string scene = Path.Combine(dir, "out.scene.json");
+
+            var (exit, stdout, err) = Run([dir, "--scene", scene]);
+
+            Assert.True(exit == 0, err);
+            Assert.Contains("Scene Warning: unit-unknown", err);
+            var document = IOScene.SceneJson.Load(scene);
+            Assert.Single(document.Models);
+            Assert.Empty(document.Geometries);
+            Assert.Empty(document.Instances);
+            Assert.Contains("models: 1, geometries: 0, instances: 0", stdout);
         }
         finally
         {
@@ -417,50 +489,105 @@ public class CliArgumentValidationTests
     }
 
     [Fact]
-    public void Scene_WithNwfInput_Exits1()
+    public void Scene_WithNwfInput_SkipsShellAndReportsReferences()
     {
-        string nwf = Path.Combine(Path.GetTempPath(), "cli-scene-" + Guid.NewGuid().ToString("N") + ".nwf");
-        string scene = Path.Combine(Path.GetTempPath(), "cli-scene-" + Guid.NewGuid().ToString("N") + ".json");
-        var (exit, _, err) = Run([nwf, "--scene", scene]);
-
-        Assert.Equal(1, exit);
-        Assert.Contains("only supported for a single", err);
-        Assert.False(File.Exists(scene));
-    }
-
-    [Fact]
-    public void Scene_WithMultipleInputs_Exits1()
-    {
-        string first = TempModel();
-        string second = TempModel();
-        string output = Path.Combine(Path.GetTempPath(), "cli-asm-" + Guid.NewGuid().ToString("N") + ".glb");
-        string scene = Path.Combine(Path.GetTempPath(), "cli-scene-" + Guid.NewGuid().ToString("N") + ".json");
+        string dir = Path.Combine(Path.GetTempPath(), "cli-scene-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
         try
         {
-            var (exit, _, err) = Run(["-i", first, "-i", second, "-o", output, "--scene", scene]);
+            WriteModel(Path.Combine(dir, "a.nwc"));
+            WriteModel(Path.Combine(dir, "b.nwc"));
+            File.WriteAllText(Path.Combine(dir, "texture.png"), "not a model");
+            string nwf = Path.Combine(dir, "fed.nwf");
+            string table = """
+                {"Type":"XRefTable","Version":1,"SavedFilename":"fed.nwf","Table":[{"OriginalPath":"a.nwc","RemappedPath":""},{"OriginalPath":"b.nwc","RemappedPath":""},{"OriginalPath":"missing.nwc","RemappedPath":""},{"OriginalPath":"texture.png","RemappedPath":""}]}
+                """;
+            using (var stream = File.Create(nwf))
+                NwcIO.Internal.Container.NwcContainerWriter.Write(stream, [System.Text.Encoding.UTF8.GetBytes(table)]);
 
-            Assert.Equal(1, exit);
-            Assert.Contains("only supported for a single", err);
-            Assert.False(File.Exists(scene));
+            string scene = Path.Combine(dir, "out.scene.json");
+            var (exit, _, err) = Run([nwf, "--scene", scene, "--scene-length-unit", "m"]);
+            Assert.True(exit == 0, err);
+            var document = IOScene.SceneJson.Load(scene);
+            Assert.Empty(document.Validate());
+            Assert.Equal(["a.nwc", "b.nwc"], document.Models.Select(m => m.Key).OrderBy(k => k, StringComparer.Ordinal));
+            Assert.Contains("Scene Warning: xrefs-unresolved", err);
+            Assert.Contains("missing.nwc", err);
+            Assert.Contains("Scene Warning: xrefs-not-loaded", err);
+            Assert.Contains("texture.png", err);
+            Assert.Empty(Directory.GetFiles(dir, "*.glb"));
         }
         finally
         {
-            if (File.Exists(first)) File.Delete(first);
-            if (File.Exists(second)) File.Delete(second);
-            if (File.Exists(output)) File.Delete(output);
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Scene_WithMultipleInputs_PreservesComponentsAndOnlyRequestedOutputs(bool primary)
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "cli-scene-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(dir, "first"));
+        Directory.CreateDirectory(Path.Combine(dir, "second"));
+        try
+        {
+            string first = Path.Combine(dir, "first", "model.nwc");
+            string second = Path.Combine(dir, "second", "model.nwc");
+            NwcDocument.Create(new NwcFileInfo { SourcePath = "a.rvt", LoaderPlugin = "LcNwcLoaderPlugin:lcldrevit" },
+                rootNode: new NwcNode { Id = 1, Name = "A", Class = "Model" }).Save(first);
+            NwcDocument.Create(new NwcFileInfo { SourcePath = "b.ifc", Options = ["IOExtend.NwcWriter.Scene/1"] },
+                rootNode: new NwcNode { Id = 1, Name = "B", Class = "Model" }).Save(second);
+            string output = Path.Combine(dir, "federation.glb");
+            string scene = Path.Combine(dir, "out.scene.json");
+            string[] args = ["-i", first, "-i", second, "--scene", scene];
+            if (primary) args = [.. args, "-o", output];
+
+            var (exit, _, err) = Run(args);
+            Assert.True(exit == 0, err);
+            var document = IOScene.SceneJson.Load(scene);
+            Assert.Empty(document.Validate());
+            Assert.Equal(["model.nwc", "model.nwc#2"], document.Models.Select(m => m.Key));
+            Assert.Equal(["ft", "m"], document.Models.Select(m => m.SourceLengthUnit));
+            Assert.Equal(primary, File.Exists(output));
+
+            var (overrideExit, _, overrideErr) = Run([.. args, "--scene-length-unit", "cm"]);
+            Assert.True(overrideExit == 0, overrideErr);
+            Assert.All(IOScene.SceneJson.Load(scene).Models, model => Assert.Equal("cm", model.SourceLengthUnit));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
         }
     }
 
     [Fact]
-    public void Scene_WithManifestInput_Exits1()
+    public void Scene_WithManifestInput_UsesNoDefaultGlb()
     {
-        string manifest = Path.Combine(Path.GetTempPath(), "cli-scene-" + Guid.NewGuid().ToString("N") + ".nwf.xml");
-        string scene = Path.Combine(Path.GetTempPath(), "cli-scene-" + Guid.NewGuid().ToString("N") + ".json");
-        var (exit, _, err) = Run([manifest, "--scene", scene]);
-
-        Assert.Equal(1, exit);
-        Assert.Contains("only supported for a single", err);
-        Assert.False(File.Exists(scene));
+        string dir = Path.Combine(Path.GetTempPath(), "cli-scene-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            WriteModel(Path.Combine(dir, "a.nwc"));
+            WriteModel(Path.Combine(dir, "b.nwc"));
+            string manifest = Path.Combine(dir, "fed.v2.nwf.xml");
+            var m = new NwcIO.Model.Clash.NwcNwfManifest("Fed");
+            m.ModelPaths.Add("a.nwc");
+            m.ModelPaths.Add("b.nwc");
+            m.ModelPaths.Add("missing.nwc");
+            m.Save(manifest);
+            string scene = Path.Combine(dir, "out.scene.json");
+            var (exit, _, err) = Run([manifest, "--scene", scene, "--scene-length-unit", "m"]);
+            Assert.True(exit == 0, err);
+            Assert.Equal(2, IOScene.SceneJson.Load(scene).Models.Count);
+            Assert.Contains("Scene Warning: xrefs-unresolved", err);
+            Assert.Empty(Directory.GetFiles(dir, "*.glb"));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
     }
 
     [Fact]
