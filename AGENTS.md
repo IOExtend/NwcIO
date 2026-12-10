@@ -17,7 +17,7 @@ NwcIO reads Navisworks NWC/NWD/NWF, writes NWC, exports structured JSON, and map
 - Honor the clean-room rules: no copied implementation code, decompiled/leaked source, proprietary headers, vendor SDKs or binaries. Never commit private models, customer data, private file names, paths, sizes, GUIDs or other identifying details, personal data, or credentials. Keep private fixtures outside version control.
 - Submit small reviewable changes and update public docs when observable behavior changes. Release versions, tags, publishing, and merges are maintainer decisions.
 - Preserve strict-reader diagnostics and avoid presenting inferred or unavailable data as authoritative format data. Keep native/scene logic distinct from command-specific output.
-- Real-file tests depend on `NWCIO_TEST_FILES`; absent private fixtures are skipped, not passed.
+- Real-file tests look for private fixtures through `NWCIO_TEST_FILES` or an uncommitted `test_files` directory. Tests skip when the required fixtures are unavailable. See [fixture setup](docs/test-fixtures.md).
 
 ## Build and test
 
