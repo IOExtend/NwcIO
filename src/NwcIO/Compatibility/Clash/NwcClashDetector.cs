@@ -408,7 +408,7 @@ public static class NwcClashDetector
     internal static bool IsDuplicate(
         NwcMesh meshA, NwcMesh meshB, double tolerance, ClashGeometry? geometry = null, CancellationToken cancellationToken = default)
     {
-        if (IsParametricAnchor(meshA) || IsParametricAnchor(meshB))
+        if (meshA.IsParametricAnchor || meshB.IsParametricAnchor)
         {
             return false;
         }
@@ -465,9 +465,6 @@ public static class NwcClashDetector
         return true;
     }
 
-    // A zero-subdivision primitive has a placement for spatial queries but no geometry to compare.
-    private static bool IsParametricAnchor(NwcMesh mesh) => mesh.Parametric is not null && mesh.Vertices.Count == 0;
-
     private static bool CheckMeshIntersection(
         NwcMesh a,
         NwcMesh b,
@@ -480,11 +477,6 @@ public static class NwcClashDetector
     {
         clashPoint = Vector3d.Zero;
         penetrationDepth = 0.0;
-
-        if (IsParametricAnchor(a) || IsParametricAnchor(b))
-        {
-            return false;
-        }
 
         // A line mesh has no triangles; its points must not trigger the bounding-box fallback.
         if ((a.Indices.Count < 3 && a.LineIndices.Count > 0) || (b.Indices.Count < 3 && b.LineIndices.Count > 0))

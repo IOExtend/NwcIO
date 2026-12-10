@@ -3,7 +3,8 @@ using NwcIO.Model;
 namespace NwcIO.Internal.Parsing;
 
 // Zero-subdivision entries still declare a primitive count in the fragment stream.
-internal sealed record ParametricFragment(int StoredPrimitiveCount, BoundingBox3d SurfaceBounds, BoundingBox3d OuterBounds, bool IsDisk)
+internal sealed record ParametricFragment(int StoredPrimitiveCount, BoundingBox3d SurfaceBounds, BoundingBox3d OuterBounds,
+    Vector3d ProjectedRadius, bool IsDisk)
 {
     public bool MatchesBounds(BoundingBox3d stored)
     {
@@ -26,17 +27,21 @@ internal sealed record ParametricFragment(int StoredPrimitiveCount, BoundingBox3
         return Fits(stored, SurfaceBounds, OuterBounds);
     }
 
-    private static bool Fits(BoundingBox3d stored, BoundingBox3d inner, BoundingBox3d outer) =>
-        FitsAxis(stored.Min.X, stored.Max.X, inner.Min.X, inner.Max.X, outer.Min.X, outer.Max.X) &&
-        FitsAxis(stored.Min.Y, stored.Max.Y, inner.Min.Y, inner.Max.Y, outer.Min.Y, outer.Max.Y) &&
-        FitsAxis(stored.Min.Z, stored.Max.Z, inner.Min.Z, inner.Max.Z, outer.Min.Z, outer.Max.Z);
+    private bool Fits(BoundingBox3d stored, BoundingBox3d inner, BoundingBox3d outer) =>
+        FitsAxis(stored.Min.X, stored.Max.X, inner.Min.X, inner.Max.X, outer.Min.X, outer.Max.X, ProjectedRadius.X) &&
+        FitsAxis(stored.Min.Y, stored.Max.Y, inner.Min.Y, inner.Max.Y, outer.Min.Y, outer.Max.Y, ProjectedRadius.Y) &&
+        FitsAxis(stored.Min.Z, stored.Max.Z, inner.Min.Z, inner.Max.Z, outer.Min.Z, outer.Max.Z, ProjectedRadius.Z);
 
-    private static bool FitsAxis(double min, double max, double innerMin, double innerMax, double outerMin, double outerMax)
+    private bool FitsAxis(double min, double max, double innerMin, double innerMax, double outerMin, double outerMax, double projectedRadius)
     {
-        // Fragment endpoints are float32. Scale the rounding allowance independently on each axis.
-        double scale = Math.Max(Math.Abs(innerMin), Math.Abs(innerMax));
-        double tolerance = Math.Max(8.0 * float.Epsilon, Math.ScaleB(scale, -20));
-        return min <= innerMin + tolerance && max >= innerMax - tolerance &&
-               min >= outerMin - tolerance && max <= outerMax + tolerance;
+        // Each float32 endpoint can lose precision when its center and projected radius cancel.
+        // The frame is also stored as float32. A small nonzero projection can lose
+        // precision relative to the section radius, even at an endpoint near zero.
+        double frameScale = projectedRadius == 0 ? 0 : Math.Max(ProjectedRadius.X, Math.Max(ProjectedRadius.Y, ProjectedRadius.Z));
+        double Tolerance(double bound) => Math.Max(8.0 * float.Epsilon,
+            Math.ScaleB(Math.Max(Math.Abs(bound), frameScale), -20));
+
+        return min <= innerMin + Tolerance(innerMin) && max >= innerMax - Tolerance(innerMax) &&
+               min >= outerMin - Tolerance(outerMin) && max <= outerMax + Tolerance(outerMax);
     }
 }

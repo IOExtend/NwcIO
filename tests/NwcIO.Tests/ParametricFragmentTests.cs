@@ -7,12 +7,12 @@ namespace NwcIO.Tests;
 
 public class ParametricFragmentTests
 {
-    private static byte[] Record(bool side, int flags, float radius, float endZ = 0, bool rotated = false, float centerX = 0)
+    private static byte[] Record(bool side, int flags, float radius, float endZ = 0, bool rotated = false, float centerX = 0, float tilt = 0)
     {
         var w = new LcGraphWriter().Int(100).Int(side ? 105 : 104).Int(flags).Float(centerX).Float(0).Float(0);
         if (side) w.Float(centerX).Float(0).Float(endZ);
         float u = rotated ? 0.6f : 1, v = rotated ? 0.8f : 0;
-        return w.Float(u).Float(v).Float(0).Float(-v).Float(u).Float(0).Float(radius).ToArray();
+        return w.Float(u).Float(v).Float(0).Float(-v).Float(u).Float(tilt).Float(radius).ToArray();
     }
 
     private static NwcMesh Open(byte[] record, int count, BoundingBox3d box, bool transforms = true)
@@ -66,18 +66,29 @@ public class ParametricFragmentTests
     [Theory]
     [InlineData(false, 4)]
     [InlineData(true, 8)]
-    public void ZeroLayoutDoesNotProduceHardClashes(bool side, int count)
+    public void ZeroLayoutDoesNotProduceClashes(bool side, int count)
     {
         var point = new BoundingBox3d(Vector3d.Zero, Vector3d.Zero);
         var anchor = OpenDocument(Record(side, 0, 0), count, point, true, new(3, 3, 0));
-        var triangle = new NwcMesh { Id = 1, Vertices = [new(0, 0, 0), new(4, 0, 0), new(0, 4, 0)], Indices = [0, 1, 2] };
+        var triangle = new NwcMesh { Id = 100, Vertices = [new(0, 0, 0), new(4, 0, 0), new(0, 4, 0)], Indices = [0, 1, 2] };
         var document = NwcDocument.Create(meshes: [anchor.Meshes[0], triangle]);
-        var assembly = NwcAssembly.Create("Federation", NwcDocument.Create(meshes: [triangle]), anchor);
+        var triangleModel = NwcDocument.Create(fileInfo: new NwcFileInfo { SourcePath = "triangle.nwc" }, meshes: [triangle]);
+        var anchorModel = NwcDocument.Create(fileInfo: new NwcFileInfo { SourcePath = "anchor.nwc" }, meshes: anchor.Meshes);
+        var assembly = NwcAssembly.Create("Federation", triangleModel, anchorModel);
 
         // The point lies inside the triangle's box, outside the triangle itself.
-        Assert.Single(assembly.FindClashes());
-        Assert.Empty(document.RunClashDetection(new NwcClashTest("Hard", NwcClashTestType.Hard, 0)).Results);
-        Assert.Empty(assembly.RunClashDetection(tolerance: 0).Results);
+        Assert.Empty(assembly.FindClashes());
+        Assert.Empty(NwcAssembly.Create("Reverse", anchorModel, triangleModel).FindClashes());
+        foreach (var type in new[] { NwcClashTestType.Hard, NwcClashTestType.Conservative, NwcClashTestType.Clearance })
+        {
+            Assert.Empty(document.RunClashDetection(new NwcClashTest("Single", type, 0)).Results);
+            Assert.Empty(NwcClashDetector.Run(assembly, new NwcClashTest("Federated", type, 0)).Results);
+            var matrix = NwcClashMatrix.CreateFromAssembly(assembly, defaultTolerance: 0);
+            var cell = Assert.Single(matrix.Cells);
+            cell.TestType = type;
+            matrix.Run(assembly);
+            Assert.Equal(0, cell.ClashCount);
+        }
     }
 
     [Theory]
@@ -132,6 +143,23 @@ public class ParametricFragmentTests
     }
 
     [Fact]
+    public void DiskAcceptsRoundedBoundsForNearOrthogonalFrame()
+    {
+        var disk = Record(false, 3, 1, tilt: 1e-9f);
+        var box = new BoundingBox3d(new(-1, -1, -0.9999e-9f), new(1, 1, 0.9999e-9f));
+        Assert.Equal(32, Open(disk, 32, box).TriangleCount);
+    }
+
+    [Fact]
+    public void DiskAcceptsRoundedEndpointNearZero()
+    {
+        // The float32 frame gives a projected radius just above one before rounding.
+        var disk = Record(false, 3, 1, rotated: true, centerX: 1);
+        var box = new BoundingBox3d(new(0, -1, 0), new(2, 1, 0));
+        Assert.Equal(32, Open(disk, 32, box).TriangleCount);
+    }
+
+    [Fact]
     public void DiskRejectsInvertedBoundsEvenWithinRoundingTolerance()
     {
         var box = new BoundingBox3d(new(-1, -1, float.Epsilon), new(1, 1, 0));
@@ -146,6 +174,20 @@ public class ParametricFragmentTests
         var side = Record(true, 0x00030003, 1, endZ: 1);
         var box = new BoundingBox3d(new(-halfWidth, -1, 0), new(halfWidth, 1, top));
         Assert.Contains("bounding box", Assert.Throws<InvalidDataException>(() => Open(side, 64, box)).Message);
+    }
+
+    [Theory]
+    [InlineData(1_000_000_000f)]
+    [InlineData(-1_000_000_000f)]
+    public void CylinderChecksRoundingAtEachEnd(float endZ)
+    {
+        var side = Record(true, 0x00030003, 1, endZ: endZ);
+        var valid = new BoundingBox3d(new(-1, -1, endZ < 0 ? float.BitDecrement(endZ) : 0),
+            new(1, 1, endZ > 0 ? float.BitIncrement(endZ) : 0));
+        Assert.Equal(64, Open(side, 64, valid).TriangleCount);
+        var invalid = new BoundingBox3d(new(-1, -1, endZ < 0 ? endZ : -500),
+            new(1, 1, endZ > 0 ? endZ : 500));
+        Assert.Contains("bounding box", Assert.Throws<InvalidDataException>(() => Open(side, 64, invalid)).Message);
     }
 
     [Theory]

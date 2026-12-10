@@ -65,6 +65,8 @@ public sealed class NwcMesh
     // Shared by instances whose stored local box can be wider than the round surface.
     internal ParametricFragment? Parametric { get; init; }
 
+    internal bool IsParametricAnchor => Parametric is not null && Vertices.Count == 0;
+
     /// <summary>Optional 3D world transformation associated with this mesh instance.</summary>
     public NwcTransform? Transform
     {

@@ -222,6 +222,7 @@ public sealed class NwcClashMatrix
             {
                 foreach (var m in doc.Meshes)
                 {
+                    if (m.IsParametricAnchor) continue;
                     if (discA.Matches(m, doc)) meshesA.Add((m, doc));
                     if (discB.Matches(m, doc)) meshesB.Add((m, doc));
                 }

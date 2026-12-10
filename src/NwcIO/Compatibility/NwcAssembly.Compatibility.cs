@@ -185,6 +185,7 @@ public sealed partial class NwcAssembly
                 for (int m = 0; m < docA.Meshes.Count; m++)
                 {
                     var meshA = docA.Meshes[m];
+                    if (meshA.IsParametricAnchor) continue;
                     var boxA = meshA.GetWorldBoundingBox();
                     if (boxA.IsEmpty) continue;
 
@@ -198,6 +199,7 @@ public sealed partial class NwcAssembly
                     for (int n = 0; n < candidatesB.Count; n++)
                     {
                         var meshB = candidatesB[n];
+                        if (meshB.IsParametricAnchor) continue;
                         var boxB = meshB.GetWorldBoundingBox();
                         if (expanded.Intersects(boxB))
                         {
