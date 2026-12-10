@@ -503,7 +503,7 @@ internal static class GeometryRecordParser
                 LineIndices = [],
                 Normals = [],
                 Bounds = point,
-                Parametric = new(hasSide ? 8 : 4, point, point, Vector3d.Zero, IsDisk: !hasSide),
+                Parametric = new(hasSide ? 8 : 4, point, point, Vector3d.Zero, 0, IsDisk: !hasSide),
             };
         }
 
@@ -593,7 +593,7 @@ internal static class GeometryRecordParser
         return new GeometryRecord
         {
             IsLines = false,
-            Parametric = new(indices.Length / 3, bounds, outer, outerRadius, IsDisk: !hasSide),
+            Parametric = new(indices.Length / 3, bounds, outer, radiusBounds, radius, IsDisk: !hasSide),
             Vertices = vertices,
             Normals = normals,
             Indices = indices,

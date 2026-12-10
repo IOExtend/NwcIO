@@ -150,6 +150,20 @@ public class ParametricFragmentTests
         Assert.Equal(32, Open(disk, 32, box).TriangleCount);
     }
 
+    [Theory]
+    [InlineData(0.8f, 0.9f)]
+    [InlineData(-0.9f, -0.8f)]
+    public void DiskRejectsBoundsDisplacedOffItsShallowAxis(float minZ, float maxZ)
+    {
+        const float radius = 1_000_000;
+        var disk = Record(false, 3, radius, tilt: 1e-9f);
+        var valid = new BoundingBox3d(new(-radius, -radius, -0.001f), new(radius, radius, 0.001f));
+        Assert.Equal(32, Open(disk, 32, valid).TriangleCount);
+
+        var displaced = new BoundingBox3d(new(-radius, -radius, minZ), new(radius, radius, maxZ));
+        Assert.Contains("bounding box", Assert.Throws<InvalidDataException>(() => Open(disk, 32, displaced)).Message);
+    }
+
     [Fact]
     public void DiskAcceptsRoundedEndpointNearZero()
     {
