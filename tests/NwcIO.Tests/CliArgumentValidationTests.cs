@@ -290,13 +290,14 @@ public class CliArgumentValidationTests
             File.WriteAllBytes(Path.Combine(dir, "a.nwc"), SyntheticNwcFile.PointSet());
             File.WriteAllBytes(Path.Combine(dir, "b.nwc"), SyntheticNwcFile.PointSet());
             string scene = Path.Combine(dir, "out.scene.json");
-            var (exit, _, err) = Run([dir, "--scene", scene, "--scene-length-unit", "m"]);
+            var (exit, stdout, err) = Run([dir, "--scene", scene, "--scene-length-unit", "m"]);
             Assert.True(exit == 0, err);
             var document = IOScene.SceneJson.Load(scene);
             Assert.Empty(document.Validate());
             Assert.Equal(["a.nwc", "b.nwc"], document.Models.Select(m => m.Key).OrderBy(k => k, StringComparer.Ordinal));
             Assert.All(document.Models, m => Assert.Equal("m", m.SourceLengthUnit));
             Assert.Equal(2, document.Instances.Count);
+            Assert.Contains($"models: 2, geometries: {document.Geometries.Count}, instances: 2", stdout);
             Assert.All(document.Instances, instance =>
             {
                 var geometry = Assert.Single(document.Geometries, g => g.Id == instance.GeometryId);
@@ -309,6 +310,58 @@ public class CliArgumentValidationTests
             var (invalid, _, warning) = Run([dir, "--scene", scene, "--no-tree"]);
             Assert.Equal(1, invalid);
             Assert.Contains("cannot be combined with --no-meshes", warning);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Scene_WithSameAssemblyOutput_RejectsBeforeWriting(bool useDotSegment)
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "cli-scene-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            File.WriteAllBytes(Path.Combine(dir, "a.nwc"), SyntheticNwcFile.PointSet());
+            string output = Path.Combine(dir, "out.scene.json");
+            string scene = useDotSegment ? Path.Combine(dir, ".", "out.scene.json") : output;
+            File.WriteAllText(output, "existing output");
+
+            var (exit, _, err) = Run([dir, output, "--scene", scene, "--scene-length-unit", "m"]);
+
+            Assert.Equal(1, exit);
+            Assert.Contains("--scene and the primary output must use different paths", err);
+            Assert.Equal("existing output", File.ReadAllText(output));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void Scene_WithUnknownAssemblyUnit_ReportsOnlyExportedGeometry()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "cli-scene-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            File.WriteAllBytes(Path.Combine(dir, "a.nwc"), SyntheticNwcFile.PointSet());
+            string scene = Path.Combine(dir, "out.scene.json");
+
+            var (exit, stdout, err) = Run([dir, "--scene", scene]);
+
+            Assert.True(exit == 0, err);
+            Assert.Contains("Scene Warning: unit-unknown", err);
+            var document = IOScene.SceneJson.Load(scene);
+            Assert.Single(document.Models);
+            Assert.Empty(document.Geometries);
+            Assert.Empty(document.Instances);
+            Assert.Contains("models: 1, geometries: 0, instances: 0", stdout);
         }
         finally
         {

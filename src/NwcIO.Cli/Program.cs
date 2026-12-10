@@ -25,6 +25,7 @@ internal static class Program
                              Default for folder: <dir>/<dirname>_assembly.glb (or standard output if '-').
                              Default for .nwf and .nwf.xml: <input-without-ext>.glb (or standard output if '-').
                              Assembly --scene without [output] writes no default GLB.
+                             Assembly --scene and [output] must use different paths.
 
         Options:
           --nwc <file.nwc>   Save or convert to a .nwc file (NwcIO layout)
@@ -1347,6 +1348,14 @@ internal static class Program
         var @err = errorWriter ?? Console.Error;
         TextWriter infoOut = (outputPath == "-") ? @err : @out;
 
+        if (!string.IsNullOrEmpty(explicitScenePath) && outputPath is not (null or "" or "-") &&
+            string.Equals(Path.GetFullPath(explicitScenePath), Path.GetFullPath(outputPath),
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+        {
+            @err.WriteLine("Error: --scene and the primary output must use different paths.");
+            return 1;
+        }
+
         if (!string.IsNullOrEmpty(explicitTimeLinerXmlPath))
         {
             if (File.Exists(explicitTimeLinerXmlPath))
@@ -1413,9 +1422,9 @@ internal static class Program
             }
         }
 
+        NwcIO.Scene.NwcSceneResult? sceneResult = null;
         if (!string.IsNullOrEmpty(explicitScenePath))
         {
-            NwcIO.Scene.NwcSceneResult sceneResult;
             try
             {
                 EnsureParentDirectory(explicitScenePath);
@@ -1625,10 +1634,15 @@ internal static class Program
             @err.WriteLine($"Elapsed:          {sw.ElapsedMilliseconds} ms");
             @err.WriteLine($"Output:           {outputPath ?? explicitScenePath}");
         }
+        else if (outputPath is null && sceneResult is not null)
+        {
+            infoOut.WriteLine(FormattableString.Invariant(
+                $"IOScene exported to '{explicitScenePath}' in {sw.ElapsedMilliseconds} ms (models: {sceneResult.Document.Models.Count}, geometries: {sceneResult.GeometryCount}, instances: {sceneResult.InstanceCount})."));
+        }
         else
         {
             infoOut.WriteLine(FormattableString.Invariant(
-                $"{(isNwf ? "NWF Assembly" : "Assembly")} '{assembly.Name}': {assembly.Models.Count} models, {assembly.AllMeshes.Count} meshes, {assembly.AllMaterials.Count} materials exported to '{outputPath ?? explicitScenePath}' in {sw.ElapsedMilliseconds} ms."));
+                $"{(isNwf ? "NWF Assembly" : "Assembly")} '{assembly.Name}': {assembly.Models.Count} models, {assembly.AllMeshes.Count} meshes, {assembly.AllMaterials.Count} materials exported to '{outputPath}' in {sw.ElapsedMilliseconds} ms."));
         }
 
         return 0;
