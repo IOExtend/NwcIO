@@ -16,7 +16,8 @@ internal sealed class ClashGeometry(CancellationToken cancellationToken = defaul
         return vertices;
     }
 
-    public BoundingBox3d GetBounds(NwcMesh mesh) => mesh.GetWorldBoundingBox(GetVertices, cancellationToken);
+    public BoundingBox3d GetBounds(NwcMesh mesh) =>
+        mesh.IsParametricAnchor ? BoundingBox3d.Empty : mesh.GetWorldBoundingBox(GetVertices, cancellationToken);
 
     public BoundingBox3d GetVertexBounds(NwcMesh mesh, IReadOnlyList<Vector3d> vertices)
     {
