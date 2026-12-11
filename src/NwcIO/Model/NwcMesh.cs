@@ -62,6 +62,9 @@ public sealed class NwcMesh
     /// <summary>Axis-aligned bounding box of the mesh in local coordinates.</summary>
     public BoundingBox3d? BoundingBox { get; init; }
 
+    /// <summary>Source parameters in local coordinates for a non-empty disk or open cylinder side; null otherwise.</summary>
+    public NwcRoundGeometry? RoundGeometry => Parametric?.RoundGeometry;
+
     // Shared by instances whose stored local box can be wider than the round surface.
     internal ParametricFragment? Parametric { get; init; }
 
