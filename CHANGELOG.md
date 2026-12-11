@@ -4,6 +4,10 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 
 ## [Unreleased]
 
+### Added
+
+- Read quantised positions in geometry records, and geometry stores written without compression: plain positions, one attribute entry per vertex, and plain strip and corner arrays whose width follows the format version (#310).
+
 ### Fixed
 
 - Read zero-subdivision disks and cylinder sides without losing their fragment links. Validate round fragment bounds against the section and retain an envelope that contains the reconstructed vertices.

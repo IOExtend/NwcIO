@@ -145,6 +145,9 @@ Each record is a strict grammar that ends exactly at its TOC length. `int` is a 
 ```text
 RECORD := [100][cls] V UVSLOT NSLOT CSLOT (P SFIELD? | [0] for points) pad8
 V      := [101][60][p1][p2][p2 x f32 xyz] VMAP?      (npos = p2/3; VMAP iff p1 != npos)
+        | [101][60][-p1] QV                           (quantised positions)
+QV     := [f32 precision][3 x f32 min][3 x f32 max][3 x u8 widths] pad4 [m]
+          [ceil(m*(wx+wy+wz)/32) words] VMAP?        (m in 1..p1; VMAP iff m != p1)
 UVSLOT := 0 | [id][61] UVBODY
 NSLOT  := 0 | [id][100][-p1][pal] PACKED(3*pal, B) NTOK?   (NTOK iff pal != p1)
 CSLOT  := 0 | [id][58][5634][-p1][pal][pal x 4 bytes] CTOK?  (CTOK iff pal != p1)
@@ -157,7 +160,8 @@ UVBODY := [p1][fc][fc x f32] TOKENS(p1, fc/2)?        (raw; tokens iff fc/2 != p
 
 - **Colour palette**: entries are `[A=0xFF][B][G][R]` (a little-endian `uint32` `0xRRGGBBAA`). Evidence: a level's line colour equals its type's colour parameter (a Revit colour int, red in the low byte) in 218 of 218 level lines that are not black; the 95 whose colour tells the orders apart all match this order. A line record can carry several colours, per vertex.
 - **Class**: `94` triangles, `95` lines, `96` points, `103` text, `104` disks, `105` cylinder sides. Class 94 requires normals and allows UVs. Class 95 allows normals. Class 96 requires both slots to be null. The colour slot is optional (`.nwd` files saved by Navisworks 2026 have triangle records with one and line records without one): a triangle record's colours are read for length and dropped, and a line record without colours falls back to its material colour. Object ids run 100, 101, then 102, 103 over the slots present.
-- **`p1` is the render-vertex count**, not the position count. `p2/3` positions are stored; `VMAP` maps each render vertex to a position and is the identity when absent. Quantised positions (negative `p1`) are not supported.
+- **`p1` is the render-vertex count**, not the position count. `p2/3` positions are stored; `VMAP` maps each render vertex to a position and is the identity when absent.
+- **Quantised positions** (negative first count): `m` points follow as `PACKED` codes `[x bits][y bits][z bits]` per point, with widths of 0 to 32 bits per axis. For an axis with extent `e = max - min`, the step is `e / trunc(e / precision)`. With width 1 the step is `e`, and with width 0 every point takes the minimum. A code `q` decodes to `min + q × step` in single precision. For a nonzero extent, codes beyond the last step are invalid. A zero extent decodes to the minimum at any width. The packed codes and the precision are documented by an independent open-source reader; no Navisworks file that NwcIO was checked against stores them. The compact encoding (§2.5) never uses them.
 - **PACKED(count, w)**: bit `j` of the stream is bit `31 - j%32` of little-endian word `j/32`; value `k` occupies bits `k*w` to `k*w+w-1`, most significant first.
 - **TOKENS(count, fresh)**: one byte code for every map. State: `out = []`, `next = 0`; read lead bytes until `count` values exist.
 
@@ -182,6 +186,21 @@ UVBODY := [p1][fc][fc x f32] TOKENS(p1, fc/2)?        (raw; tokens iff fc/2 != p
   - With flags `3` for a disk or `0x00030003` for a side, the reader checks the basis and positive radius. The fragment counts 32 triangles per disk and 64 per side.
   - With flags `0`, the radius is zero and a side has coincident centers. The fragment declares 4 primitives for a disk or 8 for a side. Its mesh retains the owner and a point bounding box at the center, with zero vertices and triangles.
   - A disk's stored box can match the circle's tight box or the box of its frame-aligned enclosing square. A side's box must enclose the surface and fit within the possible projection of a square rotated about the axis, allowing for single-precision rounding. The local mesh box includes both the stored box and the reconstructed surface.
+
+- **Raw layout**: a store can also be written without compression. Its triangle, line and point records follow a second grammar, and every record of the store uses it. The reader tries this layout only after the packed widths (and the compact encoding, when allowed) fail somewhere in the store, so a store that parses packed is never read as raw.
+
+  ```text
+  RAW    := [100][cls] [101][60][n][n x f32 xyz] RUV RN RC (RP RS? | RF for points) pad8
+  RUV    := 0 | [id][61][n][n x 2 f32]
+  RN     := 0 | [id][100][n][n x 3 i16] pad4 | [id][59][n][n x 3 f32]
+  RC     := 0 | [id][58][flag][n][n x 4 bytes]
+  RP     := [count > 0] ARRAY(count)                  (strip or polyline lengths)
+  RS     := [S] ARRAY(S)?                             (class 94 from version 20; corners 0..n-1 when S = 0)
+  RF     := [0 or 1]                                  (from version 14)
+  ARRAY  := entries of u16 from version 75, of i32 before, then pad4
+  ```
+
+  `n` is both the position and the render-vertex count, so positions need no map. Class-100 normals are divided by 32767 and normalised; class-59 normals are normalised floats. The four colour bytes are read as R, G, B and A, and the colour flag is not checked. The version is the `navisworks:N` value of a section header (§1.1); without one the current widths apply. Triangles, polylines and the slot rules per class are as in the packed layout, and text and parametric records are read the same way in both layouts. This grammar comes from an independent open-source reader and synthetic tests; no Navisworks file that NwcIO was checked against uses it.
 
 - **Writer records**: `NwcWriter` emits its own simplified record, `[id][94][0][60][p1][p2][p2 x f32 xyz]`, followed by the trailer `["NWCI"][indexCount][indexCount x i32][Id i32][nameLength][UTF-8 name][pad4]`. The fallback mesh parser (§2.5) restores the exact triangle indices, `Id` and `Name` from the trailer; records without it keep the rebuilt strip and the synthesized `Mesh_{index}` identity. The trailer is writer-specific: it is not part of the documented Navisworks grammar.
 
