@@ -73,7 +73,12 @@ IFC converts known coordinates to its selected output unit. BCF camera positions
 view scales are exported in metres, using the original coordinates when the unit is unknown.
 Viewpoint XML labels default to the document's unit when known and accept an explicit label.
 `NwcAssembly.HasMixedLengthUnits` and the `MixedLengthUnits` diagnostic report mixed units.
-Assembly geometry retains its original coordinates.
+Assembly geometry retains its original coordinates. `NwcAssembly.ToDocument()` keeps the length unit
+when all components agree, otherwise the flattened document has an unknown unit. It remaps file-local
+`GeometryIndex` values so that two files' first geometry records stay distinct. Instances of the same
+source record still share the geometry, even when the same document is added more than once.
+The copied tree keeps property tabs and element identities. Linked placements point to the element
+in their own copy of the tree, not to the source document or another copy.
 
 ## Coordination & Clash Detection (`NwcIO.Model.Clash`)
 

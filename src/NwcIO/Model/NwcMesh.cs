@@ -55,9 +55,14 @@ public sealed class NwcMesh
     public int? TextStyleIndex { get; init; }
 
     /// <summary>
-    /// 0-based index of the geometry record this mesh was read from; -1 for meshes not read from a model file.
+    /// 0-based index of the geometry record in this document; -1 for meshes not read from a model file.
+    /// <see cref="NwcAssembly.ToDocument"/> remaps file-local indices into one shared index space.
     /// </summary>
-    public int GeometryIndex { get; init; } = -1;
+    public int GeometryIndex
+    {
+        get => _geometryIndex;
+        init => _geometryIndex = value;
+    }
 
     /// <summary>Axis-aligned bounding box of the mesh in local coordinates.</summary>
     public BoundingBox3d? BoundingBox { get; init; }
@@ -87,10 +92,11 @@ public sealed class NwcMesh
     /// <summary>Owning scene hierarchy node associated with this mesh.</summary>
     public NwcNode? Node { get; set; }
 
-    internal NwcMesh WithNode(NwcNode? node)
+    internal NwcMesh ForAssembly(NwcNode? node, int geometryIndex)
     {
         var copy = (NwcMesh)MemberwiseClone();
         copy.Node = node;
+        copy._geometryIndex = geometryIndex;
         return copy;
     }
 
@@ -103,6 +109,7 @@ public sealed class NwcMesh
     /// <summary>Number of triangle faces in this mesh.</summary>
     public int TriangleCount => Indices.Count / 3;
 
+    private int _geometryIndex = -1;
     private NwcTransform? _transform;
     private BoundingBox3d? _cachedWorldBounds;
 
