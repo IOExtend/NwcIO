@@ -4,7 +4,7 @@ namespace NwcIO.Internal.Parsing;
 
 // Zero-subdivision entries still declare a primitive count in the fragment stream.
 internal sealed record ParametricFragment(int StoredPrimitiveCount, BoundingBox3d SurfaceBounds, BoundingBox3d OuterBounds,
-    Vector3d ProjectedRadius, double Radius, bool IsDisk)
+    Vector3d ProjectedRadius, double Radius, bool IsDisk, NwcRoundGeometry? RoundGeometry = null)
 {
     public bool MatchesBounds(BoundingBox3d stored)
     {

@@ -28,6 +28,38 @@ public class ParametricFragmentTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void InstancesExposeTheOriginalRoundParametersInLocalCoordinates(bool side)
+    {
+        float endZ = side ? -5 : 0;
+        var record = Record(side, side ? 0x00030003 : 3, 2, endZ, rotated: true, centerX: 4);
+        var first = new Frag(2, Vector3d.Zero, 1, side ? 64 : 32, 4, Rec: 1,
+            Min: new(2, -2, endZ), MaxX: 6, MaxY: 2);
+        var second = first with { T = new(10, 20, 30), SharesGeometryOf = 0 };
+        using var file = new MemoryStream(SyntheticNwcFile.Build(FormatVectors.H1, SyntheticFragments.Build(first, second),
+            [record], [record.Length]));
+        var meshes = NwcDocument.Open(file).Meshes;
+
+        Assert.Equal(2, meshes.Count);
+        var geometry = Assert.IsType<NwcRoundGeometry>(meshes[0].RoundGeometry);
+        Assert.Same(geometry, meshes[1].RoundGeometry);
+        Assert.Equal(!side, geometry.IsDisk);
+        Assert.Equal(new Vector3d(4, 0, 0), geometry.Start);
+        Assert.Equal(new Vector3d(4, 0, endZ), geometry.End);
+        Assert.Equal(new Vector3d(0.6f, 0.8f, 0), geometry.U);
+        Assert.Equal(new Vector3d(-0.8f, 0.6f, 0), geometry.V);
+        Assert.Equal(2, geometry.Radius);
+    }
+
+    [Fact]
+    public void TrianglesHaveNoRoundParameters()
+    {
+        var mesh = Open(FormatVectors.R1, 2, new BoundingBox3d(Vector3d.Zero, new(1, 1, 0)));
+        Assert.Null(mesh.RoundGeometry);
+    }
+
+    [Theory]
     [InlineData(false, 4)]
     [InlineData(true, 8)]
     public void ZeroLayoutRetainsTheOwnerAndChecksTheStoredCount(bool side, int count)
@@ -35,6 +67,7 @@ public class ParametricFragmentTests
         var record = Record(side, 0, 0);
         var box = new BoundingBox3d(Vector3d.Zero, Vector3d.Zero);
         var mesh = Open(record, count, box);
+        Assert.Null(mesh.RoundGeometry);
         Assert.NotNull(mesh.Node);
         Assert.Empty(mesh.Vertices);
         Assert.Empty(mesh.Indices);
