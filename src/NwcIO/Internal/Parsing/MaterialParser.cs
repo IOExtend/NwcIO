@@ -10,7 +10,7 @@ namespace NwcIO.Internal.Parsing;
 /// </summary>
 internal static class MaterialParser
 {
-    private static readonly RgbaColor NeutralColor = new(0.70f, 0.72f, 0.75f, 1.0f);
+    internal static readonly RgbaColor NeutralColor = new(0.70f, 0.72f, 0.75f, 1.0f);
 
     /// <summary>
     /// Parses materials from property records and assigns them to meshes and scene nodes.

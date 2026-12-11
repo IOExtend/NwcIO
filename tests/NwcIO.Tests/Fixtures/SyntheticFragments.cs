@@ -2,9 +2,12 @@ using NwcIO.Model;
 
 namespace NwcIO.Tests;
 
-/// <summary>Class 55 [i32 1][new 54: ambient R,G,B, diffuse R,G,B, specular 0,0,0, emissive 0,0,0, Shininess, Transparency] as 14 f32.</summary>
+/// <summary>
+/// Class 55 [i32 1][new 54: ambient R,G,B, diffuse R,G,B, specular 0,0,0, emissive 0,0,0, Shininess, Transparency] as 14 f32.
+/// Flags replaces the flags word: the class-54 object is then written only for bit 1, and Overrides follow the asset slot.
+/// </summary>
 internal sealed record Look(float R, float G, float B, float Shininess, float Transparency,
-    string? MaterialJson = null, int? SharedMaterial = null, bool EditedMaterial = false);
+    string? MaterialJson = null, int? SharedMaterial = null, bool EditedMaterial = false, int? Flags = null, int[]? Overrides = null);
 
 /// <summary>One fragment: LinearPose writes the nine linear coefficients of a class-17 pose; TranslationOnly writes class 14, else S 1 writes class 15, else class 16. A new class 93 with bbox Min-(MaxX,MaxY,MaxZ), or a back-reference
 /// to fragment SharesGeometryOf's. SharesPoseOf back-references an earlier pose. Look writes a new appearance;
@@ -66,12 +69,17 @@ internal static class SyntheticFragments
             else
             {
                 appearance[k] = w.New(55);
-                w.Int(look.EditedMaterial ? 0x71 : look.MaterialJson is not null || look.SharedMaterial.HasValue ? 33 : 1);
-                w.New(54);
-                foreach (float v in (float[])[look.R, look.G, look.B, look.R, look.G, look.B, 0, 0, 0, 0, 0, 0, look.Shininess, look.Transparency])
+                int flags = look.Flags ?? (look.EditedMaterial ? 0x71 : look.MaterialJson is not null || look.SharedMaterial.HasValue ? 33 : 1);
+                w.Int(flags);
+                if ((flags & 1) != 0)
                 {
-                    w.Float(v);
+                    w.New(54);
+                    foreach (float v in (float[])[look.R, look.G, look.B, look.R, look.G, look.B, 0, 0, 0, 0, 0, 0, look.Shininess, look.Transparency])
+                    {
+                        w.Float(v);
+                    }
                 }
+
                 if (look.SharedMaterial is { } index)
                 {
                     w.Int(index);
@@ -82,6 +90,10 @@ internal static class SyntheticFragments
                     w.Str(json).Str(null).Int(0);
                 }
                 if (look.EditedMaterial) w.Int(0);
+                foreach (int word in look.Overrides ?? [])
+                {
+                    w.Int(word);
+                }
             }
 
             if (f.SharesGeometryOf >= 0)
