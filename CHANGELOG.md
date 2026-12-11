@@ -7,6 +7,7 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 ### Added
 
 - Override the CLI decompression limits per stream and per file with `--max-decompressed-stream-bytes` and `--max-total-decompressed-bytes` (#310).
+- Include model units and source byte size, line segment counts, property types and internal names in JSON when available. Export numeric properties supplied without display text.
 - Read quantised positions in geometry records, and geometry stores written without compression: plain positions, one attribute entry per vertex, and plain strip and corner arrays whose width follows the format version (#310).
 
 ### Fixed

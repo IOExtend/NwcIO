@@ -138,6 +138,14 @@ region before testing for intersection. Proximity grouping finds nearby clashes 
 | `NwcDocument.SaveHtmlViewer` / `NwcAssembly.SaveHtmlViewer` | Interactive single-file 3D WebGL viewer exporter with 4D schedule playback (`NwcHtmlViewerExporter`, `NwcHtmlViewerOptions`). Frozen: bug fixes only. |
 | `NwcJsonExportOptions` | Indentation and content toggles for JSON export (`NwcDocument` and the CLI). For linked meshes, `meshes[].nodeId` matches the owning node in the scene tree of the same document. Follow the tree nesting to inspect that node and its ancestors. Unlinked meshes omit `nodeId`. Mesh IDs are preserved. |
 
+JSON `file` and assembly `models[]` entries include `sourceByteSize` when recorded. When the document unit is
+known (including an override or an inferred unit), `lengthUnit` is its symbol and `metresPerUnit` converts
+one coordinate unit to metres. Coordinates are not rescaled. Mesh summaries include `lineSegmentCount` for lines.
+
+Both `records[]` and scene-tree `properties[]` carry the property `valueType` and, when available, the
+locale-independent `tabInternalName` and `internalName`. `value` remains a string, including for 64-bit integers.
+An unset value is omitted; the type of the property is still available.
+
 In the HTML viewer, use Tab to reach the viewpoint, clash, hierarchy and set buttons, then Enter or
 Space to activate them. With focus on the 3D model view, the arrow keys orbit, + and - zoom, and
 Home resets the camera. Escape clears the current measurement while Measure is active.
