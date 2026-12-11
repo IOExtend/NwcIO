@@ -29,6 +29,7 @@ internal static class HierarchyParser
     private static ReadOnlySpan<int> TopLevelClassesWithoutPropertyStreams => [22, 53, 32];
 
     private static ReadOnlySpan<int> ChildClasses => [22, 53];
+    private static ReadOnlySpan<int> PartitionChildClasses => [22, 53, 32];
 
     private static ReadOnlySpan<int> UsernameClasses => [52];
 
@@ -38,7 +39,7 @@ internal static class HierarchyParser
     private static ReadOnlySpan<int> NodeAssetClasses => [182, 185];
     private static ReadOnlySpan<int> PartitionLightClasses => [27];
 
-    private static ReadOnlySpan<int> PartitionRootClasses => [86, 79, 66, 70, 76, 98];
+    private static ReadOnlySpan<int> PartitionRootClasses => [86, 79, 66, 70, 76, 92, 98];
 
     private static ReadOnlySpan<int> KnownClasses => [53, 22, 32, 52, 86, 31, 40, 41, 39, 79, 200, 185];
 
@@ -194,7 +195,7 @@ internal static class HierarchyParser
                 throw reader.Fail("class-27 light marker is not 1");
             }
 
-            bool hasAsset = reader.PeekInt32() is not (0 or 1);
+            bool hasAsset = reader.PeekInt32() is not (-1 or 0 or 1);
             if (hasAsset)
             {
                 reader.ReadPointer([182, 185], ReadAsset, allowNull: false);
@@ -601,6 +602,7 @@ internal static class HierarchyParser
             66 => ReadElementId(),
             70 => ReadStringProperty(),
             76 => ReadTextProperty(),
+            92 => ReadPublishAttribute(),
             97 => ReadLegacyAppearance(),
             98 => ReadPlaneProperty(),
             _ => throw new InvalidOperationException($"class {classId} has no body reader"),
@@ -670,7 +672,12 @@ internal static class HierarchyParser
                 }
             }
 
-            Node[] children = classId is 53 or 32 ? ReadNodes(ChildClasses) : [];
+            Node[] children = classId switch
+            {
+                53 => ReadNodes(ChildClasses),
+                32 => ReadNodes(PartitionChildClasses),
+                _ => [],
+            };
             if (classId == 32)
             {
                 ReadPartitionTrailer(nodeId);
@@ -730,7 +737,7 @@ internal static class HierarchyParser
             }
 
             // A built-in light has a selector. A light with an asset has a class-185 object in its place.
-            bool hasAsset = _reader.PeekInt32() is not (0 or 1);
+            bool hasAsset = _reader.PeekInt32() is not (-1 or 0 or 1);
             if (!hasAsset)
             {
                 _reader.ReadInt32();
@@ -892,6 +899,20 @@ internal static class HierarchyParser
             var key = ReadUsername();
             _reader.ReadInt32();
             return SingleProperty(key, 4, _reader.ReadString(), label: label);
+        }
+
+        // Class 92 publish metadata has four strings on each side of the aligned timestamps.
+        private object ReadPublishAttribute()
+        {
+            _reader.ReadString();
+            _reader.ReadPointer(UsernameClasses, _readBody);
+            _reader.ReadInt32();
+            _reader.ReadInt32();
+            for (int i = 0; i < 4; i++) _reader.ReadString();
+            _reader.ReadInt64();
+            _reader.ReadInt64();
+            for (int i = 0; i < 4; i++) _reader.ReadString();
+            return Dropped;
         }
 
         // Legacy class 98: an unnamed attribute with one named group of vectors (8) and points (9).
@@ -1205,8 +1226,9 @@ internal static class HierarchyParser
             _reader.ReadString();
             int x = _reader.ReadInt32();
             int y = _reader.ReadInt32();
-            // The selector 1 is followed by a zero in the observed layout. Asset back-references use a nonzero id.
-            if (x == 0 && y == 0 && (_reader.PeekInt32() == 0 || _reader.NextWordsAre([1, 0])))
+            // The selector 1 can precede a zero or a new group pointer. Asset back-references use an earlier id.
+            if (x == 0 && y == 0 && (_reader.PeekInt32() is -1 or 0
+                || _reader.NextWordsAre([1, 0]) || _reader.NextWordsAre([1, _reader.Next, 53])))
             {
                 _reader.ReadInt32();
             }

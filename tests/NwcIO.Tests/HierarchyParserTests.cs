@@ -309,15 +309,16 @@ public class HierarchyParserTests
     }
 
     [Theory]
-    [InlineData(0)]
-    [InlineData(1)]
-    public void Read_Class200Selector_PreservesFollowingPartitionProperty(int selector)
+    [InlineData(-1, null)]
+    [InlineData(0, "Finish")]
+    [InlineData(1, "Finish")]
+    public void Read_Class200Selector_PreservesFollowingPartitionProperty(int selector, string? name)
     {
         var hierarchy = Begin(roots: [1]);
         Partition(hierarchy, "P", 1, w => Leaf(w, 3, leaf =>
         {
             leaf.New(200);
-            leaf.Str("Finish").Int(0).Int(0).Int(selector);
+            leaf.Str(name).Int(0).Int(0).Int(selector);
             leaf.Null();
             PropertyTab(leaf, 2);
         }));
@@ -327,6 +328,25 @@ public class HierarchyParserTests
         var nodes = HierarchyParser.Read(End(hierarchy), "Model", partitionProps: () => [props.ToArray()]);
 
         Assert.Equal([1, 2], nodes[2].PropertyTabs.Select(tab => tab.Properties.Count));
+    }
+
+    [Fact]
+    public void Read_Class200Selector_KeepsFollowingGroup()
+    {
+        var w = Begin();
+        Group(w, 2);
+        Leaf(w, 1, leaf =>
+        {
+            leaf.New(200);
+            leaf.Str("Finish").Int(0).Int(0).Int(1);
+        });
+        Group(w, 1);
+        Leaf(w, 0, _ => { });
+
+        var nodes = HierarchyParser.Read(End(w), "Model");
+
+        Assert.Equal(["Model", "G", "L", "G", "L"], nodes.Select(n => n.Name));
+        Assert.Same(nodes[1], nodes[3].Parent);
     }
 
     [Fact]
@@ -344,6 +364,40 @@ public class HierarchyParserTests
         });
 
         Assert.Single(HierarchyParser.Read(hierarchy, "Model")[2].Properties);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Read_PartitionPublishMetadata_KeepsFollowingProperty(bool hasUsername)
+    {
+        var hierarchy = Begin(roots: [2]);
+        Group(hierarchy, 1);
+        Leaf(hierarchy, 2, w => w.Null().Null());
+        var props = new LcGraphWriter();
+        PublishAttribute(props, hasUsername);
+        PropertyTab(props, 1);
+
+        var leaf = HierarchyParser.Read(End(hierarchy), "Model", partitionProps: () => [props.ToArray()])[2];
+
+        Assert.Equal("K", Assert.Single(leaf.Properties).Name);
+        Assert.Single(leaf.PropertyTabs);
+    }
+
+    [Fact]
+    public void Read_TruncatedPartitionPublishMetadata_Throws()
+    {
+        var hierarchy = Begin(roots: [1]);
+        Group(hierarchy, 1);
+        Leaf(hierarchy, 1, w => w.Null());
+        var props = new LcGraphWriter();
+        PublishAttribute(props, hasUsername: false);
+        var truncated = props.ToArray(padTo8: false)[..^sizeof(int)];
+
+        var error = Assert.Throws<InvalidDataException>(() =>
+            HierarchyParser.Read(End(hierarchy), "Model", partitionProps: () => [truncated]));
+
+        Assert.Contains("i32 passes the end of the data", error.Message);
     }
 
     [Fact]
@@ -583,11 +637,32 @@ public class HierarchyParserTests
     }
 
     [Fact]
+    public void Read_NestedPartitions_KeepsParentsAndPreorder()
+    {
+        var w = Begin(n: 2);
+        Partition(w, "outer.nwd", 2, children =>
+        {
+            Partition(children, "inner.nwd", 1, child => Leaf(child, 0, _ => { }));
+            Leaf(children, 0, _ => { });
+        });
+        Partition(w, "following.nwd", 0, _ => { });
+
+        var nodes = HierarchyParser.Read(End(w), "Model");
+
+        Assert.Equal(["Model", "outer.nwd", "inner.nwd", "L", "L", "following.nwd"], nodes.Select(n => n.Name));
+        Assert.Equal("LcOaPartition", nodes[2].Class);
+        Assert.Same(nodes[1], nodes[2].Parent);
+        Assert.Same(nodes[2], nodes[3].Parent);
+        Assert.Same(nodes[1], nodes[4].Parent);
+    }
+
+    [Fact]
     public void Read_PartitionLights_PreserveTheFollowingPartition()
     {
         var w = Begin(n: 2);
         Partition(w, "A", 1, p => Leaf(p, 0, _ => { }), lights:
         [
+            p => PartitionLight(p, selector: -1),
             p => PartitionLight(p, selector: 0),
             p => PartitionLight(p, selector: 1),
             p => PartitionLight(p, assetClass: 185),
@@ -1045,6 +1120,24 @@ public class HierarchyParserTests
         int id = w.New(52);
         w.Str(name).Str(internalName);
         return id;
+    }
+
+    private static void PublishAttribute(LcGraphWriter w, bool hasUsername)
+    {
+        w.New(92);
+        w.Str(null);
+        if (hasUsername)
+        {
+            Username(w, "Publish", "LcOaExPublishAttribute");
+        }
+        else
+        {
+            w.Null();
+        }
+        w.Int(0).Int(0x60);
+        w.Str("Title").Str("").Str("Author").Str("Publisher");
+        w.Long(1_000_000_000).Long(0);
+        w.Str("Audience").Str("Copyright").Str("Tags").Str("");
     }
 
     // New group "G" with no attributes; its childCount children follow.

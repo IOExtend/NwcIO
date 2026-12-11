@@ -14,6 +14,9 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 - Read zero-valued type-16 properties in class-182 appearance assets in both fragments and hierarchy attributes (#310).
 - Read class-55 appearance override words from the appearance flags (bits 64, 2, 4, and 8 from format version 405) instead of the `0x71`/`0x61` special cases, and accept appearances without a class-54 material, which get an inferred neutral material. Streams that only read under the earlier rules still do (#310).
 - Read zero-subdivision disks and cylinder sides without losing their fragment links. Validate round fragment bounds against the section and retain an envelope that contains the reconstructed vertices.
+- Read class-92 publish attributes in NWD partition property streams (#310).
+- Read nested partitions in federated NWD hierarchies (#310).
+- Read legacy material and light selectors in NWD hierarchies, including `-1` and a material selector followed by a new group (#310).
 
 ## [0.20.0] - 2026-12-08
 
