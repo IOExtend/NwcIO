@@ -14,7 +14,7 @@ internal sealed class NativeCacheModelWriter : IDisposable
     private readonly NativeCacheBinaryWriter _hierarchy = new();
     private readonly NativeCacheBinaryWriter _properties = new();
     private readonly NativeCacheBinaryWriter _fragments = new();
-    private readonly MemoryStream _geometry = new();
+    private readonly NativeCacheGeometryWriter _geometry = new();
     private readonly List<int> _recordLengths = [];
     private readonly List<Guid> _guids = [];
     private readonly List<int> _hiddenNodes = [];
@@ -62,7 +62,7 @@ internal sealed class NativeCacheModelWriter : IDisposable
 
         byte[] hierarchy = _hierarchy.Finish();
         byte[] fragments = _fragments.Finish();
-        var geometry = NativeCacheGeometryWriter.BuildSegment(_geometry, _recordLengths);
+        var geometry = _geometry.BuildSegment(_recordLengths);
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         hash.AppendData(hierarchy);
         hash.AppendData(fragments);

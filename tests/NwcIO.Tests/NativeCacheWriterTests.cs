@@ -1,3 +1,4 @@
+using NwcIO.Internal.Container;
 using NwcIO.Model;
 using Xunit;
 
@@ -99,6 +100,58 @@ public class NativeCacheWriterTests
         using var stream = new MemoryStream();
         Assert.Throws<ArgumentException>(() => NwcWriter.WriteNative(document, stream));
         Assert.Equal(0, stream.Length);
+    }
+
+    [Theory]
+    [InlineData(2697, 1)] // The two records together end exactly at 65,536 bytes.
+    [InlineData(2698, 2)]
+    [InlineData(8000, 3)] // One record spans three chunks.
+    public void NativeRoundTripKeepsRecordsAcrossGeometryChunks(int segments, int chunks)
+    {
+        using var output = new MemoryStream();
+        var doc = LineRecords(segments);
+        NwcWriter.WriteNative(doc, output);
+
+        output.Position = 0;
+        var loaded = NwcDocument.Open(output, new() { Strict = true });
+        var sizes = loaded.Container.Streams.Where(s => s.Kind == NwcStreamKind.Geometry).Select(s => s.DecompressedLength).ToArray();
+        Assert.Equal(chunks, sizes.Length);
+        Assert.All(sizes.Take(chunks - 1), size => Assert.Equal(65536, size));
+        Assert.InRange(sizes[^1], 1, 65536);
+        Assert.Equal(2, loaded.Meshes.Count);
+        for (int i = 0; i < doc.Meshes.Count; i++)
+        {
+            var original = doc.Meshes[i];
+            Assert.Equal(original.LineIndices.Select(index => original.Vertices[index]), loaded.Meshes[i].Vertices);
+            Assert.Equal(Enumerable.Range(0, original.LineIndices.Count), loaded.Meshes[i].LineIndices);
+        }
+    }
+
+    [Fact]
+    public void InvalidRecordAfterFullChunksLeavesDestinationEmpty()
+    {
+        using var output = new MemoryStream();
+        Assert.Throws<ArgumentException>(() => NwcWriter.WriteNative(LineRecords(8000, invalidLast: true), output));
+        Assert.Equal(0, output.Length);
+    }
+
+    private static NwcDocument LineRecords(int segments, bool invalidLast = false)
+    {
+        var root = new NwcNode { Id = 1, Name = "Model", Class = "Model" };
+        var owner = new NwcNode { Id = 2, Name = "Lines", Class = "Leaf" };
+        root.Children.Add(owner);
+        NwcMesh Lines(int id, int count) => new()
+        {
+            Id = id,
+            Node = owner,
+            Vertices = [new(id, 0, 0), new(id, 1, 0), new(id, 1, 1)],
+            Indices = [],
+            LineIndices = [.. Enumerable.Range(0, 2 * count).Select(i => i % 3)],
+        };
+        var meshes = new List<NwcMesh> { Lines(1, 1), Lines(2, segments) };
+        if (invalidLast)
+            meshes.Add(new NwcMesh { Id = 3, Node = owner, Vertices = [], Indices = [], LineIndices = [0, 1] });
+        return NwcDocument.Create(fileInfo: new() { LengthUnit = NwcLengthUnit.Feet }, rootNode: root, meshes: meshes);
     }
 
     [Fact]
