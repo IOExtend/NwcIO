@@ -408,6 +408,11 @@ public static class NwcClashDetector
     internal static bool IsDuplicate(
         NwcMesh meshA, NwcMesh meshB, double tolerance, ClashGeometry? geometry = null, CancellationToken cancellationToken = default)
     {
+        if (meshA.IsParametricAnchor || meshB.IsParametricAnchor)
+        {
+            return false;
+        }
+
         if (ReferenceEquals(meshA, meshB))
         {
             return true;
