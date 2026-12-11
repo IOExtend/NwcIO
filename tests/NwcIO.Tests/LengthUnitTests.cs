@@ -20,6 +20,65 @@ public class LengthUnitTests
         Assert.Equal(revit, doc.IsRevitSource);
     }
 
+    [Theory]
+    [InlineData(NwcLengthUnit.Feet)]
+    [InlineData(NwcLengthUnit.Meters)]
+    [InlineData(NwcLengthUnit.Centimeters)]
+    [InlineData(NwcLengthUnit.Millimeters)]
+    [InlineData(NwcLengthUnit.Inches)]
+    [InlineData(NwcLengthUnit.Yards)]
+    [InlineData(NwcLengthUnit.Kilometers)]
+    [InlineData(NwcLengthUnit.Miles)]
+    [InlineData(NwcLengthUnit.Micrometers)]
+    [InlineData(NwcLengthUnit.Mils)]
+    [InlineData(NwcLengthUnit.Microinches)]
+    public void Save_PreservesKnownUnitsWithoutChangingExportOptions(NwcLengthUnit unit)
+    {
+        var info = new NwcFileInfo { LengthUnit = unit, Options = ["Detail", "High"] };
+        var original = NwcDocument.Create(info);
+        var reopened = NwcDocument.Open(new MemoryStream(original.ToByteArray()));
+        Assert.Equal(unit, reopened.LengthUnit);
+        Assert.Equal(["Detail", "High"], info.Options);
+        Assert.Equal(info.Options, reopened.FileInfo.Options);
+    }
+
+    [Fact]
+    public async Task SaveAsync_PreservesOverriddenUnitsAcrossRepeatedSaves()
+    {
+        var source = NwcDocument.Create(new NwcFileInfo { LoaderPlugin = "nwexportrevit" });
+        var millimetres = NwcDocument.Open(new MemoryStream(source.ToByteArray()),
+            new NwcReaderOptions { LengthUnit = NwcLengthUnit.Millimeters });
+        using var output = new MemoryStream();
+        await millimetres.SaveAsync(output);
+        output.Position = 0;
+        var reopened = await NwcDocument.OpenAsync(output);
+        Assert.Equal(0.001, reopened.MetresPerUnit);
+        Assert.True(reopened.IsRevitSource);
+        Assert.Empty(reopened.FileInfo.Options);
+
+        output.Position = 0;
+        var feet = NwcDocument.Open(output, new NwcReaderOptions { LengthUnit = NwcLengthUnit.Feet });
+        var savedAgain = NwcDocument.Open(new MemoryStream(feet.ToByteArray()));
+        Assert.Equal(NwcLengthUnit.Feet, savedAgain.LengthUnit);
+        Assert.Empty(savedAgain.FileInfo.Options);
+    }
+
+    [Theory]
+    [InlineData("99")]
+    [InlineData("1")]
+    [InlineData("Feet,Meters")]
+    [InlineData("Meters ")]
+    public void Open_UnrecognizedWriterUnit_DoesNotChangeLoaderInference(string value)
+    {
+        string option = "IOExtend.NwcWriter.LengthUnit/1:" + value;
+        var header = new LcGraphWriter().Long(7).Str("File.rvt").Int(-1).Long(0).Long(0)
+            .Str("nwexportrevit").Str(option).ToArray();
+        using var file = new MemoryStream(NwcContainerWriter.Write([header]));
+        var reopened = NwcDocument.Open(file);
+        Assert.Equal(NwcLengthUnit.Feet, reopened.LengthUnit);
+        Assert.Equal([option], reopened.FileInfo.Options);
+    }
+
     [Fact]
     public void Create_FollowsTheFileInfo()
     {

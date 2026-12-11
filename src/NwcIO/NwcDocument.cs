@@ -187,12 +187,14 @@ public sealed partial class NwcDocument
         var headerStream = container.Streams.FirstOrDefault(s => s.Kind == NwcStreamKind.PartitionHeader);
         if (headerStream is not null)
         {
-            fileInfo = PartitionHeaderParser.Parse(await headerStream.LoadAsync().ConfigureAwait(false));
+            fileInfo = PartitionHeaderParser.Parse(await headerStream.LoadAsync().ConfigureAwait(false), readWriterUnit: segments is null);
         }
 
         fileInfo.FormatVersion ??= container.Sections.Select(s => s.InternalVersion).FirstOrDefault(v => v is not null);
         bool linkedWriterCache = segments is null && fileInfo.Options.Contains(WriterSceneLinks.MetreCacheOption);
-        var declaredUnit = options.LengthUnit ?? await ModelGraphReader.ReadPartitionUnitAsync(container, segments).ConfigureAwait(false);
+        var declaredUnit = options.LengthUnit ?? (segments is null
+            ? fileInfo.LengthUnit
+            : await ModelGraphReader.ReadPartitionUnitAsync(container, segments).ConfigureAwait(false));
         fileInfo.LengthUnit = options.LengthUnit is not null || declaredUnit != NwcLengthUnit.Unknown
             ? declaredUnit
             : linkedWriterCache ? NwcLengthUnit.Meters : InferLengthUnit(fileInfo.LoaderPlugin);

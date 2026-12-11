@@ -126,6 +126,8 @@ public class NwcLengthUnitTests
         var options = new NwcIfcExportOptions { LengthUnit = NwcIfcLengthUnit.Metre };
 
         Assert.Contains("IFCCARTESIANPOINT((2.,0.,0.))", doc.ToIfcString(options), StringComparison.Ordinal);
+        var reopened = NwcDocument.Open(new MemoryStream(doc.ToByteArray()));
+        Assert.Contains("IFCCARTESIANPOINT((2.,0.,0.))", reopened.ToIfcString(options), StringComparison.Ordinal);
         using var assemblyIfc = new StringWriter();
         NwcAssembly.Create("Model", doc).SaveIfc(assemblyIfc, options);
         Assert.Contains("IFCCARTESIANPOINT((2.,0.,0.))", assemblyIfc.ToString(), StringComparison.Ordinal);

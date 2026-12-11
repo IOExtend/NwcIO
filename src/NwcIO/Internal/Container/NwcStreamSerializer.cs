@@ -307,18 +307,25 @@ internal static class NwcStreamSerializer
         w.Write(pluginBytes);
         w.Write(new byte[(4 - (pluginBytes.Length % 4)) % 4]);
 
-        // Options
-        if (fileInfo.Options.Count > 0)
+        // Put the declaration before the partially decoded export options. Older readers see one more option.
+        if (fileInfo.LengthUnit != NwcLengthUnit.Unknown)
         {
-            foreach (var opt in fileInfo.Options)
-            {
-                byte[] optBytes = Encoding.UTF8.GetBytes(opt);
-                w.Write(optBytes.Length);
-                w.Write(optBytes);
-            }
+            WriteOption(PartitionHeaderParser.WriterUnitPrefix + fileInfo.LengthUnit);
+        }
+
+        foreach (var option in fileInfo.Options)
+        {
+            WriteOption(option);
         }
 
         return ms.ToArray();
+
+        void WriteOption(string option)
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(option);
+            w.Write(bytes.Length);
+            w.Write(bytes);
+        }
     }
 
     public static byte[] BuildSceneTreeStream(IReadOnlyList<NwcPropertyRecord> records, NwcNode? rootNode)

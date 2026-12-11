@@ -10,7 +10,7 @@ The supported surface is the `NwcIO` and `NwcIO.Model.*` namespaces listed here 
 
 | Type | Description |
 |---|---|
-| `NwcDocument` | Primary document container holding the root scene graph node, meshes, materials, viewpoints, selection sets, and TimeLiner schedules. Opens `.nwc`, `.nwd`, and `.nwf` files via `NwcDocument.Open`. `.nwd` scene trees are decoded: each appended model is a top-level partition node (class `LcOaPartition`) named after its source file. Trees that place one Revit element under two parents (linked models) are decoded: the repeated node is marked `IsLinkPlacement`. `IsRevitSource` is true when the loader plugin is exactly the Revit loader `LcNwcLoaderPlugin:lcldrevit` (Navisworks reading a `.rvt`) or the Revit NWC exporter `nwexportrevit`. `LengthUnit` and `MetresPerUnit` give the length unit of coordinates and length values: feet (0.3048 m) for those two loaders, otherwise `Unknown` and null. |
+| `NwcDocument` | Primary document container holding the root scene graph node, meshes, materials, viewpoints, selection sets, and TimeLiner schedules. Opens `.nwc`, `.nwd`, and `.nwf` files via `NwcDocument.Open`. `.nwd` scene trees are decoded: each appended model is a top-level partition node (class `LcOaPartition`) named after its source file. Trees that place one Revit element under two parents (linked models) are decoded: the repeated node is marked `IsLinkPlacement`. `IsRevitSource` is true when the loader plugin is exactly the Revit loader `LcNwcLoaderPlugin:lcldrevit` (Navisworks reading a `.rvt`) or the Revit NWC exporter `nwexportrevit`. `LengthUnit` and `MetresPerUnit` give the length unit of coordinates and length values, or `Unknown` and null when unavailable. |
 | `NwcProgress` | Progress payload for the cancellation-aware reader overloads and the `.nwc` and JSON export overloads (`export-nwc`, `export-json`): a phase name, completed units, and total units (0 when unknown). |
 | `NwcDocumentBuilder` | Fluent builder API for creating Navisworks documents and geometry programmatically from code. |
 | `NwcWriter` | Direct `#LcUStream-V1.1` binary container serializer and continuous zlib chunk writer. Throws `ArgumentException` before writing for input it cannot store faithfully: an unrecognised header, scaled transforms, line meshes, triangle indices outside the vertex buffer, out-of-range vertex counts or coordinates, records or nodes without a name/class, and viewpoint names the reader would rename. Mesh ids, names and triangle indices are stored; normals and materials are not. `Materials`, `XRefs`, `DbCache`, `AppearanceProfiler`, `ClashTests` and `GridSystem` are not written; the output is read back by NwcIO but has not been verified in Autodesk Navisworks. `WriteNative` writes an interoperable cache with independently owned triangle meshes or line segments and optional line vertex colours. A mesh must use a single topology. |
@@ -64,8 +64,9 @@ synchronous counterparts. Directory discovery and reference resolution use synch
 The `load-models` phase reports each folder model, or the primary NWF and each of its reference entries,
 including missing, duplicate and unsupported references.
 
-`NwcDocument.LengthUnit` and `MetresPerUnit` describe the original coordinates. Set
-`NwcReaderOptions.LengthUnit` to override inference. Clash detection, proximity grouping,
+`NwcDocument.LengthUnit` and `MetresPerUnit` describe the original coordinates. `Save` and
+`SaveAsync` preserve known units without rescaling the coordinates. `NwcReaderOptions.LengthUnit`
+overrides the stored unit or loader inference. Clash detection, proximity grouping,
 clash matrix cells and revision diff all interpret tolerances in the input coordinate units.
 Grid locations and length measurements keep these values and display the corresponding unit
 symbol. The measurement overloads accept a unit when their input is a standalone point or mesh.
