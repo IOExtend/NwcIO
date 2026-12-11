@@ -1,0 +1,262 @@
+using NwcIO.Internal.Parsing;
+using NwcIO.Model;
+using NwcIO.Model.Clash;
+using Xunit;
+
+namespace NwcIO.Tests;
+
+public class ParametricFragmentTests
+{
+    private static byte[] Record(bool side, int flags, float radius, float endZ = 0, bool rotated = false, float centerX = 0, float tilt = 0)
+    {
+        var w = new LcGraphWriter().Int(100).Int(side ? 105 : 104).Int(flags).Float(centerX).Float(0).Float(0);
+        if (side) w.Float(centerX).Float(0).Float(endZ);
+        float u = rotated ? 0.6f : 1, v = rotated ? 0.8f : 0;
+        return w.Float(u).Float(v).Float(0).Float(-v).Float(u).Float(tilt).Float(radius).ToArray();
+    }
+
+    private static NwcMesh Open(byte[] record, int count, BoundingBox3d box, bool transforms = true)
+        => Assert.Single(OpenDocument(record, count, box, transforms).Meshes);
+
+    private static NwcDocument OpenDocument(byte[] record, int count, BoundingBox3d box, bool transforms, Vector3d translation = default)
+    {
+        var fragment = new Frag(2, translation, 1, count, 4, Rec: 1, Min: box.Min,
+            MaxX: (float)box.Max.X, MaxY: (float)box.Max.Y, MaxZ: (float)box.Max.Z);
+        using var file = new MemoryStream(SyntheticNwcFile.Build(FormatVectors.H1, SyntheticFragments.Build(fragment),
+            [record], [record.Length]));
+        return NwcDocument.Open(file, new NwcReaderOptions { ReadTransforms = transforms });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void InstancesExposeTheOriginalRoundParametersInLocalCoordinates(bool side)
+    {
+        float endZ = side ? -5 : 0;
+        var record = Record(side, side ? 0x00030003 : 3, 2, endZ, rotated: true, centerX: 4);
+        var first = new Frag(2, Vector3d.Zero, 1, side ? 64 : 32, 4, Rec: 1,
+            Min: new(2, -2, endZ), MaxX: 6, MaxY: 2);
+        var second = first with { T = new(10, 20, 30), SharesGeometryOf = 0 };
+        using var file = new MemoryStream(SyntheticNwcFile.Build(FormatVectors.H1, SyntheticFragments.Build(first, second),
+            [record], [record.Length]));
+        var meshes = NwcDocument.Open(file).Meshes;
+
+        Assert.Equal(2, meshes.Count);
+        var geometry = Assert.IsType<NwcRoundGeometry>(meshes[0].RoundGeometry);
+        Assert.Same(geometry, meshes[1].RoundGeometry);
+        Assert.Equal(!side, geometry.IsDisk);
+        Assert.Equal(new Vector3d(4, 0, 0), geometry.Start);
+        Assert.Equal(new Vector3d(4, 0, endZ), geometry.End);
+        Assert.Equal(new Vector3d(0.6f, 0.8f, 0), geometry.U);
+        Assert.Equal(new Vector3d(-0.8f, 0.6f, 0), geometry.V);
+        Assert.Equal(2, geometry.Radius);
+    }
+
+    [Fact]
+    public void TrianglesHaveNoRoundParameters()
+    {
+        var mesh = Open(FormatVectors.R1, 2, new BoundingBox3d(Vector3d.Zero, new(1, 1, 0)));
+        Assert.Null(mesh.RoundGeometry);
+    }
+
+    [Theory]
+    [InlineData(false, 4)]
+    [InlineData(true, 8)]
+    public void ZeroLayoutRetainsTheOwnerAndChecksTheStoredCount(bool side, int count)
+    {
+        var record = Record(side, 0, 0);
+        var box = new BoundingBox3d(Vector3d.Zero, Vector3d.Zero);
+        var mesh = Open(record, count, box);
+        Assert.Null(mesh.RoundGeometry);
+        Assert.NotNull(mesh.Node);
+        Assert.Empty(mesh.Vertices);
+        Assert.Empty(mesh.Indices);
+        Assert.Equal(box, mesh.BoundingBox);
+        Assert.Contains("primitive count", Assert.Throws<InvalidDataException>(() => Open(record, 0, box)).Message);
+    }
+
+    [Theory]
+    [InlineData(false, 4, false)]
+    [InlineData(false, 4, true)]
+    [InlineData(true, 8, false)]
+    [InlineData(true, 8, true)]
+    public void ZeroLayoutPlacesTheAnchorInWorldSpace(bool side, int count, bool transforms)
+    {
+        var local = new Vector3d(3, 0, 0);
+        var translation = new Vector3d(2, -5, 7);
+        var record = Record(side, 0, 0, centerX: (float)local.X);
+        var document = OpenDocument(record, count, new(local, local), transforms, translation);
+        var mesh = Assert.Single(document.Meshes);
+        var anchor = transforms ? local + translation : local;
+        var expected = new BoundingBox3d(anchor, anchor);
+        Assert.Empty(mesh.GetWorldVertices());
+        Assert.Equal(0, mesh.TriangleCount);
+        Assert.Equal(expected, mesh.GetWorldBoundingBox());
+        Assert.Equal(expected, document.BoundingBox);
+        Assert.Same(mesh, Assert.Single(document.SpatialIndex.QueryBox(expected)));
+    }
+
+    [Theory]
+    [InlineData(false, 4)]
+    [InlineData(true, 8)]
+    public void ZeroLayoutDoesNotProduceClashes(bool side, int count)
+    {
+        var point = new BoundingBox3d(Vector3d.Zero, Vector3d.Zero);
+        var anchor = OpenDocument(Record(side, 0, 0), count, point, true, new(3, 3, 0));
+        var triangle = new NwcMesh { Id = 100, Vertices = [new(0, 0, 0), new(4, 0, 0), new(0, 4, 0)], Indices = [0, 1, 2] };
+        var document = NwcDocument.Create(meshes: [anchor.Meshes[0], triangle]);
+        var triangleModel = NwcDocument.Create(fileInfo: new NwcFileInfo { SourcePath = "triangle.nwc" }, meshes: [triangle]);
+        var anchorModel = NwcDocument.Create(fileInfo: new NwcFileInfo { SourcePath = "anchor.nwc" }, meshes: anchor.Meshes);
+        var assembly = NwcAssembly.Create("Federation", triangleModel, anchorModel);
+
+        // The point lies inside the triangle's box, outside the triangle itself.
+        Assert.Empty(assembly.FindClashes());
+        Assert.Empty(NwcAssembly.Create("Reverse", anchorModel, triangleModel).FindClashes());
+        foreach (var type in new[] { NwcClashTestType.Hard, NwcClashTestType.Conservative, NwcClashTestType.Clearance })
+        {
+            Assert.Empty(document.RunClashDetection(new NwcClashTest("Single", type, 0)).Results);
+            Assert.Empty(NwcClashDetector.Run(assembly, new NwcClashTest("Federated", type, 0)).Results);
+            var matrix = NwcClashMatrix.CreateFromAssembly(assembly, defaultTolerance: 0);
+            var cell = Assert.Single(matrix.Cells);
+            cell.TestType = type;
+            matrix.Run(assembly);
+            Assert.Equal(0, cell.ClashCount);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ZeroLayoutsDoNotProvideDuplicateGeometry(bool useMatrix)
+    {
+        var point = new BoundingBox3d(Vector3d.Zero, Vector3d.Zero);
+        var disk = Open(Record(false, 0, 0), 4, point);
+        var side = Open(Record(true, 0, 0), 8, point);
+        var assembly = NwcAssembly.Create("Federation",
+            NwcDocument.Create(fileInfo: new NwcFileInfo { SourcePath = "disk.nwc" }, meshes: [disk]),
+            NwcDocument.Create(fileInfo: new NwcFileInfo { SourcePath = "side.nwc" }, meshes: [side]));
+
+        if (useMatrix)
+        {
+            var matrix = NwcClashMatrix.CreateFromAssembly(assembly);
+            var cell = Assert.Single(matrix.Cells);
+            cell.TestType = NwcClashTestType.Duplicates;
+            matrix.Run(assembly);
+            Assert.Equal(0, cell.ClashCount);
+        }
+        else
+        {
+            var test = new NwcClashTest("Duplicates", NwcClashTestType.Duplicates);
+            NwcClashDetector.Run(assembly, test);
+            Assert.Empty(test.Results);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, 1, 0)]
+    [InlineData(true, 0, 1)]
+    public void ZeroLayoutRequiresZeroRadiusAndCoincidentCenters(bool side, float radius, float endZ)
+    {
+        Assert.Throws<InvalidDataException>(() => GeometryRecordParser.Parse(Record(side, 0, radius, endZ), 8));
+    }
+
+    [Fact]
+    public void RotatedDiskRejectsAnotherDisksBoxEvenWhenItEnclosesTheCircle()
+    {
+        var disk = Record(false, 3, 1, rotated: true);
+        var projected = new BoundingBox3d(new(-1.4f, -1.4f, 0), new(1.4f, 1.4f, 0));
+        var mesh = Open(disk, 32, projected, transforms: false);
+        Assert.Equal(32, mesh.TriangleCount);
+        double radius = Math.Sqrt((double)0.6f * 0.6f + (double)0.8f * 0.8f);
+        Assert.Equal(new BoundingBox3d(new(-radius, -radius, 0), new(radius, radius, 0)), mesh.GetWorldBoundingBox());
+        var tight = new BoundingBox3d(new(-1, -1, 0), new(1, 1, 0));
+        Assert.Equal(32, Open(disk, 32, tight).TriangleCount);
+        var other = new BoundingBox3d(new(-1.2f, -1.2f, 0), new(1.2f, 1.2f, 0));
+        Assert.Contains("bounding box", Assert.Throws<InvalidDataException>(() => Open(disk, 32, other)).Message);
+    }
+
+    [Fact]
+    public void DiskAcceptsRoundedBoundsForNearOrthogonalFrame()
+    {
+        var disk = Record(false, 3, 1, tilt: 1e-9f);
+        var box = new BoundingBox3d(new(-1, -1, -0.9999e-9f), new(1, 1, 0.9999e-9f));
+        Assert.Equal(32, Open(disk, 32, box).TriangleCount);
+    }
+
+    [Theory]
+    [InlineData(0.8f, 0.9f)]
+    [InlineData(-0.9f, -0.8f)]
+    public void DiskRejectsBoundsDisplacedOffItsShallowAxis(float minZ, float maxZ)
+    {
+        const float radius = 1_000_000;
+        var disk = Record(false, 3, radius, tilt: 1e-9f);
+        var valid = new BoundingBox3d(new(-radius, -radius, -0.001f), new(radius, radius, 0.001f));
+        Assert.Equal(32, Open(disk, 32, valid).TriangleCount);
+
+        var displaced = new BoundingBox3d(new(-radius, -radius, minZ), new(radius, radius, maxZ));
+        Assert.Contains("bounding box", Assert.Throws<InvalidDataException>(() => Open(disk, 32, displaced)).Message);
+    }
+
+    [Fact]
+    public void DiskAcceptsRoundedEndpointNearZero()
+    {
+        // The float32 frame gives a projected radius just above one before rounding.
+        var disk = Record(false, 3, 1, rotated: true, centerX: 1);
+        var box = new BoundingBox3d(new(0, -1, 0), new(2, 1, 0));
+        Assert.Equal(32, Open(disk, 32, box).TriangleCount);
+    }
+
+    [Fact]
+    public void DiskRejectsInvertedBoundsEvenWithinRoundingTolerance()
+    {
+        var box = new BoundingBox3d(new(-1, -1, float.Epsilon), new(1, 1, 0));
+        Assert.Contains("bounding box", Assert.Throws<InvalidDataException>(() => Open(Record(false, 3, 1), 32, box)).Message);
+    }
+
+    [Theory]
+    [InlineData(2, 1)]
+    [InlineData(1, 2)]
+    public void CylinderRejectsBoundsBeyondItsSectionOrEnds(float halfWidth, float top)
+    {
+        var side = Record(true, 0x00030003, 1, endZ: 1);
+        var box = new BoundingBox3d(new(-halfWidth, -1, 0), new(halfWidth, 1, top));
+        Assert.Contains("bounding box", Assert.Throws<InvalidDataException>(() => Open(side, 64, box)).Message);
+    }
+
+    [Theory]
+    [InlineData(1_000_000_000f)]
+    [InlineData(-1_000_000_000f)]
+    public void CylinderChecksRoundingAtEachEnd(float endZ)
+    {
+        var side = Record(true, 0x00030003, 1, endZ: endZ);
+        var valid = new BoundingBox3d(new(-1, -1, endZ < 0 ? float.BitDecrement(endZ) : 0),
+            new(1, 1, endZ > 0 ? float.BitIncrement(endZ) : 0));
+        Assert.Equal(64, Open(side, 64, valid).TriangleCount);
+        var invalid = new BoundingBox3d(new(-1, -1, endZ < 0 ? endZ : -500),
+            new(1, 1, endZ > 0 ? endZ : 500));
+        Assert.Contains("bounding box", Assert.Throws<InvalidDataException>(() => Open(side, 64, invalid)).Message);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LocalBoundsRetainTheStoredBoxAndEncloseRoundedVertices(bool transforms)
+    {
+        var side = Record(true, 0x00030003, 1, endZ: 1);
+        float rounded = float.BitDecrement(1);
+        var box = new BoundingBox3d(new(-rounded, -1.25f, 0), new(rounded, 1.25f, 1));
+        var mesh = Open(side, 64, box, transforms);
+        var bounds = mesh.BoundingBox!.Value;
+        Assert.True(bounds.Contains(box.Min) && bounds.Contains(box.Max));
+        Assert.All(mesh.Vertices, vertex => Assert.True(bounds.Contains(vertex)));
+        if (transforms) Assert.Equal(bounds, mesh.Transform!.BoundingBox);
+        var surface = new BoundingBox3d(new(-1, -1, 0), new(1, 1, 1));
+        // The identity pose preserves each sampled vertex. Without a pose the reader uses the analytic box.
+        var expected = transforms
+            ? mesh.Vertices.Aggregate(BoundingBox3d.Empty, static (box, vertex) => box.Union(vertex))
+            : surface;
+        Assert.Equal(expected, mesh.GetWorldBoundingBox());
+        mesh.Transform = null;
+        Assert.Equal(surface, mesh.GetWorldBoundingBox());
+    }
+}

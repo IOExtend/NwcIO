@@ -21,6 +21,87 @@ public sealed class JsonExportTests
         Assert.False(transforms[1].TryGetProperty("scale", out _));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Json_MeshSummariesLinkToOwningNodeWithoutChangingMeshIds(bool includeSceneTree)
+    {
+        var root = new NwcNode { Id = 0, Name = "Model", Class = "Root" };
+        var parent = new NwcNode { Id = 1, Name = "Pipe", Class = "Item", Parent = root };
+        var child = new NwcNode { Id = 2, Name = "Geometry", Class = "Fragment", Parent = parent };
+        root.Children.Add(parent);
+        parent.Children.Add(child);
+        parent.Properties.Add(new NwcPropertyRecord
+        {
+            FirstInt = 1,
+            Tag = 52,
+            Name = "Line Number",
+            Class = "Piping",
+            ValueType = 4,
+            Value = "P-101",
+        });
+
+        var first = new NwcMesh
+        {
+            Id = 10,
+            Name = "Mesh_10",
+            Node = child,
+            Vertices = [new(0, 0, 0), new(1, 0, 0), new(0, 1, 0)],
+            Indices = [0, 1, 2],
+        };
+        var second = new NwcMesh
+        {
+            Id = 11,
+            Name = "Mesh_11",
+            Node = child,
+            Vertices = [new(0, 0, 1), new(1, 0, 1), new(0, 1, 1)],
+            Indices = [0, 1, 2],
+        };
+        var unlinked = new NwcMesh
+        {
+            Id = 12,
+            Name = "Mesh_12",
+            Vertices = [new(0, 0, 2), new(1, 0, 2), new(0, 1, 2)],
+            Indices = [0, 1, 2],
+        };
+        child.Mesh = first;
+        child.Meshes.AddRange([first, second]);
+        var doc = new NwcDocumentBuilder()
+            .SetRootNode(root)
+            .AddMesh(first)
+            .AddMesh(second)
+            .AddMesh(unlinked)
+            .Build();
+
+        using var json = JsonDocument.Parse(doc.ToJson(new NwcJsonExportOptions
+        {
+            IncludeMeshes = true,
+            IncludeSceneTree = includeSceneTree,
+        }));
+        var meshes = json.RootElement.GetProperty("meshes");
+        Assert.Equal(3, meshes.GetArrayLength());
+        Assert.All(meshes.EnumerateArray(), mesh => Assert.Equal(1, mesh.GetProperty("triangleCount").GetInt32()));
+        Assert.Equal(10, meshes[0].GetProperty("id").GetInt32());
+        Assert.Equal(11, meshes[1].GetProperty("id").GetInt32());
+        Assert.Equal(12, meshes[2].GetProperty("id").GetInt32());
+        Assert.Equal(2, meshes[0].GetProperty("nodeId").GetInt32());
+        Assert.Equal(2, meshes[1].GetProperty("nodeId").GetInt32());
+        Assert.False(meshes[2].TryGetProperty("nodeId", out _));
+
+        Assert.Equal(includeSceneTree, json.RootElement.TryGetProperty("sceneTree", out var sceneTree));
+        if (includeSceneTree)
+        {
+            var parentJson = sceneTree.GetProperty("children")[0];
+            var childJson = parentJson.GetProperty("children")[0];
+            Assert.Equal(childJson.GetProperty("id").GetInt32(), meshes[0].GetProperty("nodeId").GetInt32());
+            Assert.Equal(childJson.GetProperty("id").GetInt32(), meshes[1].GetProperty("nodeId").GetInt32());
+            Assert.False(childJson.TryGetProperty("properties", out _));
+            var record = parentJson.GetProperty("properties")[0];
+            Assert.Equal("Line Number", record.GetProperty("name").GetString());
+            Assert.Equal("P-101", record.GetProperty("value").GetString());
+        }
+    }
+
     [Fact]
     public void Json_WithoutSceneTree_FlushesBeforeExportEnds()
     {

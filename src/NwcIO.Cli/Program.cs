@@ -24,13 +24,15 @@ internal static class Program
                              Default for file: <input-without-ext>.json (or standard output if '-').
                              Default for folder: <dir>/<dirname>_assembly.glb (or standard output if '-').
                              Default for .nwf and .nwf.xml: <input-without-ext>.glb (or standard output if '-').
+                             Assembly --scene without [output] writes no default GLB.
+                             Assembly --scene and [output] must use different paths.
 
         Options:
           --nwc <file.nwc>   Save or convert to a .nwc file (NwcIO layout)
           --scene <file.json> Export an IOScene scene document (.json)
-          --scene-length-unit <unit> Scene length unit: ft, m, cm or mm
+          --scene-length-unit <unit> Override source length unit: ft, m, cm or mm (each component of an assembly)
           -i, --input <path> Add an input model; repeat to build a federation
-          -o, --output <path> Explicit output path (required with multiple -i inputs)
+          -o, --output <path> Explicit output path (required with multiple -i inputs unless --scene is supplied)
           --recursive        Search subfolders for folder input
           --pattern <globs>  Semicolon-separated folder patterns (default: *.nwc)
           --sets-xml <file.xml> Export selection sets and search sets to Navisworks XML format (.xml)
@@ -481,9 +483,9 @@ internal static class Program
                 @err.WriteLine("Error: -i/--input and -o/--output cannot be combined with positional input or output paths.");
                 return 1;
             }
-            if (multipleInputs && string.IsNullOrEmpty(explicitOutputPath))
+            if (multipleInputs && string.IsNullOrEmpty(explicitOutputPath) && string.IsNullOrEmpty(explicitScenePath))
             {
-                @err.WriteLine("Error: -o/--output is required when using multiple -i/--input paths.");
+                @err.WriteLine("Error: -o/--output is required when using multiple -i/--input paths without --scene.");
                 return 1;
             }
             inputPath = explicitInputPaths[0];
@@ -519,11 +521,6 @@ internal static class Program
 
         if (!string.IsNullOrEmpty(explicitScenePath))
         {
-            if (isDirectory || isNwf || isManifest || multipleInputs)
-            {
-                @err.WriteLine("Error: --scene is only supported for a single .nwc or .nwd document.");
-                return 1;
-            }
             if (!readMeshes || !readMaterials || !includeTransforms || !includeTree)
             {
                 @err.WriteLine("Error: --scene cannot be combined with --no-meshes, --no-materials, --no-transforms or --no-tree.");
@@ -635,7 +632,7 @@ internal static class Program
                 explicitTimeLinerXmlPath, linkTimeLiner, explicitClashMatrixJsonPath, explicitClashMatrixMdPath, explicitClashMatrixBcfPath,
                 explicitTimeLinerMsProjectPath, explicitTimeLinerPrimaveraPath,
                 readerOptions,
-                includeTree, stdoutStream, @out, @err, preloadedAssembly: preloaded);
+                includeTree, stdoutStream, @out, @err, preloadedAssembly: preloaded, explicitScenePath: explicitScenePath, sceneLengthUnit: sceneLengthUnit);
 
         // Handle multi-model directory assembly and NWF assembly files with the same
         // exit-code mapping as the single-file path: a missing folder or a folder with
@@ -681,7 +678,7 @@ internal static class Program
             if (inputPath.EndsWith(".nwf.xml", StringComparison.OrdinalIgnoreCase))
             {
                 var manifestAssembly = NwcAssembly.OpenManifest(inputPath, readerOptions);
-                outputPath ??= inputPath[..^".nwf.xml".Length] + ".glb";
+                if (string.IsNullOrEmpty(explicitScenePath)) outputPath ??= inputPath[..^".nwf.xml".Length] + ".glb";
                 if (!printReport)
                 {
                     // The report prints these itself; without it a missing model would be silent.
@@ -708,7 +705,8 @@ internal static class Program
                     explicitTimeLinerMsProjectPath, explicitTimeLinerPrimaveraPath,
                     readerOptions,
                     includeTree,
-                    stdoutStream, @out, @err, recursiveFolders: recursiveFolders, folderPattern: folderPattern);
+                    stdoutStream, @out, @err, recursiveFolders: recursiveFolders, folderPattern: folderPattern,
+                    explicitScenePath: explicitScenePath, sceneLengthUnit: sceneLengthUnit);
             }
 
             if (inputPath.EndsWith(".nwf", StringComparison.OrdinalIgnoreCase))
@@ -722,7 +720,7 @@ internal static class Program
                     explicitTimeLinerMsProjectPath, explicitTimeLinerPrimaveraPath,
                     readerOptions,
                     includeTree,
-                    stdoutStream, @out, @err);
+                    stdoutStream, @out, @err, explicitScenePath: explicitScenePath, sceneLengthUnit: sceneLengthUnit);
             }
         }
         catch (Exception ex)
@@ -1310,11 +1308,13 @@ internal static class Program
         TextWriter? outWriter = null,
         TextWriter? errorWriter = null,
         bool recursiveFolders = false,
-        string? folderPattern = null)
+        string? folderPattern = null,
+        string? explicitScenePath = null,
+        NwcLengthUnit? sceneLengthUnit = null)
     {
         var @out = outWriter ?? Console.Out;
         var @err = errorWriter ?? Console.Error;
-        if (outputPath != "-")
+        if (string.IsNullOrEmpty(explicitScenePath) && outputPath != "-")
         {
             outputPath ??= Path.Combine(dirPath, Path.GetFileName(dirPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)) + "_assembly.glb");
         }
@@ -1323,19 +1323,19 @@ internal static class Program
         var assembly = NwcAssembly.LoadFromDirectory(
             dirPath, patterns, recursiveFolders, readerOptions ?? new NwcReaderOptions { BuildSceneTree = includeTree });
         return ProcessAssembly(
-            assembly, dirPath, outputPath!, explicitGlbPath, explicitObjPath, explicitIfcPath, explicitNwcPath,
+            assembly, dirPath, outputPath, explicitGlbPath, explicitObjPath, explicitIfcPath, explicitNwcPath,
             explicitBcfPath, explicitViewpointsBcfPath, explicitViewpointsXmlPath, explicitClashHtmlPath, explicitProfilerPath,
             worldCoords, checkClashes, listViewpoints, bvhStats, raycastArg, printReport, indent, ifcOptions, sw,
             explicitClashXmlPath, explicitClashBcfPath, explicitNwfXmlPath, clashTolerance, explicitHtmlViewerPath, clashGroupMode, clashRadius,
             explicitTimeLinerXmlPath, linkTimeLiner, explicitClashMatrixJsonPath, explicitClashMatrixMdPath, explicitClashMatrixBcfPath,
             explicitTimeLinerMsProjectPath, explicitTimeLinerPrimaveraPath,
-            stdoutStream, @out, @err, isNwf: false);
+            stdoutStream, @out, @err, isNwf: false, explicitScenePath: explicitScenePath, sceneLengthUnit: sceneLengthUnit);
     }
 
     private static int ProcessAssembly(
         NwcAssembly assembly,
         string sourceLabel,
-        string outputPath,
+        string? outputPath,
         string? explicitGlbPath,
         string? explicitObjPath,
         string? explicitIfcPath,
@@ -1371,11 +1371,21 @@ internal static class Program
         Stream? stdoutStream = null,
         TextWriter? outWriter = null,
         TextWriter? errorWriter = null,
-        bool isNwf = true)
+        bool isNwf = true,
+        string? explicitScenePath = null,
+        NwcLengthUnit? sceneLengthUnit = null)
     {
         var @out = outWriter ?? Console.Out;
         var @err = errorWriter ?? Console.Error;
         TextWriter infoOut = (outputPath == "-") ? @err : @out;
+
+        if (!string.IsNullOrEmpty(explicitScenePath) && outputPath is not (null or "" or "-") &&
+            string.Equals(Path.GetFullPath(explicitScenePath), Path.GetFullPath(outputPath),
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+        {
+            @err.WriteLine("Error: --scene and the primary output must use different paths.");
+            return 1;
+        }
 
         if (!string.IsNullOrEmpty(explicitTimeLinerXmlPath))
         {
@@ -1443,68 +1453,94 @@ internal static class Program
             }
         }
 
+        NwcIO.Scene.NwcSceneResult? sceneResult = null;
+        if (!string.IsNullOrEmpty(explicitScenePath))
+        {
+            try
+            {
+                EnsureParentDirectory(explicitScenePath);
+                sceneResult = NwcIO.Scene.NwcSceneReader.Read(assembly, new NwcIO.Scene.NwcSceneOptions
+                {
+                    LengthUnit = sceneLengthUnit,
+                });
+                IOScene.SceneJson.Save(sceneResult.Document, explicitScenePath);
+            }
+            catch (Exception ex)
+            {
+                @err.WriteLine($"Error writing scene '{explicitScenePath}': {ex.Message}");
+                return ex is DirectoryNotFoundException or FileNotFoundException ? 2 : 3;
+            }
+            foreach (var diagnostic in sceneResult.Diagnostics)
+            {
+                @err.WriteLine($"Scene {diagnostic.Severity}: {diagnostic.Code}: {diagnostic.Message}");
+            }
+        }
+
         IReadOnlyList<NwcClash>? clashes = null;
         bool needClashes = checkClashes ||
             !string.IsNullOrEmpty(explicitBcfPath) ||
             !string.IsNullOrEmpty(explicitClashHtmlPath) ||
-            outputPath.EndsWith(".bcf", StringComparison.OrdinalIgnoreCase) ||
-            outputPath.EndsWith(".bcfzip", StringComparison.OrdinalIgnoreCase) ||
-            outputPath.EndsWith(".html", StringComparison.OrdinalIgnoreCase) ||
-            outputPath.EndsWith(".htm", StringComparison.OrdinalIgnoreCase);
+            outputPath?.EndsWith(".bcf", StringComparison.OrdinalIgnoreCase) == true ||
+            outputPath?.EndsWith(".bcfzip", StringComparison.OrdinalIgnoreCase) == true ||
+            outputPath?.EndsWith(".html", StringComparison.OrdinalIgnoreCase) == true ||
+            outputPath?.EndsWith(".htm", StringComparison.OrdinalIgnoreCase) == true;
 
         if (needClashes)
         {
             clashes = assembly.FindClashes(clashTolerance);
         }
 
-        if (outputPath.EndsWith(".bcf", StringComparison.OrdinalIgnoreCase) || outputPath.EndsWith(".bcfzip", StringComparison.OrdinalIgnoreCase))
+        if (outputPath is not null)
         {
-            EnsureParentDirectory(outputPath);
-            assembly.SaveBcf(outputPath, clashes);
-        }
-        else if (outputPath.EndsWith(".html", StringComparison.OrdinalIgnoreCase) || outputPath.EndsWith(".htm", StringComparison.OrdinalIgnoreCase))
-        {
-            EnsureParentDirectory(outputPath);
-            assembly.SaveClashReportHtml(outputPath, clashes);
-        }
-        else if (outputPath.EndsWith(".ifc", StringComparison.OrdinalIgnoreCase))
-        {
-            EnsureParentDirectory(outputPath);
-            assembly.SaveIfc(outputPath, ifcOptions);
-        }
-        else if (outputPath.EndsWith(".glb", StringComparison.OrdinalIgnoreCase))
-        {
-            EnsureParentDirectory(outputPath);
-            assembly.SaveGlb(outputPath, worldCoords);
-        }
-        else if (outputPath.EndsWith(".obj", StringComparison.OrdinalIgnoreCase))
-        {
-            EnsureParentDirectory(outputPath);
-            assembly.SaveObj(outputPath, worldCoords);
-        }
-        else if (outputPath.EndsWith(".nwc", StringComparison.OrdinalIgnoreCase))
-        {
-            EnsureParentDirectory(outputPath);
-            assembly.SaveNwc(outputPath);
-        }
-        else if (outputPath == "-")
-        {
-            if (stdoutStream != null)
+            if (outputPath.EndsWith(".bcf", StringComparison.OrdinalIgnoreCase) || outputPath.EndsWith(".bcfzip", StringComparison.OrdinalIgnoreCase))
             {
-                assembly.SaveJson(stdoutStream, new NwcJsonExportOptions { Indented = indent });
-                stdoutStream.Flush();
+                EnsureParentDirectory(outputPath);
+                assembly.SaveBcf(outputPath, clashes);
+            }
+            else if (outputPath.EndsWith(".html", StringComparison.OrdinalIgnoreCase) || outputPath.EndsWith(".htm", StringComparison.OrdinalIgnoreCase))
+            {
+                EnsureParentDirectory(outputPath);
+                assembly.SaveClashReportHtml(outputPath, clashes);
+            }
+            else if (outputPath.EndsWith(".ifc", StringComparison.OrdinalIgnoreCase))
+            {
+                EnsureParentDirectory(outputPath);
+                assembly.SaveIfc(outputPath, ifcOptions);
+            }
+            else if (outputPath.EndsWith(".glb", StringComparison.OrdinalIgnoreCase))
+            {
+                EnsureParentDirectory(outputPath);
+                assembly.SaveGlb(outputPath, worldCoords);
+            }
+            else if (outputPath.EndsWith(".obj", StringComparison.OrdinalIgnoreCase))
+            {
+                EnsureParentDirectory(outputPath);
+                assembly.SaveObj(outputPath, worldCoords);
+            }
+            else if (outputPath.EndsWith(".nwc", StringComparison.OrdinalIgnoreCase))
+            {
+                EnsureParentDirectory(outputPath);
+                assembly.SaveNwc(outputPath);
+            }
+            else if (outputPath == "-")
+            {
+                if (stdoutStream != null)
+                {
+                    assembly.SaveJson(stdoutStream, new NwcJsonExportOptions { Indented = indent });
+                    stdoutStream.Flush();
+                }
+                else
+                {
+                    using var stdout = Console.OpenStandardOutput();
+                    assembly.SaveJson(stdout, new NwcJsonExportOptions { Indented = indent });
+                    stdout.Flush();
+                }
             }
             else
             {
-                using var stdout = Console.OpenStandardOutput();
-                assembly.SaveJson(stdout, new NwcJsonExportOptions { Indented = indent });
-                stdout.Flush();
+                EnsureParentDirectory(outputPath);
+                assembly.SaveJson(outputPath, new NwcJsonExportOptions { Indented = indent });
             }
-        }
-        else
-        {
-            EnsureParentDirectory(outputPath);
-            assembly.SaveJson(outputPath, new NwcJsonExportOptions { Indented = indent });
         }
 
         if (!string.IsNullOrEmpty(explicitIfcPath)) { EnsureParentDirectory(explicitIfcPath); assembly.SaveIfc(explicitIfcPath, ifcOptions); }
@@ -1627,7 +1663,12 @@ internal static class Program
                 @err.WriteLine($"Clashes Detected: {clashes.Count}");
             }
             @err.WriteLine($"Elapsed:          {sw.ElapsedMilliseconds} ms");
-            @err.WriteLine($"Output:           {outputPath}");
+            @err.WriteLine($"Output:           {outputPath ?? explicitScenePath}");
+        }
+        else if (outputPath is null && sceneResult is not null)
+        {
+            infoOut.WriteLine(FormattableString.Invariant(
+                $"IOScene exported to '{explicitScenePath}' in {sw.ElapsedMilliseconds} ms (models: {sceneResult.Document.Models.Count}, geometries: {sceneResult.GeometryCount}, instances: {sceneResult.InstanceCount})."));
         }
         else
         {
@@ -1678,24 +1719,26 @@ internal static class Program
         Stream? stdoutStream = null,
         TextWriter? outWriter = null,
         TextWriter? errorWriter = null,
-        NwcAssembly? preloadedAssembly = null)
+        NwcAssembly? preloadedAssembly = null,
+        string? explicitScenePath = null,
+        NwcLengthUnit? sceneLengthUnit = null)
     {
         var @out = outWriter ?? Console.Out;
         var @err = errorWriter ?? Console.Error;
-        if (outputPath != "-")
+        if (string.IsNullOrEmpty(explicitScenePath) && outputPath != "-")
         {
             outputPath ??= Path.ChangeExtension(nwfPath, ".glb");
         }
 
         var assembly = preloadedAssembly ?? NwcAssembly.OpenNwf(nwfPath, readerOptions ?? new NwcReaderOptions { BuildSceneTree = includeTree });
         return ProcessAssembly(
-            assembly, nwfPath, outputPath!, explicitGlbPath, explicitObjPath, explicitIfcPath, explicitNwcPath,
+            assembly, nwfPath, outputPath, explicitGlbPath, explicitObjPath, explicitIfcPath, explicitNwcPath,
             explicitBcfPath, explicitViewpointsBcfPath, explicitViewpointsXmlPath, explicitClashHtmlPath, explicitProfilerPath,
             worldCoords, checkClashes, listViewpoints, bvhStats, raycastArg, printReport, indent, ifcOptions, sw,
             explicitClashXmlPath, explicitClashBcfPath, explicitNwfXmlPath, clashTolerance, explicitHtmlViewerPath, clashGroupMode, clashRadius,
             explicitTimeLinerXmlPath, linkTimeLiner, explicitClashMatrixJsonPath, explicitClashMatrixMdPath, explicitClashMatrixBcfPath,
             explicitTimeLinerMsProjectPath, explicitTimeLinerPrimaveraPath,
-            stdoutStream, @out, @err, isNwf: preloadedAssembly is null);
+            stdoutStream, @out, @err, isNwf: preloadedAssembly is null, explicitScenePath: explicitScenePath, sceneLengthUnit: sceneLengthUnit);
     }
 
     private static string[] SplitPatterns(string patterns) =>

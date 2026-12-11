@@ -12,7 +12,7 @@ internal sealed class GeometryRecord
 {
     public required bool IsLines { get; init; }
     public bool IsPoints { get; init; }
-    public bool IsParametric { get; init; }
+    public ParametricFragment? Parametric { get; init; }
     public string? Text { get; init; }
     public int? TextStyleIndex { get; init; }
 
@@ -43,6 +43,16 @@ internal sealed class GeometryRecord
     public int PrimitiveCount => IsPoints ? Vertices.Count : IsLines ? LineIndices.Length / 2 : Indices.Count / 3;
 }
 
+/// <summary>How a geometry store writes vertex, attribute and topology arrays (docs/format-notes.md §2.6).</summary>
+internal enum GeometryLayout
+{
+    /// <summary>Palettes with token maps, packed strip lengths and token corners.</summary>
+    Packed,
+
+    /// <summary>One plain entry per vertex and plain strip and corner arrays.</summary>
+    Raw,
+}
+
 /// <summary>
 /// Strict decoder of one <c>LcOpNwdGeometry</c> record. Every rule violation throws
 /// <see cref="InvalidDataException"/> with the message "&lt;rule&gt; at +&lt;offset&gt;" (offset from the record start).
@@ -56,11 +66,19 @@ internal static class GeometryRecordParser
     /// <param name="record">The record bytes, exactly its TOC length.</param>
     /// <param name="normalBits">Palette value width B: 16 in <c>.nwc</c>, 8 in <c>.nwd</c>.</param>
     /// <param name="compact">Read the geometry-only encoding with literal corner indices and no per-vertex attributes.</param>
-    public static GeometryRecord Parse(ReadOnlySpan<byte> record, int normalBits, bool compact = false)
+    /// <param name="layout">The store's layout of triangle, line and point records.</param>
+    /// <param name="formatVersion">The container's format version; it selects the raw array widths. Null reads them as in current files.</param>
+    public static GeometryRecord Parse(ReadOnlySpan<byte> record, int normalBits, bool compact = false,
+        GeometryLayout layout = GeometryLayout.Packed, int? formatVersion = null)
     {
         if (normalBits is not (8 or 16))
         {
             throw new ArgumentOutOfRangeException(nameof(normalBits), normalBits, "B is 16 or 8.");
+        }
+
+        if (compact && layout != GeometryLayout.Packed)
+        {
+            throw new ArgumentException("The compact encoding is a packed layout.", nameof(layout));
         }
 
         int pos = 0;
@@ -87,60 +105,28 @@ internal static class GeometryRecordParser
             throw Fail($"class {cls} is not 94, 95, 96, 103, 104 or 105", at);
         }
 
+        if (layout == GeometryLayout.Raw)
+        {
+            return ParseRaw(record, pos, cls, formatVersion ?? int.MaxValue);
+        }
+
         bool lines = cls == 95;
         Expect(record, ref pos, 101, "position object id is not 101");
         Expect(record, ref pos, 60, "position class is not 60");
         at = pos;
         int p1 = ReadInt32(record, ref pos);
-        if (p1 <= 0)
+        FloatPositions vertices;
+        BoundingBox3d bounds;
+        if (p1 < 0 && p1 != int.MinValue && !compact)
         {
-            // Negative p1 means quantised positions, never seen.
-            throw Fail("render vertex count is not positive", at);
+            p1 = -p1;
+            CheckDensity(p1, record, "render vertex count is above the record length", at);
+            (vertices, bounds) = ReadQuantisedPositions(record, ref pos, p1);
         }
-
-        CheckDensity(p1, record, "render vertex count is above the record length", at);
-        int p2 = ReadInt32(record, ref pos);
-        if (p2 <= 0 || p2 % 3 != 0)
+        else
         {
-            throw Fail("position float count is not a positive multiple of 3", at + 4);
+            (vertices, bounds) = ReadFloatPositions(record, ref pos, p1, compact, at);
         }
-
-        int npos = p2 / 3;
-        if (p2 > (record.Length - pos) / 4)
-        {
-            throw Fail("positions pass the end", pos);
-        }
-
-        if (p1 < npos)
-        {
-            throw Fail("render vertex count is below the position count", at);
-        }
-
-        if (compact && p1 != npos)
-        {
-            throw Fail("compact positions require one position per vertex", at);
-        }
-
-        var positions = new Vector3[npos];
-        var bounds = BoundingBox3d.Empty;
-        for (int i = 0; i < npos; i++)
-        {
-            var span = record[(pos + 12 * i)..];
-            var point = new Vector3(
-                BinaryPrimitives.ReadSingleLittleEndian(span),
-                BinaryPrimitives.ReadSingleLittleEndian(span[4..]),
-                BinaryPrimitives.ReadSingleLittleEndian(span[8..]));
-            if (!float.IsFinite(point.X) || !float.IsFinite(point.Y) || !float.IsFinite(point.Z))
-            {
-                throw Fail("position is not finite", pos + 12 * i);
-            }
-
-            positions[i] = point;
-            bounds = bounds.Union(new Vector3d(point.X, point.Y, point.Z));
-        }
-
-        pos += 4 * p2;
-        var vertices = new FloatPositions(positions, p1 == npos ? null : Tokens(record, ref pos, p1, npos, false));
 
         int nextId = 102;
         at = pos;
@@ -374,12 +360,18 @@ internal static class GeometryRecordParser
         }
 
         CheckEnd(record, ref pos, compact ? 4 : 8);
+        return Primitives(lines, vertices, lengths, corners, normals, texCoords, colors, bounds);
+    }
 
+    // Lengths and corners are checked: they sum to each other (triangles) or to the vertex count (lines).
+    private static GeometryRecord Primitives(bool lines, IReadOnlyList<Vector3d> vertices, int[] lengths, int[] corners,
+        Vector3d[]? normals, Vector2[]? texCoords, RgbaColor[]? colors, BoundingBox3d bounds)
+    {
         IReadOnlyList<int> indices = [];
         int[] lineIndices = [];
         if (lines)
         {
-            lineIndices = new int[2 * (p1 - count)];
+            lineIndices = new int[2 * (vertices.Count - lengths.Length)];
             int start = 0;
             int k = 0;
             foreach (int length in lengths)
@@ -395,7 +387,7 @@ internal static class GeometryRecordParser
         }
         else
         {
-            indices = p1 <= ushort.MaxValue + 1
+            indices = vertices.Count <= ushort.MaxValue + 1
                 ? new NarrowIndices(DecodeTriangleIndices<ushort>(corners, lengths))
                 : DecodeTriangleIndices<int>(corners, lengths);
         }
@@ -411,6 +403,398 @@ internal static class GeometryRecordParser
             LineColors = lines ? colors : null,
             Bounds = bounds,
         };
+    }
+
+    // V := [p2][p2 x f32 xyz] VMAP?, after p1 (docs/format-notes.md §2.6).
+    private static (FloatPositions Vertices, BoundingBox3d Bounds) ReadFloatPositions(
+        ReadOnlySpan<byte> record, ref int pos, int p1, bool compact, int at)
+    {
+        if (p1 <= 0)
+        {
+            throw Fail("render vertex count is not positive", at);
+        }
+
+        CheckDensity(p1, record, "render vertex count is above the record length", at);
+        int p2 = ReadInt32(record, ref pos);
+        if (p2 <= 0 || p2 % 3 != 0)
+        {
+            throw Fail("position float count is not a positive multiple of 3", at + 4);
+        }
+
+        int npos = p2 / 3;
+        if (p2 > (record.Length - pos) / 4)
+        {
+            throw Fail("positions pass the end", pos);
+        }
+
+        if (p1 < npos)
+        {
+            throw Fail("render vertex count is below the position count", at);
+        }
+
+        if (compact && p1 != npos)
+        {
+            throw Fail("compact positions require one position per vertex", at);
+        }
+
+        var (positions, bounds) = ReadPoints(record, pos, npos);
+        pos += 4 * p2;
+        return (new FloatPositions(positions, p1 == npos ? null : Tokens(record, ref pos, p1, npos, false)), bounds);
+    }
+
+    // QV := [f32 precision][3 x f32 min][3 x f32 max][3 x u8 widths] pad4 [m] PACKED points VMAP?, after -p1 (docs/format-notes.md §2.6).
+    private static (FloatPositions Vertices, BoundingBox3d Bounds) ReadQuantisedPositions(ReadOnlySpan<byte> record, ref int pos, int p1)
+    {
+        int at = pos;
+        float precision = ReadFiniteSingle(record, ref pos, "position precision is not finite");
+        if (precision <= 0)
+        {
+            throw Fail("position precision is not positive", at);
+        }
+
+        int rangeAt = pos;
+        Span<float> range = stackalloc float[6];
+        for (int i = 0; i < range.Length; i++)
+        {
+            range[i] = ReadFiniteSingle(record, ref pos, "position range is not finite");
+        }
+
+        Span<int> widths = stackalloc int[3];
+        Span<float> steps = stackalloc float[3];
+        Span<uint> maxCodes = stackalloc uint[3];
+        int widthsAt = pos;
+        int stride = 0;
+        for (int axis = 0; axis < 3; axis++)
+        {
+            float extent = range[axis + 3] - range[axis];
+            if (!(extent >= 0) || !float.IsFinite(extent))
+            {
+                throw Fail("position range maximum is below its minimum", rangeAt + 4 * axis);
+            }
+
+            widths[axis] = ReadByte(record, ref pos);
+            if (widths[axis] > 32)
+            {
+                throw Fail("position bit width is above 32", widthsAt + axis);
+            }
+
+            stride += widths[axis];
+            uint maxCode = widths[axis] switch
+            {
+                0 => 0,
+                1 => 1,
+                _ when extent == 0 => uint.MaxValue,
+                _ => Intervals(extent, precision, at),
+            };
+            maxCodes[axis] = maxCode;
+            steps[axis] = maxCode == 0 ? 0 : extent / maxCode;
+        }
+
+        Pad(record, ref pos, 4);
+        at = pos;
+        int m = ReadInt32(record, ref pos);
+        if (m <= 0 || m > p1)
+        {
+            throw Fail("quantised position count is not in 1..p1", at);
+        }
+
+        int packedAt = pos;
+        SkipPacked(record, ref pos, m, stride);
+        var packed = record[packedAt..pos];
+        var positions = new Vector3[m];
+        var bounds = BoundingBox3d.Empty;
+        long bit = 0;
+        Span<float> point = stackalloc float[3];
+        for (int k = 0; k < m; k++)
+        {
+            for (int axis = 0; axis < 3; axis++)
+            {
+                // Single precision, as the stored range and step are single precision.
+                uint code = ReadBits(packed, ref bit, widths[axis]);
+                if (code > maxCodes[axis])
+                {
+                    throw Fail("quantised position code exceeds the range", packedAt);
+                }
+
+                point[axis] = range[axis] + (code * steps[axis]);
+                if (!float.IsFinite(point[axis]))
+                {
+                    throw Fail("quantised position is not finite", packedAt);
+                }
+            }
+
+            positions[k] = new Vector3(point[0], point[1], point[2]);
+            bounds = bounds.Union(new Vector3d(point[0], point[1], point[2]));
+        }
+
+        return (new FloatPositions(positions, m == p1 ? null : Tokens(record, ref pos, p1, m, false)), bounds);
+    }
+
+    // The whole number of precision steps in an axis extent, as an unsigned 32-bit count.
+    private static uint Intervals(float extent, float precision, int at)
+    {
+        float ratio = MathF.Truncate(extent / precision);
+        if (!(ratio >= 1) || (double)ratio > uint.MaxValue)
+        {
+            throw Fail("position precision gives no step count for its range", at);
+        }
+
+        return (uint)ratio;
+    }
+
+    // An unsigned value of 0..32 bits from a PACKED stream at bit position bit, most significant bit first.
+    private static uint ReadBits(ReadOnlySpan<byte> packed, ref long bit, int width)
+    {
+        if (width == 0)
+        {
+            return 0;
+        }
+
+        int word = 4 * (int)(bit >> 5);
+        int shift = (int)(bit & 31);
+        ulong window = (ulong)BinaryPrimitives.ReadUInt32LittleEndian(packed[word..]) << 32;
+        if (shift + width > 32)
+        {
+            window |= BinaryPrimitives.ReadUInt32LittleEndian(packed[(word + 4)..]);
+        }
+
+        bit += width;
+        return (uint)((window >> (64 - shift - width)) & ((1UL << width) - 1));
+    }
+
+    private static (Vector3[] Points, BoundingBox3d Bounds) ReadPoints(ReadOnlySpan<byte> record, int pos, int count)
+    {
+        var positions = new Vector3[count];
+        var bounds = BoundingBox3d.Empty;
+        for (int i = 0; i < count; i++)
+        {
+            var span = record[(pos + 12 * i)..];
+            var point = new Vector3(
+                BinaryPrimitives.ReadSingleLittleEndian(span),
+                BinaryPrimitives.ReadSingleLittleEndian(span[4..]),
+                BinaryPrimitives.ReadSingleLittleEndian(span[8..]));
+            if (!float.IsFinite(point.X) || !float.IsFinite(point.Y) || !float.IsFinite(point.Z))
+            {
+                throw Fail("position is not finite", pos + 12 * i);
+            }
+
+            positions[i] = point;
+            bounds = bounds.Union(new Vector3d(point.X, point.Y, point.Z));
+        }
+
+        return (positions, bounds);
+    }
+
+    /// <summary>
+    /// The raw layout of classes 94, 95 and 96 (docs/format-notes.md §2.6): plain positions, one attribute entry per vertex, and plain
+    /// primitive length and corner arrays whose entries are 16-bit from format version 75 and 32-bit before.
+    /// </summary>
+    private static GeometryRecord ParseRaw(ReadOnlySpan<byte> record, int pos, int cls, int version)
+    {
+        bool lines = cls == 95;
+        Expect(record, ref pos, 101, "position object id is not 101");
+        Expect(record, ref pos, 60, "position class is not 60");
+        int at = pos;
+        int n = ReadInt32(record, ref pos);
+        if (n <= 0)
+        {
+            throw Fail("vertex count is not positive", at);
+        }
+
+        if (n > (record.Length - pos) / 12)
+        {
+            throw Fail("positions pass the end", pos);
+        }
+
+        var (positions, bounds) = ReadPoints(record, pos, n);
+        pos += 12 * n;
+        var vertices = new FloatPositions(positions, null);
+
+        int nextId = 102;
+        at = pos;
+        int id = ReadInt32(record, ref pos);
+        Vector2[]? texCoords = null;
+        if (id != 0)
+        {
+            ExpectId(id, ref nextId, at);
+            Expect(record, ref pos, 61, "UV class is not 61");
+            Expect(record, ref pos, n, "UV count is not the vertex count");
+            int pairs = pos;
+            Skip(record, ref pos, 8L * n, "UV floats pass the end");
+            texCoords = new Vector2[n];
+            for (int i = 0; i < n; i++)
+            {
+                texCoords[i] = ReadUv(record, pairs + 8 * i);
+            }
+        }
+
+        at = pos;
+        id = ReadInt32(record, ref pos);
+        Vector3d[]? normals = null;
+        if (id != 0)
+        {
+            ExpectId(id, ref nextId, at);
+            at = pos;
+            int kind = ReadInt32(record, ref pos);
+            if (kind is not (100 or 59))
+            {
+                throw Fail("normal class is not 100 or 59", at);
+            }
+
+            Expect(record, ref pos, n, "normal count is not the vertex count");
+            int entries = pos;
+            int size = kind == 100 ? 6 : 12;
+            Skip(record, ref pos, (long)size * n, "normals pass the end");
+            normals = new Vector3d[n];
+            for (int i = 0; i < n; i++)
+            {
+                var entry = record[(entries + size * i)..];
+                normals[i] = kind == 100
+                    ? new Vector3d(BinaryPrimitives.ReadInt16LittleEndian(entry), BinaryPrimitives.ReadInt16LittleEndian(entry[2..]),
+                        BinaryPrimitives.ReadInt16LittleEndian(entry[4..])).Normalize()
+                    : ReadFloatNormal(entry, entries + size * i);
+            }
+
+            Pad(record, ref pos, 4);
+        }
+
+        at = pos;
+        id = ReadInt32(record, ref pos);
+        RgbaColor[]? colors = null;
+        if (id != 0)
+        {
+            ExpectId(id, ref nextId, at);
+            Expect(record, ref pos, 58, "colour class is not 58");
+            ReadInt32(record, ref pos);
+            Expect(record, ref pos, n, "colour count is not the vertex count");
+            int entries = pos;
+            Skip(record, ref pos, 4L * n, "colour entries pass the end");
+            colors = new RgbaColor[n];
+            for (int i = 0, k = entries; i < n; i++, k += 4)
+            {
+                colors[i] = new RgbaColor(record[k] / 255f, record[k + 1] / 255f, record[k + 2] / 255f, record[k + 3] / 255f);
+            }
+        }
+
+        bool invalidSlots = cls switch
+        {
+            94 => normals is null,
+            95 => texCoords is not null,
+            _ => texCoords is not null || normals is not null,
+        };
+        if (invalidSlots)
+        {
+            throw Fail("slot set does not match the class", pos);
+        }
+
+        if (cls == 96)
+        {
+            if (version >= 14 && ReadInt32(record, ref pos) is not (0 or 1))
+            {
+                throw Fail("point record flag is neither 0 nor 1", pos - 4);
+            }
+
+            CheckEnd(record, ref pos);
+            return new GeometryRecord
+            {
+                IsLines = false,
+                IsPoints = true,
+                Vertices = vertices,
+                Indices = [],
+                LineIndices = [],
+                Normals = null,
+                PointColors = colors,
+                Bounds = bounds,
+            };
+        }
+
+        at = pos;
+        int count = ReadInt32(record, ref pos);
+        if (count <= 0)
+        {
+            throw Fail("primitive count is not positive", at);
+        }
+
+        int lengthsAt = pos;
+        int[] lengths = ReadPlainArray(record, ref pos, count, version, "primitive lengths pass the end");
+        long sum = 0;
+        foreach (int length in lengths)
+        {
+            if (length < (lines ? 2 : 3))
+            {
+                throw Fail("primitive length is too short", lengthsAt);
+            }
+
+            sum += length;
+        }
+
+        int[] corners = [];
+        if (!lines)
+        {
+            at = pos;
+            int s = version >= 20 ? ReadInt32(record, ref pos) : 0;
+            if (s < 0)
+            {
+                throw Fail("corner count is negative", at);
+            }
+
+            int cornersAt = pos;
+            corners = s == 0 ? Enumerable.Range(0, n).ToArray() : ReadPlainArray(record, ref pos, s, version, "corners pass the end");
+            if (Array.Exists(corners, c => c >= n))
+            {
+                throw Fail("corner index is outside the vertex array", cornersAt);
+            }
+
+            if (sum != corners.Length)
+            {
+                throw Fail("primitive lengths do not sum to the corner count", lengthsAt);
+            }
+        }
+        else if (sum != n)
+        {
+            throw Fail("primitive lengths do not sum to the vertex count", lengthsAt);
+        }
+
+        CheckEnd(record, ref pos);
+        return Primitives(lines, vertices, lengths, corners, normals, texCoords, colors, bounds);
+    }
+
+    private static Vector3d ReadFloatNormal(ReadOnlySpan<byte> entry, int offset)
+    {
+        float x = BinaryPrimitives.ReadSingleLittleEndian(entry);
+        float y = BinaryPrimitives.ReadSingleLittleEndian(entry[4..]);
+        float z = BinaryPrimitives.ReadSingleLittleEndian(entry[8..]);
+        if (!float.IsFinite(x) || !float.IsFinite(y) || !float.IsFinite(z))
+        {
+            throw Fail("normal is not finite", offset);
+        }
+
+        return new Vector3d(x, y, z).Normalize();
+    }
+
+    // [count x u16] from format version 75, [count x i32] before, then the zero pad to 4.
+    private static int[] ReadPlainArray(ReadOnlySpan<byte> record, ref int pos, int count, int version, string rule)
+    {
+        int size = version >= 75 ? 2 : 4;
+        if (count > (record.Length - pos) / size)
+        {
+            throw Fail(rule, pos);
+        }
+
+        var values = new int[count];
+        for (int k = 0; k < count; k++)
+        {
+            int at = pos + size * k;
+            values[k] = size == 2 ? BinaryPrimitives.ReadUInt16LittleEndian(record[at..]) : BinaryPrimitives.ReadInt32LittleEndian(record[at..]);
+            if (values[k] < 0)
+            {
+                throw Fail("array value is negative", at);
+            }
+        }
+
+        pos += size * count;
+        Pad(record, ref pos, 4);
+        return values;
     }
 
     private static T[] DecodeTriangleIndices<T>(int[] corners, int[] lengths) where T : IBinaryInteger<T>
@@ -473,7 +857,12 @@ internal static class GeometryRecordParser
 
     private static GeometryRecord ReadParametric(ReadOnlySpan<byte> record, int pos, bool hasSide)
     {
-        Expect(record, ref pos, hasSide ? 0x00030003 : 3, "unsupported parametric geometry flags");
+        int flagsOffset = pos;
+        int flags = ReadInt32(record, ref pos);
+        if (flags != 0 && flags != (hasSide ? 0x00030003 : 3))
+        {
+            throw Fail("unsupported parametric geometry flags", flagsOffset);
+        }
         Vector3d start = ReadParametricVector(record, ref pos);
         Vector3d end = hasSide ? ReadParametricVector(record, ref pos) : start;
         int basisOffset = pos;
@@ -481,6 +870,27 @@ internal static class GeometryRecordParser
         Vector3d v = ReadParametricVector(record, ref pos);
         int radiusOffset = pos;
         double radius = ReadFiniteSingle(record, ref pos, "parametric radius is not finite");
+        if (flags == 0)
+        {
+            if (radius != 0 || start != end)
+            {
+                throw Fail("zero subdivision requires a zero radius and coincident centers", flagsOffset);
+            }
+
+            CheckEnd(record, ref pos);
+            var point = new BoundingBox3d(start, start);
+            return new GeometryRecord
+            {
+                IsLines = false,
+                Vertices = [],
+                Indices = [],
+                LineIndices = [],
+                Normals = [],
+                Bounds = point,
+                Parametric = new(hasSide ? 8 : 4, point, point, Vector3d.Zero, 0, IsDisk: !hasSide),
+            };
+        }
+
         if (radius <= 0)
         {
             throw Fail("parametric radius is not positive", radiusOffset);
@@ -494,6 +904,7 @@ internal static class GeometryRecordParser
             throw Fail("parametric basis is not orthonormal", basisOffset);
         }
 
+        var source = new NwcRoundGeometry(!hasSide, start, end, u, v, radius);
         var normal = Vector3d.Cross(u, v).Normalize();
         if (hasSide)
         {
@@ -551,17 +962,28 @@ internal static class GeometryRecordParser
 
         var radiusBounds = radius * new Vector3d(Math.Sqrt(u.X * u.X + v.X * v.X), Math.Sqrt(u.Y * u.Y + v.Y * v.Y),
             Math.Sqrt(u.Z * u.Z + v.Z * v.Z));
-        var min = new Vector3d(Math.Min(start.X, end.X), Math.Min(start.Y, end.Y), Math.Min(start.Z, end.Z)) - radiusBounds;
-        var max = new Vector3d(Math.Max(start.X, end.X), Math.Max(start.Y, end.Y), Math.Max(start.Z, end.Z)) + radiusBounds;
+        var centers = new BoundingBox3d(start, start).Union(end);
+        var bounds = new BoundingBox3d(centers.Min - radiusBounds, centers.Max + radiusBounds);
+        // A sampled vertex and the analytic extent can round in opposite directions.
+        foreach (var vertex in vertices)
+        {
+            bounds = bounds.Union(vertex);
+        }
+
+        // Disk fragment boxes can project the frame-aligned square. A cylinder's section
+        // square can be rotated about its axis; its projection is bounded by sqrt(2) radii.
+        var outerRadius = hasSide ? Math.Sqrt(2) * radiusBounds : radius * new Vector3d(
+            Math.Abs(u.X) + Math.Abs(v.X), Math.Abs(u.Y) + Math.Abs(v.Y), Math.Abs(u.Z) + Math.Abs(v.Z));
+        var outer = new BoundingBox3d(centers.Min - outerRadius, centers.Max + outerRadius);
         return new GeometryRecord
         {
             IsLines = false,
-            IsParametric = true,
+            Parametric = new(indices.Length / 3, bounds, outer, radiusBounds, radius, IsDisk: !hasSide, RoundGeometry: source),
             Vertices = vertices,
             Normals = normals,
             Indices = indices,
             LineIndices = [],
-            Bounds = new BoundingBox3d(min, max),
+            Bounds = bounds,
         };
     }
 
