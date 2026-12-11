@@ -76,6 +76,10 @@ internal static class LegacyAppearanceAssetParser
                     reader.ReadString();
                 }
                 break;
+            case 16:
+                // Only the empty form (one zero word) has a known layout.
+                if (reader.ReadInt32() != 0) throw reader.Fail("unsupported nonempty class-182 type-16 value");
+                break;
             default:
                 throw reader.Fail($"unsupported class-182 property type {type}");
         }
