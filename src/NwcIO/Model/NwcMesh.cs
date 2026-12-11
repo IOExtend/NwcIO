@@ -84,6 +84,13 @@ public sealed class NwcMesh
     /// <summary>Owning scene hierarchy node associated with this mesh.</summary>
     public NwcNode? Node { get; set; }
 
+    internal NwcMesh WithNode(NwcNode? node)
+    {
+        var copy = (NwcMesh)MemberwiseClone();
+        copy.Node = node;
+        return copy;
+    }
+
     /// <summary>
     /// Identity of the element this mesh belongs to, shared by every fragment of one leaf of one document;
     /// null when unknown.
