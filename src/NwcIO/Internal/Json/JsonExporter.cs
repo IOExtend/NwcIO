@@ -168,6 +168,11 @@ internal static class JsonExporter
             {
                 writer.WriteStartObject();
                 writer.WriteNumber("id", mesh.Id);
+                if (mesh.Node is { } node)
+                {
+                    writer.WriteNumber("nodeId", node.Id);
+                }
+
                 writer.WriteString("name", mesh.Name);
                 writer.WriteNumber("vertexCount", mesh.Vertices.Count);
                 writer.WriteNumber("triangleCount", mesh.TriangleCount);

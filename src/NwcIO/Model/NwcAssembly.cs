@@ -422,7 +422,8 @@ public sealed partial class NwcAssembly
     /// </summary>
     /// <remarks>
     /// Node ids of different models overlap (every document root is 0), so the exported tree is a copy
-    /// numbered depth-first from 0 (the assembly root); the assembly itself is not changed. Selection sets
+    /// numbered depth-first from 0 (the assembly root). Mesh links point to the copied nodes;
+    /// the assembly itself is not changed. Selection sets
     /// and TimeLiner tasks stored in the source models bind to the ids of their own tree and are not
     /// carried over; only <see cref="SelectionSets"/> and <see cref="TimeLiner"/> of the assembly are
     /// written, unchanged. Materials are part of the returned document but the .nwc writer does not store them.
@@ -430,7 +431,7 @@ public sealed partial class NwcAssembly
     public NwcDocument ToDocument()
     {
         int nextId = 0;
-        NwcNode Renumber(NwcNode source, NwcNode? parent)
+        NwcNode CopyNode(NwcNode source, NwcNode? parent)
         {
             var copy = new NwcNode
             {
@@ -442,11 +443,61 @@ public sealed partial class NwcAssembly
                 SourceIfcGlobalId = source.SourceIfcGlobalId,
             };
             copy.Properties.AddRange(source.Properties);
+            return copy;
+        }
+
+        NwcNode Renumber(NwcNode source, NwcNode parent, Dictionary<NwcNode, NwcNode> nodes)
+        {
+            var copy = CopyNode(source, parent);
+            nodes.TryAdd(source, copy);
             foreach (var child in source.Children)
             {
-                copy.Children.Add(Renumber(child, copy));
+                copy.Children.Add(Renumber(child, copy, nodes));
             }
             return copy;
+        }
+
+        var root = CopyNode(RootNode, null);
+        // A component may appear more than once. Each occurrence gets its own node IDs.
+        var modelTrees = new Dictionary<NwcNode, Queue<Dictionary<NwcNode, NwcNode>>>();
+        foreach (var sourceRoot in RootNode.Children)
+        {
+            var nodes = new Dictionary<NwcNode, NwcNode>();
+            root.Children.Add(Renumber(sourceRoot, root, nodes));
+            if (!modelTrees.TryGetValue(sourceRoot, out var copies))
+            {
+                copies = new Queue<Dictionary<NwcNode, NwcNode>>();
+                modelTrees.Add(sourceRoot, copies);
+            }
+            copies.Enqueue(nodes);
+        }
+
+        var meshes = new List<NwcMesh>(AllMeshes.Count);
+        foreach (var model in Models)
+        {
+            Dictionary<NwcNode, NwcNode>? nodes = null;
+            if (model.RootNode is { } sourceRoot && modelTrees.TryGetValue(sourceRoot, out var copies))
+            {
+                copies.TryDequeue(out nodes);
+            }
+
+            foreach (var mesh in model.Meshes)
+            {
+                if (mesh.Node is not { } sourceNode)
+                {
+                    meshes.Add(mesh);
+                    continue;
+                }
+
+                var node = nodes?.GetValueOrDefault(sourceNode);
+                var copy = mesh.WithNode(node);
+                meshes.Add(copy);
+                if (node is not null)
+                {
+                    node.Meshes.Add(copy);
+                    node.Mesh ??= copy;
+                }
+            }
         }
 
         return NwcDocument.CreateNative(
@@ -455,11 +506,11 @@ public sealed partial class NwcAssembly
                 SourcePath = $"{Name}.nwc",
                 LoaderPlugin = "LcOpNwcIOAssembly",
             },
-            meshes: AllMeshes,
+            meshes: meshes,
             savedViewpoints: SavedViewpoints,
             guids: Models.SelectMany(m => m.Guids),
             materials: AllMaterials,
-            rootNode: Renumber(RootNode, null),
+            rootNode: root,
             selectionSets: SelectionSets,
             timeLiner: TimeLiner);
     }

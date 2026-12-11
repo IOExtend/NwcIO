@@ -136,7 +136,7 @@ region before testing for intersection. Proximity grouping finds nearby clashes 
 | `NwcDocument.SaveIfc` / `NwcAssembly.SaveIfc` | ISO 10303-21 STEP export supporting IFC2x3 Coordination View and modern IFC4 mesh tessellation (`IfcTriangulatedFaceSet`), configured via `NwcIfcExportOptions` (`NwcIfcSchemaVersion`, `NwcIfcLengthUnit`). Frozen: bug fixes only. |
 | `NwcDocument.SaveGlb` / `SaveObj`, `NwcAssembly.SaveGlb` / `SaveObj` | Binary glTF 2.0 and Wavefront OBJ geometry export entry points. `NwcGlbExportOptions` configures GLB path and stream exports, including `NwcDocument.SaveGlbAsync`. |
 | `NwcDocument.SaveHtmlViewer` / `NwcAssembly.SaveHtmlViewer` | Interactive single-file 3D WebGL viewer exporter with 4D schedule playback (`NwcHtmlViewerExporter`, `NwcHtmlViewerOptions`). Frozen: bug fixes only. |
-| `NwcJsonExportOptions` | Indentation and content toggles for JSON export (`NwcDocument` and the CLI). |
+| `NwcJsonExportOptions` | Indentation and content toggles for JSON export (`NwcDocument` and the CLI). For linked meshes, `meshes[].nodeId` matches the owning node in the scene tree of the same document. Follow the tree nesting to inspect that node and its ancestors. Unlinked meshes omit `nodeId`. Mesh IDs are preserved. |
 
 In the HTML viewer, use Tab to reach the viewpoint, clash, hierarchy and set buttons, then Enter or
 Space to activate them. With focus on the 3D model view, the arrow keys orbit, + and - zoom, and
