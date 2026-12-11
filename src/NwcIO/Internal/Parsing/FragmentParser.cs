@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Runtime.ExceptionServices;
 using NwcIO.Model;
 
 namespace NwcIO.Internal.Parsing;
@@ -19,8 +20,12 @@ internal readonly record struct Fragment(
     FragmentLook Look,
     double[]? Matrix = null);
 
-/// <summary>The class-54 diffuse colour (floats 3, 4, 5) and transparency (float 13) of a fragment's appearance (docs/format-notes.md §2.4).</summary>
-internal readonly record struct FragmentLook(float R, float G, float B, float Transparency, string? DiffuseTexturePath = null);
+/// <summary>
+/// The class-54 diffuse colour (floats 3, 4, 5) and transparency (float 13) of a fragment's appearance (docs/format-notes.md §2.4).
+/// <paramref name="NoMaterial"/> marks an appearance whose flags omit the class-54 material; its colour fields are then zero.
+/// </summary>
+internal readonly record struct FragmentLook(float R, float G, float B, float Transparency, string? DiffuseTexturePath = null,
+    bool NoMaterial = false);
 
 /// <summary>Strict reader of the <c>LcOpNwdFragments</c> object graph (docs/format-notes.md §2.2, §2.4).</summary>
 internal static class FragmentParser
@@ -40,11 +45,33 @@ internal static class FragmentParser
 
     private static ReadOnlySpan<int> GeometryClasses => [93];
 
-    public static Fragment[] Read(byte[] data, SharedNodeTable? sharedNodes = null, bool readTextures = false, bool compact = false)
+    /// <param name="formatVersion">The container's format version, which selects the class-55 override bits; null for current files.</param>
+    public static Fragment[] Read(byte[] data, SharedNodeTable? sharedNodes = null, bool readTextures = false, bool compact = false,
+        int? formatVersion = null)
     {
         bool paddedCount = data.Length >= 16 && BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(4)) == 0 &&
             BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(8)) == 100 && BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(12)) == 13;
-        return new Parser(new LcObjectReader(data, Segment), sharedNodes, readTextures).ReadStream(paddedCount, compact);
+        var reader = new LcObjectReader(data, Segment);
+        try
+        {
+            return new Parser(reader, sharedNodes, readTextures, formatVersion ?? int.MaxValue, legacyTrailers: false)
+                .ReadStream(paddedCount, compact);
+        }
+        catch (InvalidDataException flagRuleError)
+        {
+            // Streams the earlier trailer rules read keep reading. Report the attempt that reached further (docs/format-notes.md §2.4).
+            var legacy = new LcObjectReader(data, Segment);
+            try
+            {
+                return new Parser(legacy, sharedNodes, readTextures, formatVersion ?? int.MaxValue, legacyTrailers: true)
+                    .ReadStream(paddedCount, compact);
+            }
+            catch (InvalidDataException) when (legacy.Position <= reader.Position)
+            {
+                ExceptionDispatchInfo.Throw(flagRuleError);
+                throw;
+            }
+        }
     }
 
     private sealed record Pose(Vector3d Translation, Quaterniond Rotation, double Scale, double[]? Matrix = null);
@@ -60,13 +87,17 @@ internal static class FragmentParser
         private readonly Func<int, object> _readBody;
         private readonly SharedNodeTable? _sharedNodes;
         private readonly bool _readTextures;
+        private readonly int _formatVersion;
+        private readonly bool _legacyTrailers;
 
-        public Parser(LcObjectReader reader, SharedNodeTable? sharedNodes, bool readTextures)
+        public Parser(LcObjectReader reader, SharedNodeTable? sharedNodes, bool readTextures, int formatVersion, bool legacyTrailers)
         {
             _reader = reader;
             _readBody = ReadBody;
             _sharedNodes = sharedNodes;
             _readTextures = readTextures;
+            _formatVersion = formatVersion;
+            _legacyTrailers = legacyTrailers;
         }
 
         // [n] PTR{n}, each a new class 13, then padding to the stream's alignment (docs/format-notes.md §2.4).
@@ -176,21 +207,48 @@ internal static class FragmentParser
             return double.IsFinite(value) ? value : throw _reader.Fail("pose value is not finite");
         }
 
-        // Class 55: [flags][ptr 54], then [ptr 182/185, a shared index, or null] when flags & 32.
+        // Class 55: [flags], [ptr 54] when flags & 1, [ptr 182/185, a shared index, or null] when flags & 32, then one override word
+        // for each of the bits 64, 2 and 4, and one more for bit 8 from format version 405 (for bit 2 before).
         private FragmentLook ReadAppearance()
         {
             int flags = _reader.ReadInt32();
+            if (_legacyTrailers)
+            {
+                return ReadLegacyAppearance(flags);
+            }
+
+            var look = (flags & 1) != 0
+                ? (FragmentLook)_reader.ReadPointer(MaterialClasses, _readBody, allowNull: false)!
+                : new FragmentLook(0, 0, 0, 0, NoMaterial: true);
+            if ((flags & 32) != 0)
+            {
+                look = look with { DiffuseTexturePath = ReadAppearanceAsset(out _) };
+            }
+
+            // The override values are consumed; their meaning is not documented.
+            foreach (int bit in (ReadOnlySpan<int>)[64, 2, 4])
+            {
+                if ((flags & bit) != 0)
+                {
+                    _reader.ReadInt32();
+                }
+            }
+
+            if ((flags & (_formatVersion >= 405 ? 8 : 2)) != 0)
+            {
+                _reader.ReadInt32();
+            }
+
+            return look;
+        }
+
+        // The rules used before the flag rule: a class-54 material always, then a trailing word only for the observed cases.
+        private FragmentLook ReadLegacyAppearance(int flags)
+        {
             var look = (FragmentLook)_reader.ReadPointer(MaterialClasses, _readBody, allowNull: false)!;
             if ((flags & 32) == 0) return look;
 
-            bool newInlineAsset = false;
-            string? texturePath = null;
-            if (_reader.NextIsPointer(182) || _sharedNodes?.TryReadMaterial(_reader, out texturePath) != true)
-            {
-                newInlineAsset = _reader.PeekInt32() == _reader.Next;
-                texturePath = _reader.ReadPointer(ExtraClasses, _readBody) as string;
-            }
-
+            string? texturePath = ReadAppearanceAsset(out bool newInlineAsset);
             if (flags == 0x71 && _reader.ReadInt32() != 0)
             {
                 throw _reader.Fail("appearance flag 0x71 has a nonzero trailing word");
@@ -204,6 +262,20 @@ internal static class FragmentParser
             }
 
             return look with { DiffuseTexturePath = texturePath };
+        }
+
+        // The material-asset slot: a class-182 or class-185 pointer, null, or a shared index into LcOpSharedNodes.
+        private string? ReadAppearanceAsset(out bool newInlineAsset)
+        {
+            newInlineAsset = false;
+            string? texturePath = null;
+            if (_reader.NextIsPointer(182) || _sharedNodes?.TryReadMaterial(_reader, out texturePath) != true)
+            {
+                newInlineAsset = _reader.PeekInt32() == _reader.Next;
+                texturePath = _reader.ReadPointer(ExtraClasses, _readBody) as string;
+            }
+
+            return texturePath;
         }
 
         // Class 54: 14 x f32: ambient 0-2, diffuse 3-5, specular 6-8, emissive 9-11, shininess 12, transparency 13.

@@ -922,20 +922,34 @@ public class HierarchyParserTests
     [Fact]
     public void Read_InlineLegacyAsset_KeepsFollowingNodeProperty()
     {
-        var data = GroupWithLeaf(2, w =>
+        var leaf = HierarchyParser.Read(InlineLegacyAsset(type16Value: 0), "Model")[2];
+
+        Assert.Single(leaf.Properties);
+    }
+
+    [Fact]
+    public void Read_InlineLegacyAsset_RejectsNonzeroType16Value()
+    {
+        var error = Assert.Throws<InvalidDataException>(() => HierarchyParser.Read(InlineLegacyAsset(type16Value: 1), "Model"));
+
+        Assert.Contains("nonzero class-182 property type 16 value", error.Message);
+    }
+
+    private static byte[] InlineLegacyAsset(int type16Value)
+    {
+        return GroupWithLeaf(2, w =>
         {
             w.New(200);
             w.Str("appearance").Int(0).Int(0);
             w.New(182);
-            w.Str("library").Str("material").Int(0).Null();
+            w.Str("library").Str("material").Int(2);
+            w.Int(16).Int(0).Str("optional-id").Int(1).Int(1).Int(0).Int(type16Value);
+            w.Int(12).Int(0).Str("image").Int(1).Int(1).Int(0).Str("map.png");
+            w.Null();
             w.Int(0).Int(0).Int(0).Int(0); // GUID
             w.Int(0).Int(0).Int(0).Str("identifier").Str("").Str("description");
             PropertyTab(w, 1);
         });
-
-        var leaf = HierarchyParser.Read(data, "Model")[2];
-
-        Assert.Single(leaf.Properties);
     }
 
     [Fact]

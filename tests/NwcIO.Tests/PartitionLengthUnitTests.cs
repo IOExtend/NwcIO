@@ -18,6 +18,8 @@ public class PartitionLengthUnitTests
     [Theory]
     [InlineData("LcNwcLoaderPlugin:lclddwg", 2, NwcLengthUnit.Millimeters)]
     [InlineData("LcNwcLoaderPlugin:lcldrvm", 0, NwcLengthUnit.Meters)]
+    [InlineData("LcNwcLoaderPlugin:lcldvue", 3, NwcLengthUnit.Feet)]
+    [InlineData("LcNwcLoaderPlugin:lcldvue-alias", 3, NwcLengthUnit.Unknown)]
     [InlineData("LcNwcLoaderPlugin:lclddwg-alias", 2, NwcLengthUnit.Unknown)]
     public void Open_LegacyPartition_UsesOnlyTheKnownLoaderIdentifier(string loader, int code, NwcLengthUnit unit)
     {
@@ -61,6 +63,15 @@ public class PartitionLengthUnitTests
         Assert.Equal(unit, NwcDocument.Open(input).LengthUnit);
     }
 
+    [Theory]
+    [InlineData(0, NwcLengthUnit.Meters)]
+    [InlineData(1, NwcLengthUnit.Unknown)]
+    public void Open_VuePartition_ValidatesType16LightProperty(int value, NwcLengthUnit expected)
+    {
+        using var input = File(Partition(0, "LcNwcLoaderPlugin:lcldvue", lightDoubles: 12, hasAsset: true, type16Value: value));
+        Assert.Equal(expected, NwcDocument.Open(input).LengthUnit);
+    }
+
     [Fact]
     public void Open_RootPartition_WithLegacyLightSelector_UsesDeclaredUnit()
     {
@@ -72,7 +83,7 @@ public class PartitionLengthUnitTests
         extraStreams: [("cache\\LcOpNwdPartition", partition)]));
 
     private static byte[] Partition(int unit, string loader = "lcodpdbx0", bool includeNode = true,
-        bool includeTrailer = true, int? lightDoubles = null, bool hasAsset = false, int lightSelector = 0)
+        bool includeTrailer = true, int? lightDoubles = null, bool hasAsset = false, int? type16Value = null, int lightSelector = 0)
     {
         var w = new LcGraphWriter();
         w.New(32);
@@ -92,7 +103,11 @@ public class PartitionLengthUnitTests
                 if (hasAsset)
                 {
                     w.New(182);
-                    w.Str("Library").Str("Light").Int(1);
+                    w.Str("Library").Str("Light").Int(type16Value.HasValue ? 2 : 1);
+                    if (type16Value is int value)
+                    {
+                        w.Int(16).Int(0).Str("reference").Int(1).Int(1).Int(0).Int(value);
+                    }
                     w.Int(9).Int(0).Str("axis").Int(3).Int(1).Int(0).Double(0).Double(1).Double(0);
                     w.Null().Int(0).Int(0).Int(0).Int(0); // schema and GUID
                     w.Int(0).Int(0).Int(0).Str("").Str("").Str("");

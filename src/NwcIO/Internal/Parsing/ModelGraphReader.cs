@@ -9,6 +9,7 @@ namespace NwcIO.Internal.Parsing;
 /// <summary>
 /// The model segments a DbCache directory locates (docs/format-notes.md §2.7); an absent segment is null or empty. PartitionProps
 /// locates and checks the <c>LcOaPartitionProps</c> segment only when called, and returns null when the directory names none.
+/// FormatVersion is the version a section header declares (docs/format-notes.md §1.1), or null.
 /// </summary>
 internal sealed record ModelSegments(
     NwcDbCacheDirectory Directory,
@@ -18,7 +19,8 @@ internal sealed record ModelSegments(
     LcRawStream? Toc,
     LcRawStream? GuidStore,
     LcRawStream? SharedNodes,
-    Func<ValueTask<IReadOnlyList<byte[]>?>> PartitionProps);
+    Func<ValueTask<IReadOnlyList<byte[]>?>> PartitionProps,
+    int? FormatVersion = null);
 
 /// <summary>
 /// The strictly read model: the tree root (null without a scene tree), one mesh and transform per fragment, the GUID table (empty when
@@ -119,7 +121,8 @@ internal static class ModelGraphReader
         }
 
         return new ModelSegments(directory, hierarchyStream, fragmentsStream, chunks, toc, guidStoreStream,
-            sharedNodesStream, () => PartitionRootStreams(streams, props));
+            sharedNodesStream, () => PartitionRootStreams(streams, props),
+            container.Sections.Select(s => s.InternalVersion).FirstOrDefault(v => v is not null));
     }
 
     public static async ValueTask<NwcLengthUnit> ReadPartitionUnitAsync(NwcContainer container, ModelSegments? segments)
@@ -189,7 +192,7 @@ internal static class ModelGraphReader
         var meshes = new List<NwcMesh>();
         var transforms = new List<NwcTransform>();
         var materials = new List<NwcMaterial>();
-        var materialsByKey = new Dictionary<(string, byte, byte, byte, byte, NwcXRef?), NwcMaterial>();
+        var materialsByKey = new Dictionary<(string, byte, byte, byte, byte, NwcXRef?, bool), NwcMaterial>();
         var references = MaterialTextureParser.Index(xRefs);
         if (readGeometry)
         {
@@ -200,15 +203,18 @@ internal static class ModelGraphReader
 
             // Some geometry-only caches have a packed TOC, four-byte-aligned records and literal triangle indices.
             var (records, compact) = await GeometrySegmentReader.ReadAsync(segments.GeometryChunks, segments.Toc, cancellationToken,
-                allowCompact: segments.Hierarchy is null && segments.Fragments is not null).ConfigureAwait(false);
+                allowCompact: segments.Hierarchy is null && segments.Fragments is not null, segments.FormatVersion).ConfigureAwait(false);
             Fragment[] fragments = segments.Fragments is null ? [] : FragmentParser.Read(await segments.Fragments.GetDataAsync().ConfigureAwait(false),
-                sharedNodes, readTextures, compact);
+                sharedNodes, readTextures, compact, segments.FormatVersion);
             CheckLinks(fragments, records, compact ? null : preorder, compact);
             object? elementKey = null;
             for (int k = 0; k < fragments.Length; k++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var fragment = fragments[k];
+                var record = records[fragment.Record - 1];
+                // Keep the source envelope and include vertices beyond its rounded float endpoints.
+                var parametricBounds = record.Parametric is null ? (BoundingBox3d?)null : fragment.Bounds.Union(record.Bounds);
                 NwcTransform? transform = null;
                 if (options.ReadTransforms)
                 {
@@ -219,7 +225,7 @@ internal static class ModelGraphReader
                         Rotation = fragment.Rotation,
                         Scale = fragment.Scale,
                         Matrix = fragment.Matrix,
-                        BoundingBox = fragment.Bounds,
+                        BoundingBox = parametricBounds ?? fragment.Bounds,
                     };
                     transforms.Add(transform);
                 }
@@ -227,7 +233,6 @@ internal static class ModelGraphReader
                 if (options.ReadMeshes)
                 {
                     // Meshes of one record share its arrays: it is decoded once.
-                    var record = records[fragment.Record - 1];
                     var leaf = compact ? null : preorder?[fragment.Seq];
                     // Seq never decreases, so the fragments of one leaf are consecutive; a new object keeps keys apart across documents.
                     elementKey = k > 0 && fragment.Seq == fragments[k - 1].Seq ? elementKey : new object();
@@ -246,12 +251,14 @@ internal static class ModelGraphReader
                         Text = record.Text,
                         TextStyleIndex = record.TextStyleIndex,
                         GeometryIndex = fragment.Record - 1,
-                        BoundingBox = record.Bounds,
+                        BoundingBox = parametricBounds ?? record.Bounds,
+                        Parametric = record.Parametric,
                         Transform = transform,
                         Node = leaf,
                         ElementKey = elementKey,
 
-                        Material = options.ReadMaterials && (compact || leaf is not null || fragment.Look.DiffuseTexturePath is not null)
+                        Material = options.ReadMaterials && (compact || leaf is not null || fragment.Look.NoMaterial
+                            || fragment.Look.DiffuseTexturePath is not null)
                             ? MaterialOf(leaf?.MaterialName, fragment.Look, references, materialsByKey, materials) : null,
                     };
                     meshes.Add(mesh);
@@ -267,15 +274,20 @@ internal static class ModelGraphReader
         return new ModelGraph(preorder?[0], meshes, transforms, guids, materials);
     }
 
-    // One material per distinct (name, RGBA bytes, texture), its id the order of first use. Shininess has no defined
-    // PBR equivalent, so Roughness and Metallic keep their defaults.
+    // One material per distinct (name, RGBA bytes, texture, inferred), its id the order of first use. Shininess has no defined
+    // PBR equivalent, so Roughness and Metallic keep their defaults. An appearance without a class-54 material takes the
+    // neutral fallback colour, marked as inferred.
     private static NwcMaterial MaterialOf(
         string? name, FragmentLook look, Dictionary<string, NwcXRef> references,
-        Dictionary<(string, byte, byte, byte, byte, NwcXRef?), NwcMaterial> byKey, List<NwcMaterial> materials)
+        Dictionary<(string, byte, byte, byte, byte, NwcXRef?, bool), NwcMaterial> byKey, List<NwcMaterial> materials)
     {
-        (string Name, byte R, byte G, byte B, byte A, NwcXRef? Texture) key =
-            (string.IsNullOrEmpty(name) ? "Default" : name, Byte(look.R), Byte(look.G), Byte(look.B), Byte(1.0 - look.Transparency),
-                MaterialTextureParser.Resolve(look.DiffuseTexturePath, references));
+        var neutral = MaterialParser.NeutralColor;
+        var (r, g, b, a) = look.NoMaterial
+            ? (Byte(neutral.R), Byte(neutral.G), Byte(neutral.B), Byte(neutral.A))
+            : (Byte(look.R), Byte(look.G), Byte(look.B), Byte(1.0 - look.Transparency));
+        (string Name, byte R, byte G, byte B, byte A, NwcXRef? Texture, bool Inferred) key =
+            (string.IsNullOrEmpty(name) ? "Default" : name, r, g, b, a,
+                MaterialTextureParser.Resolve(look.DiffuseTexturePath, references), look.NoMaterial);
         if (!byKey.TryGetValue(key, out var material))
         {
             material = new NwcMaterial
@@ -284,6 +296,7 @@ internal static class ModelGraphReader
                 Name = key.Name,
                 Color = new RgbaColor(key.R / 255f, key.G / 255f, key.B / 255f, key.A / 255f),
                 DiffuseTexture = key.Texture,
+                IsInferred = key.Inferred,
             };
             byKey.Add(key, material);
             materials.Add(material);
@@ -566,8 +579,8 @@ internal static class ModelGraphReader
             var record = records[fragment.Record - 1];
             if (fragment.Bounds != record.Bounds)
             {
-                bool matches = record.IsParametric
-                    ? EnclosesParametricBounds(fragment.Bounds, record.Bounds)
+                bool matches = record.Parametric is { } parametric
+                    ? parametric.MatchesBounds(fragment.Bounds)
                     : record.Indices.Count != 0 && MatchesTriangleBounds(fragment.Bounds, record.Bounds);
                 if (!matches)
                 {
@@ -576,7 +589,7 @@ internal static class ModelGraphReader
             }
 
             // Text records carry the annotation and its bounds. Their glyph triangles are not in the record.
-            if (!compact && record.Text is null && fragment.PrimitiveCount != record.PrimitiveCount)
+            if (!compact && record.Text is null && fragment.PrimitiveCount != (record.Parametric?.StoredPrimitiveCount ?? record.PrimitiveCount))
             {
                 throw Link(k, "primitive count differs from the record's");
             }
@@ -626,15 +639,6 @@ internal static class ModelGraphReader
         int bits = BitConverter.SingleToInt32Bits(value);
         // The signed encodings are reverse-ordered on the negative side of zero.
         return bits < 0 ? (long)int.MinValue - bits : bits;
-    }
-
-    // Parametric primitives may have conservative fragment boxes stored with single-precision rounding.
-    private static bool EnclosesParametricBounds(BoundingBox3d stored, BoundingBox3d actual)
-    {
-        double rounding = Math.Max(actual.Min.Length, actual.Max.Length) * 1e-6;
-        var tolerance = new Vector3d(rounding, rounding, rounding);
-        var enclosing = new BoundingBox3d(stored.Min - tolerance, stored.Max + tolerance);
-        return enclosing.Contains(actual.Min) && enclosing.Contains(actual.Max);
     }
 
     private static InvalidDataException Entry(string segment, NwcDbCacheEntry entry, string rule) =>
