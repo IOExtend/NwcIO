@@ -9,6 +9,7 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 - Override the CLI decompression limits per stream and per file with `--max-decompressed-stream-bytes` and `--max-total-decompressed-bytes` (#310).
 - Read quantised positions in geometry records, and geometry stores written without compression: plain positions, one attribute entry per vertex, and plain strip and corner arrays whose width follows the format version (#310).
 - `NwcWriter.WriteNative` writes point sets with optional per-point colours alongside triangle and line meshes.
+- `NwcWriter.WriteNative` keeps rotations, signed uniform scales and explicit affine mesh placements instead of rejecting them or dropping the matrix.
 
 ### Fixed
 

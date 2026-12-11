@@ -16,7 +16,8 @@ public static class NwcWriter
     /// <summary>
     /// Writes an interoperable 448 cache in feet from owned triangle, line or point meshes with known source units.
     /// Point sets contain no triangle or line topology and may carry one color per point.
-    /// Bake mesh rotation and scale into the vertices before calling. Node properties are written as
+    /// Each mesh keeps its placement: translation, rotation and nonzero uniform scale, or an explicit
+    /// affine matrix with a single-precision linear part. Node properties are written as
     /// display text. The stream must be writable and positioned at the start of a new file.
     /// </summary>
     public static void WriteNative(NwcDocument document, Stream stream)

@@ -222,6 +222,7 @@ PAD8      := one zero int32 if the cursor (from stream start) is 4 mod 8, else n
 - **Segments the reader uses**: `LcOpNwdLogicalHierarchy` (§2.2), `LcOpGuidStore` (§2.3) and `LcOpNwdFragments` (§2.4) are `(0, 0)`; `LcOpNwdGeometry` (§2.5) and `LcOaPartitionProps` (§2.2.1) are `(4, b)`. `LcOpNwdGeometryCompress` is 40 raw bytes and is not decoded. Other entries are listed but not parsed.
 - **Strict path**: a container is read through these segments when section 1 holds exactly one stream, the stream parses as this directory and it names `LcOpNwdLogicalHierarchy`, `LcOpNwdFragments` or `LcOpNwdGeometry`. The original writer's single-section layout uses the lenient path.
 - **Native writer**. `NwcWriter.WriteNative` writes the strict tree, fragments, geometry, GUID and property streams. It writes the standalone partition and file info segments for Navisworks. Its optional `IOExtendNwcSource` stream uses the partition header grammar to carry the source metadata and declare the Revit cache's feet to NwcIO.
+  Mesh placements use class 14 for translation, 15 for rotation, 16 for non-unit uniform scale, and 17 for explicit affine matrices. The writer converts the local vertices and the translation to feet, not the linear basis or scale.
 - **Model API**: `NwcDbCacheEntry.Offset` is the absolute file offset, `Extra` equals `a + b * 2^32`, and `DatabaseName` is the name of the `LcOpDBCache` entry, or `""` when there is none.
 
 ### 2.8 External Reference Table (`XRefJson` / `XRefTable`)

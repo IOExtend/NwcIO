@@ -193,12 +193,6 @@ internal sealed class NativeCacheModelWriter : IDisposable
 
     private void WriteFragment(NwcMesh mesh, int sequence, bool hidden)
     {
-        if (mesh.Transform is { } transform && (transform.Rotation != Quaterniond.Identity || transform.Scale != 1))
-            throw new ArgumentException("Native NWC output requires transforms with rotation and scale baked into the vertices.");
-        Vector3d translation = (mesh.Transform?.Translation ?? Vector3d.Zero) * _feetPerUnit;
-        if (!double.IsFinite(translation.X) || !double.IsFinite(translation.Y) || !double.IsFinite(translation.Z))
-            throw new ArgumentException("A native NWC mesh has a nonfinite translation.");
-
         var (data, bounds, primitiveCount) = NativeCacheGeometryWriter.WriteMesh(mesh, _feetPerUnit);
         double radius = (bounds.Max - bounds.Min).Length / 2;
         if (!float.IsFinite((float)radius))
@@ -211,8 +205,7 @@ internal sealed class NativeCacheModelWriter : IDisposable
         _fragments.Write(hidden ? 6 : 4);
         _fragments.Write(0x2100);
         _fragments.Write(sequence);
-        _fragments.NewObject(14);
-        WriteVector(_fragments, translation);
+        Vector3d translation = WritePose(mesh.Transform);
 
         RgbaColor color = mesh.Material?.Color ?? new RgbaColor(0.7f, 0.7f, 0.7f);
         if (_appearances.TryGetValue(color, out int appearance))
@@ -248,6 +241,56 @@ internal sealed class NativeCacheModelWriter : IDisposable
         _fragments.Write((float)radius);
         _fragments.Write(_recordLengths.Count);
         _fragments.Write(_recordLengths.Count);
+    }
+
+    // The geometry reference stores the same offset as the pose. Only lengths are converted to feet.
+    private Vector3d WritePose(NwcTransform? transform)
+    {
+        if (transform?.Matrix is { } matrix)
+        {
+            if (matrix.Length != 16 || matrix[3] != 0 || matrix[7] != 0 || matrix[11] != 0 || matrix[15] != 1)
+                throw new ArgumentException("Native NWC output requires an affine 4x4 matrix.");
+
+            _fragments.NewObject(17);
+            for (int i = 0; i < 12; i++)
+            {
+                float value = (float)matrix[i];
+                if (!float.IsFinite(value) || (value == 0 && matrix[i] != 0))
+                    throw new ArgumentException("A native NWC pose basis entry is outside the single-precision range.");
+                _fragments.Write(value);
+            }
+            _fragments.Write(1f);
+            return WriteTranslation(new(matrix[12], matrix[13], matrix[14]));
+        }
+
+        var q = transform?.Rotation ?? Quaterniond.Identity;
+        double scale = transform?.Scale ?? 1;
+        if (!double.IsFinite(scale) || scale == 0 ||
+            !double.IsFinite(q.X) || !double.IsFinite(q.Y) || !double.IsFinite(q.Z) || !double.IsFinite(q.W))
+            throw new ArgumentException("Native NWC output requires a finite rotation and a finite nonzero scale.");
+
+        int type = scale != 1 ? 16 : q != Quaterniond.Identity ? 15 : 14;
+        _fragments.NewObject(type);
+        var translation = WriteTranslation(transform?.Translation ?? Vector3d.Zero);
+        if (type != 14)
+        {
+            q = q.Normalized();
+            _fragments.WriteDouble(q.X);
+            _fragments.WriteDouble(q.Y);
+            _fragments.WriteDouble(q.Z);
+            _fragments.WriteDouble(q.W);
+            if (type == 16) _fragments.WriteDouble(scale);
+        }
+        return translation;
+    }
+
+    private Vector3d WriteTranslation(Vector3d translation)
+    {
+        translation *= _feetPerUnit;
+        if (!double.IsFinite(translation.X) || !double.IsFinite(translation.Y) || !double.IsFinite(translation.Z))
+            throw new ArgumentException("A native NWC mesh has a nonfinite translation.");
+        WriteVector(_fragments, translation);
+        return translation;
     }
 
     private NativeCacheSegment WritePartitionProps()

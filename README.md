@@ -175,7 +175,7 @@ For a non-empty disk or open cylinder side, `NwcMesh.RoundGeometry` exposes the 
 
 `NwcWriter.WriteNative(document, stream)` writes an interoperable 448 cache without Autodesk software or an SDK.
 It writes ordered triangles with face normals, line segments and point sets, along with diffuse colours, mesh ownership, the element hierarchy, GUIDs and property display text.
-Set the input document's length unit and each mesh's owning node. Bake rotation and scale into its vertices before writing.
+Set the input document's length unit and each mesh's owning node. Mesh placements can include rotation and nonzero uniform scale (including mirrors), or an explicit affine `Matrix`. The matrix takes precedence over the other pose fields; its linear part is stored as float32.
 Use one topology per mesh. For points, set `IsPointSet = true`, leave both index lists empty and optionally supply one `PointColors` entry per vertex.
 The cache stores local positions in float32 and translations in float64, in feet.
 
