@@ -436,6 +436,51 @@ public class ModelGraphReaderTests
         Assert.Empty(doc.Meshes);
     }
 
+    [Theory]
+    [InlineData(@"C:\Models\North.rev3.rvt")]
+    [InlineData(@"\\server\share\North.rev3.rvt")]
+    [InlineData("/models/North.rev3.rvt")]
+    [InlineData(@"models/archive\North.rev3.rvt")]
+    public void Open_StoredPathGivesAPortableRootNameAndKeepsTheOriginalPath(string source)
+    {
+        var file = NwcContainerWriter.Write([SyntheticNwcFile.PartitionHeader(source, 1, "nwexportrevit")]);
+        var doc = NwcDocument.Open(new MemoryStream(file), fallbackName: "copy.nwc");
+        Assert.Equal("North.rev3", doc.RootNode!.Name);
+        Assert.Equal(source, doc.FileInfo.SourcePath);
+        Assert.Null(doc.GetLoadedPath());
+
+        var noTree = NwcDocument.Open(new MemoryStream(file), new() { BuildSceneTree = false });
+        var assembly = NwcAssembly.Create("Federation", noTree);
+        Assert.Equal("North.rev3", Assert.Single(assembly.RootNode.Children).Name);
+        Assert.Equal(source, noTree.FileInfo.SourcePath);
+    }
+
+    [Fact]
+    public async Task Open_MultiDotFileWithoutSourcePath_RemovesOnlyTheLastExtension()
+    {
+        var bytes = SyntheticNwcFile.Build(null, null, [FormatVectors.R1], [120]);
+        string name = $"Model_{Guid.NewGuid():N}.rev2";
+        string path = Path.Combine(Path.GetTempPath(), name + ".nwc");
+        try
+        {
+            await File.WriteAllBytesAsync(path, bytes);
+            var sync = NwcDocument.Open(path);
+            var asyncDoc = await NwcDocument.OpenAsync(path);
+            Assert.Equal(name, sync.RootNode!.Name);
+            Assert.Equal(name, asyncDoc.RootNode!.Name);
+            Assert.Equal(Path.GetFullPath(path), asyncDoc.GetLoadedPath());
+            var noTree = NwcDocument.Open(path, new() { BuildSceneTree = false });
+            Assert.Equal(name, Assert.Single(NwcAssembly.Create("Fed", noTree).RootNode.Children).Name);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+
+        var streamed = await NwcDocument.OpenAsync(new MemoryStream(bytes), fallbackName: @"models\" + name + ".nwc");
+        Assert.Equal(name, streamed.RootNode!.Name);
+    }
+
     [Fact]
     public void Open_PrefixedDirectoryNames_OpensLikeCache()
     {

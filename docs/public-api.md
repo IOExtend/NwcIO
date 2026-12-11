@@ -32,6 +32,9 @@ The supported surface is the `NwcIO` and `NwcIO.Model.*` namespaces listed here 
 
 `NwcDocument.GetLoadedPath()` returns the full path of a document opened by filename. It returns `null` for
 documents opened from a stream or created in memory. `NwcFileInfo.SourcePath` is the source path stored in the file.
+When a tree root needs a display name, the reader uses the stored source filename, falling back to the opened
+filename or the stream's `fallbackName`. Both `/` and `\` separate directories on all platforms. Only the final
+extension is removed, so `Tower.rev2.nwc` gives `Tower.rev2`. Explicitly stored tree names are unchanged.
 
 `NwcReaderOptions.MaxExpandedPropertyReferences` caps the total references to property records and tabs across
 all node occurrences in a DbCache scene tree. The default is 134,217,728. Set a positive `int` to change the limit.
