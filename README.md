@@ -168,6 +168,8 @@ Reads binary Navisworks Cache (`.nwc`), Navisworks Document (`.nwd`), and Navisw
 - The container reader scans seekable inputs in blocks with 64-bit offsets. Non-seekable inputs are spooled to a temporary file. Set `NwcReaderOptions.KeepStreamCatalog = false` to inflate payloads on demand during parsing and release them as the parsers finish with them. The lenient mesh parser still builds a combined geometry buffer.
 - Writing native `.nwd` files is not supported (export targets `.nwc`, open standards: IFC, GLB, OBJ, JSON, HTML, BCF, and Navisworks XML exchange).
 
+For a non-empty disk or open cylinder side, `NwcMesh.RoundGeometry` exposes the source centers, radial basis vectors and radius in mesh-local coordinates alongside the triangles. Instances sharing a geometry record share these parameters. Use each mesh's `Transform` for world placement.
+
 ### Writer limitations
 
 `NwcWriter.WriteNative(document, stream)` writes an interoperable 448 cache without Autodesk software or an SDK.
