@@ -473,6 +473,32 @@ public sealed class NwcSceneReaderTests
         Assert.Equal((SceneSeverity.Warning, "line-colour-mixed"), result.Diagnostics.Select(d => (d.Severity, d.Code)).Single());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Read_SparseLinesScaleOnlyTheirOwnVerticesInFirstUseOrder(bool withTriangles)
+    {
+        var mesh = new NwcMesh
+        {
+            Id = 0,
+            Vertices = [new(1, 0, 0), new(0, 1, 0), new(0, 0, 0), new(0, 0, 1)],
+            Indices = withTriangles ? [0, 1, 2] : [],
+            LineIndices = [3, 0, 0, 1, 1, 3],
+        };
+
+        var doc = SceneOf(mesh).Document;
+        var lines = Assert.Single(doc.Geometries, g => g.Topology == SceneTopology.Lines);
+        Assert.Equal([new Vector3d(0, 0, 0.3048), new(0.3048, 0, 0), new(0, 0.3048, 0)], lines.Vertices);
+        Assert.Equal([0, 1, 1, 2, 2, 0], lines.Indices);
+        if (withTriangles)
+        {
+            var triangles = doc.Geometries[0];
+            Assert.Equal(SceneTopology.Triangles, triangles.Topology);
+            Assert.Equal([lines.Vertices[1], lines.Vertices[2], Vector3d.Zero, lines.Vertices[0]], triangles.Vertices);
+            Assert.Equal([0, 1, 2], triangles.Indices);
+        }
+    }
+
     private const int MaxLineColourGroups = 64;   // NwcSceneReader.MaxLineColourGroups
 
     [Fact]
@@ -585,6 +611,25 @@ public sealed class NwcSceneReaderTests
             Normals = [new(0, 0, 1), new(0, 0, 1), new(0, 0, 1), NwcIO.Model.Vector3d.Zero]
         };
         Assert.Equal(new Vector3d(0, 0, 1), SceneOf(mesh).Document.Geometries[0].Normals![3]);
+    }
+
+    [Fact]
+    public void Read_MissingNormalAccumulatesEveryIncidentFaceWithoutChangingStoredNormals()
+    {
+        var mesh = new NwcMesh
+        {
+            Id = 0,
+            Vertices = [new(0, 0, 0), new(1, 0, 0), new(0, 1, 0), new(0, 0, 2)],
+            Indices = [0, 1, 2, 0, 3, 1],
+            Normals = [new(0, 0, 0), new(0, 0, -1), new(0, 0, 0), new(0, 1, 0)],
+        };
+
+        var normals = Assert.Single(SceneOf(mesh).Document.Geometries).Normals!;
+        AssertNear(new Vector3d(0, 2, 1) / Math.Sqrt(5), normals[0]);
+        Assert.Equal(new Vector3d(0, 0, -1), normals[1]);
+        Assert.Equal(new Vector3d(0, 0, 1), normals[2]);
+        Assert.Equal(new Vector3d(0, 1, 0), normals[3]);
+        Assert.Equal(NwcIO.Model.Vector3d.Zero, mesh.Normals[0]);
     }
 
     // A Revit-loader document whose root holds one leaf carrying the mesh.

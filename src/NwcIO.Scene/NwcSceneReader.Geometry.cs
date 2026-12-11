@@ -112,21 +112,27 @@ public static partial class NwcSceneReader
     // One point geometry for a point set. Other meshes get their triangles, then one line geometry per segment colour.
     private static List<(int Id, RgbaColor? Color)> AddGeometries(SceneDocument scene, NwcMesh mesh, object key, double metresPerUnit, List<SceneDiagnostic> diagnostics)
     {
-        var result = new List<(int Id, RgbaColor? Color)>();
-        Vector3d[] vertices = [.. mesh.Vertices.Select(v => new Vector3d(v.X * metresPerUnit, v.Y * metresPerUnit, v.Z * metresPerUnit))];
-        if (mesh.IsPointSet && vertices.Length > 0)
+        var result = new List<(int Id, RgbaColor? Color)>(1);
+        Vector3d[]? vertices = null;
+        bool points = mesh.IsPointSet && mesh.Vertices.Count > 0;
+        if (points || mesh.Indices.Count > 0)
         {
+            vertices = new Vector3d[mesh.Vertices.Count];
+            for (int i = 0; i < vertices.Length; i++)
+            {
+                vertices[i] = InMetres(mesh.Vertices[i], metresPerUnit);
+            }
+
             int id = scene.Geometries.Count + 1;
-            scene.Geometries.Add(new SceneGeometry { Id = id, Topology = SceneTopology.Points, Vertices = vertices });
+            scene.Geometries.Add(points
+                ? new SceneGeometry { Id = id, Topology = SceneTopology.Points, Vertices = vertices }
+                : new SceneGeometry { Id = id, Topology = SceneTopology.Triangles, Vertices = vertices, Indices = mesh.Indices, Normals = Normals(mesh) });
             result.Add((id, null));
-            return result;
         }
 
-        if (mesh.Indices.Count > 0)
+        if (points || mesh.LineIndices.Count == 0)
         {
-            int id = scene.Geometries.Count + 1;
-            scene.Geometries.Add(new SceneGeometry { Id = id, Topology = SceneTopology.Triangles, Vertices = vertices, Indices = mesh.Indices, Normals = Normals(mesh) });
-            result.Add((id, null));
+            return result;
         }
 
         // Segments go to the group of their colour when both ends share it; a segment whose ends differ goes to the null group,
@@ -181,7 +187,8 @@ public static partial class NwcSceneReader
                 {
                     local = group.Vertices.Count;
                     group.Local.Add(v, local);
-                    group.Vertices.Add(vertices[v]);
+                    // A line-only record needs no intermediate array of all source positions.
+                    group.Vertices.Add(vertices is null ? InMetres(mesh.Vertices[v], metresPerUnit) : vertices[v]);
                 }
 
                 group.Indices.Add(local);
@@ -210,6 +217,9 @@ public static partial class NwcSceneReader
         return result;
     }
 
+    private static Vector3d InMetres(NwcIO.Model.Vector3d v, double metresPerUnit) =>
+        new(v.X * metresPerUnit, v.Y * metresPerUnit, v.Z * metresPerUnit);
+
     // The stored normals with each (0,0,0) replaced by the area-weighted average of the incident triangles' normals; null without stored normals.
     private static Vector3d[]? Normals(NwcMesh mesh)
     {
@@ -218,30 +228,47 @@ public static partial class NwcSceneReader
             return null;
         }
 
-        Vector3d[] normals = [.. stored.Select(n => new Vector3d(n.X, n.Y, n.Z))];
-        if (!normals.Contains(Vector3d.Zero))
+        var normals = new Vector3d[stored.Count];
+        bool missing = false;
+        for (int i = 0; i < normals.Length; i++)
+        {
+            var n = stored[i];
+            normals[i] = new Vector3d(n.X, n.Y, n.Z);
+            missing |= n == NwcIO.Model.Vector3d.Zero;
+        }
+
+        if (!missing)
         {
             return normals;
         }
 
-        var sums = new Vector3d[normals.Length];   // a cross product's length is twice the triangle's area
+        // Only missing normals need sums. Accumulate in their output slots and use the unchanged
+        // source to distinguish a partial sum from a stored normal shared by several triangles.
         for (int i = 0; i + 2 < mesh.Indices.Count; i += 3)
         {
             int a = mesh.Indices[i], b = mesh.Indices[i + 1], c = mesh.Indices[i + 2];
+            bool needA = stored[a] == NwcIO.Model.Vector3d.Zero;
+            bool needB = stored[b] == NwcIO.Model.Vector3d.Zero;
+            bool needC = stored[c] == NwcIO.Model.Vector3d.Zero;
+            if (!needA && !needB && !needC)
+            {
+                continue;
+            }
+
             var p = mesh.Vertices[a];
-            var n = Vector3d.Cross(
-                new Vector3d(mesh.Vertices[b].X - p.X, mesh.Vertices[b].Y - p.Y, mesh.Vertices[b].Z - p.Z),
-                new Vector3d(mesh.Vertices[c].X - p.X, mesh.Vertices[c].Y - p.Y, mesh.Vertices[c].Z - p.Z));
-            sums[a] += n;
-            sums[b] += n;
-            sums[c] += n;
+            var q = mesh.Vertices[b];
+            var r = mesh.Vertices[c];
+            var n = Vector3d.Cross(new(q.X - p.X, q.Y - p.Y, q.Z - p.Z), new(r.X - p.X, r.Y - p.Y, r.Z - p.Z));
+            if (needA) normals[a] += n;
+            if (needB) normals[b] += n;
+            if (needC) normals[c] += n;
         }
 
         for (int i = 0; i < normals.Length; i++)
         {
-            if (normals[i] == Vector3d.Zero && sums[i].Length is > 0 and var length)
+            if (stored[i] == NwcIO.Model.Vector3d.Zero)
             {
-                normals[i] = sums[i] / length;
+                normals[i] = normals[i].Length is > 0 and var length ? normals[i] / length : Vector3d.Zero;
             }
         }
 
