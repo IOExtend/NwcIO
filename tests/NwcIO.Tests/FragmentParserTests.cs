@@ -122,11 +122,14 @@ public class FragmentParserTests
     public void Read_AppearanceWithExtraSlot_ReadsLikeF1(string variant) =>
         Assert.Equal(FragmentParser.Read(FormatVectors.F1), FragmentParser.Read(BuildF1(variant)));
 
+    // Bit 64 adds one override word after the asset slot, whatever its value; without bit 64 the same word is rejected.
     [Theory]
     [InlineData(0x61, true, 0)]
     [InlineData(0x61, false, 0)]
     [InlineData(0x61, false, 1)]
+    [InlineData(0x61, true, 2)]
     [InlineData(0x71, true, 0)]
+    [InlineData(0x71, false, 7)]
     public void Read_AppearanceWithMaterialAsset_ConsumesTrailingWord(int flags, bool useSharedAsset, int trailer)
     {
         var shared = new LcGraphWriter().Int(3).Null().Null();
@@ -136,8 +139,61 @@ public class FragmentParserTests
 
         string variant = useSharedAsset ? "sharedAsset" : "extra185";
         Assert.Equal(FragmentParser.Read(FormatVectors.F1), FragmentParser.Read(BuildF1(variant, flags, trailer), table));
-        Assert.Throws<InvalidDataException>(() => FragmentParser.Read(BuildF1(variant, flags, appearanceTrailer: 2), table));
+        Assert.Throws<InvalidDataException>(() => FragmentParser.Read(BuildF1(variant, 0x21, overrides: [2]), table));
     }
+
+    // One override word for each of the bits 64, 2 and 4, and one more for bit 8 from format version 405 (for bit 2 before).
+    [Theory]
+    [InlineData(0x21, null, 0)]
+    [InlineData(0x61, null, 1)]
+    [InlineData(0x71, null, 1)]
+    [InlineData(0x41, null, 1)]
+    [InlineData(0x29, 448, 1)]
+    [InlineData(0x29, 405, 1)]
+    [InlineData(0x29, 404, 0)]
+    [InlineData(0x23, 448, 1)]
+    [InlineData(0x23, 404, 2)]
+    [InlineData(0x25, 448, 1)]
+    [InlineData(0x27, 448, 2)]
+    [InlineData(0x2F, 448, 3)]
+    [InlineData(0x2F, 404, 3)]
+    [InlineData(0x6F, 448, 4)]
+    [InlineData(0x6F, null, 4)]
+    [InlineData(0x0B, 404, 2)]
+    public void Read_AppearanceOverrideWords_FollowTheFlags(int flags, int? version, int words)
+    {
+        string? variant = (flags & 32) != 0 ? "extra185" : null;
+        int[] overrides = [.. Enumerable.Range(0, words).Select(i => (i * 0x01010101) + 7)];
+
+        Assert.Equal(FragmentParser.Read(FormatVectors.F1),
+            FragmentParser.Read(BuildF1(variant, flags, overrides: overrides), formatVersion: version));
+        Assert.Throws<InvalidDataException>(() =>
+            FragmentParser.Read(BuildF1(variant, flags, overrides: [.. overrides, 7]), formatVersion: version));
+    }
+
+    // Without bit 1 the appearance writes no class-54 object; the look keeps its asset slot and is marked as having no material.
+    [Theory]
+    [InlineData(0x00)]
+    [InlineData(0x20)]
+    [InlineData(0x40)]
+    public void Read_AppearanceWithoutMaterialBit_HasNoMaterial(int flags)
+    {
+        string? variant = (flags & 32) != 0 ? "extra185" : null;
+        int[] overrides = (flags & 64) != 0 ? [3] : [];
+        var noMaterial = new FragmentLook(0, 0, 0, 0, NoMaterial: true);
+
+        Assert.Equal(FragmentParser.Read(FormatVectors.F1).Select(f => f with { Look = noMaterial }),
+            FragmentParser.Read(BuildF1(variant, flags, overrides: overrides)));
+    }
+
+    // When both rules fail, the error is the one from the rule that read further into the stream.
+    [Fact]
+    public void Read_FlagRuleReachesFurther_ReportsItsError()
+        => AssertRule("geometry box value is not finite", BuildF1("extra185nanBox", 0x23, overrides: [7]));
+
+    [Fact]
+    public void Read_EarlierRuleReachesFurther_ReportsItsError()
+        => AssertRule("geometry box value is not finite", BuildF1("extra185nanBox", appearanceFlags: 0x61, appearanceTrailer: null));
 
     [Fact]
     public void Read_Appearance61WithoutTrailingWord_PreservesFragments()
@@ -206,8 +262,15 @@ public class FragmentParserTests
 
     // The F1 layout documented in FormatVectors; a variant changes the shared class 55 or fragment 1 as its row says.
     private static byte[] BuildF1(string? variant = null, int? appearanceFlags = null, int? appearanceTrailer = 0,
-        bool inlineGeometryMarker = false, bool newSecondAppearance = false)
+        bool inlineGeometryMarker = false, bool newSecondAppearance = false, int[]? overrides = null)
     {
+        bool nanBox = variant?.EndsWith("nanBox", StringComparison.Ordinal) == true;
+        if (nanBox)
+        {
+            variant = variant![..^"nanBox".Length];
+            variant = variant.Length == 0 ? null : variant;
+        }
+
         var w = new LcGraphWriter();
         w.Int(2);
         w.New(13);
@@ -222,7 +285,7 @@ public class FragmentParserTests
         }
         else
         {
-            Appearance(w, variant, appearanceFlags, appearanceTrailer);
+            Appearance(w, variant, appearanceFlags, appearanceTrailer, overrides);
         }
         if (inlineGeometryMarker)
         {
@@ -230,7 +293,7 @@ public class FragmentParserTests
         }
 
         int geometry = w.New(93);
-        w.Float(0).Float(0).Float(0).Float(1).Float(1).Float(0);
+        w.Float(nanBox ? float.NaN : 0).Float(0).Float(0).Float(1).Float(1).Float(0);
         w.Double(0.5).Double(0.5).Double(0);
         w.Float(0).Int(7).Int(1);
 
@@ -259,7 +322,7 @@ public class FragmentParserTests
         else if (newSecondAppearance)
         {
             w.New(55);
-            Appearance(w, variant, appearanceFlags, appearanceTrailer);
+            Appearance(w, variant, appearanceFlags, appearanceTrailer, overrides);
         }
         else
         {
@@ -270,20 +333,25 @@ public class FragmentParserTests
         return w.ToArray();
     }
 
-    // Class-55 body: [flags][ptr 54], then [ptr 185 or null] when flags & 32.
-    private static void Appearance(LcGraphWriter w, string? variant, int? appearanceFlags, int? appearanceTrailer)
+    // Class-55 body: [flags][ptr 54], then [ptr 185 or null] when flags & 32. Non-null overrides replace the trailing word, and the
+    // class-54 object is then written only for flags & 1.
+    private static void Appearance(LcGraphWriter w, string? variant, int? appearanceFlags, int? appearanceTrailer, int[]? overrides = null)
     {
-        w.Int(appearanceFlags ?? (variant is "extra182" or "bad182Type" or "extra185" or "extraNull" ? 33 : 1));
+        int flags = appearanceFlags ?? (variant is "extra182" or "bad182Type" or "extra185" or "extraNull" ? 33 : 1);
+        w.Int(flags);
         if (variant == "materialNull")
         {
             w.Null();
             return;
         }
 
-        w.New(54);
-        for (int i = 0; i < 14; i++)
+        if (overrides is null || (flags & 1) != 0)
         {
-            w.Int(0);
+            w.New(54);
+            for (int i = 0; i < 14; i++)
+            {
+                w.Int(0);
+            }
         }
 
         if (variant == "sharedAsset")
@@ -304,7 +372,14 @@ public class FragmentParserTests
             w.Null();
         }
 
-        if (appearanceFlags is 0x61 or 0x71 && appearanceTrailer is int trailer)
+        if (overrides is not null)
+        {
+            foreach (int word in overrides)
+            {
+                w.Int(word);
+            }
+        }
+        else if (appearanceFlags is 0x61 or 0x71 && appearanceTrailer is int trailer)
         {
             w.Int(trailer);
         }
