@@ -703,6 +703,55 @@ public class MeshParserTests
         Assert.Same(first, mesh.Transform);
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task Open_MultiChunkToc_KeepsRecordsBeforeAcrossAndAfterSplits(bool keepCatalog, bool asynchronous)
+    {
+        byte[] first = TrailerRecord(0, 17, [0, 1, 2], "First");
+        byte[] middle = TrailerRecord(1, 42, [0, 2, 1], "Middle");
+        byte[] last = TrailerRecord(2, 8, [1, 2, 0], "Last");
+        // The middle record crosses chunk boundaries in its header, a position and the name.
+        byte[] a = [.. first, .. middle[..7]];
+        byte[] b = middle[7..39];
+        byte[] c = middle[39..^4];
+        byte[] d = [.. middle[^4..], .. last];
+        byte[] toc = Int32Bytes(3, 4, a.Length, b.Length, c.Length, d.Length, first.Length, middle.Length, int.MaxValue);
+        using var stream = new MemoryStream(NwcContainerWriter.Write([a, b, c, d, toc]));
+        var options = new NwcReaderOptions { KeepStreamCatalog = keepCatalog };
+
+        var doc = asynchronous ? await NwcDocument.OpenAsync(stream, options) : NwcDocument.Open(stream, options);
+
+        Assert.Equal([17, 42, 8], doc.Meshes.Select(m => m.Id));
+        Assert.Equal(["First", "Middle", "Last"], doc.Meshes.Select(m => m.Name));
+        Assert.Equal([0, 2, 1], doc.Meshes[1].Indices);
+        Assert.Equal(new Vector3d(1, 0, 0), doc.Meshes[1].Vertices[1]);
+        Assert.Equal([1, 2, 0], doc.Meshes[2].Indices);
+        Assert.DoesNotContain(doc.Diagnostics, d => d.Code == "meshes-skipped");
+    }
+
+    [Fact]
+    public void Parse_TocSkipAcrossChunks_KeepsTheNextRecordAndItsTransform()
+    {
+        byte[] skipped = Int32Bytes(0, 94, 0, 60, 100, 0, 0, 0);
+        byte[] triangle = TrailerRecord(1, 12, [0, 2, 1], "Placed");
+        byte[] a = skipped[..20];
+        byte[] b = [.. skipped[20..], .. triangle];
+        byte[] toc = Int32Bytes(2, 2, a.Length, b.Length, skipped.Length, triangle.Length);
+        var container = NwcContainerReader.Read(NwcContainerWriter.Write([a, b, toc]));
+        container.Streams[2].Kind = NwcStreamKind.Toc;
+        var placement = new NwcTransform { Id = 99, Translation = new(7, 0, 0) };
+
+        var meshes = MeshParser.Parse(container, [placement], MeshParser.MaxPlausibleVertices, [-1, 0], out int skippedRecords);
+
+        Assert.Equal(1, skippedRecords);
+        var mesh = Assert.Single(meshes);
+        Assert.Equal("Placed", mesh.Name);
+        Assert.Equal(new Vector3d(8, 0, 0), mesh.GetWorldVertices()[1]);
+    }
+
     [Fact]
     public void Parse_TrailerIds_PreserveZeroAndMakeDuplicatesUnique()
     {

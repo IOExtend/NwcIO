@@ -132,12 +132,6 @@ internal static class MeshParser
             return 0;
         }
 
-        var recordLengths = new int[recordCount];
-        for (int r = 0; r < recordCount; r++)
-        {
-            recordLengths[r] = BinaryPrimitives.ReadInt32LittleEndian(tocData.AsSpan(tocOffset + 4 * r));
-        }
-
         // Locate geometry chunks: the chunkCount streams preceding the TOC in Section 0
         int startChunkIdx = tocStream.Index - chunkCount;
         if (startChunkIdx < 0)
@@ -147,57 +141,35 @@ internal static class MeshParser
 
         int endChunkIdx = Math.Min(container.Streams.Count, startChunkIdx + chunkCount);
 
-        int totalBytes = 0;
+        long remaining = 0;
         for (int i = startChunkIdx; i < endChunkIdx; i++)
         {
-            var chunkLength = container.Streams[i].DecompressedLength;
-            if (chunkLength > int.MaxValue - totalBytes)
-            {
-                return 0;
-            }
-
-            totalBytes += chunkLength;
+            remaining += container.Streams[i].DecompressedLength;
         }
 
-        if (totalBytes == 0)
-        {
-            return 0;
-        }
-
-        var combined = new byte[totalBytes];
-        int copyPos = 0;
-        for (int i = startChunkIdx; i < endChunkIdx; i++)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var data = await container.Streams[i].GetDataAsync().ConfigureAwait(false);
-            Buffer.BlockCopy(data, 0, combined, copyPos, data.Length);
-            copyPos += data.Length;
-        }
-
-        int curPos = 0;
+        var reader = new GeometryChunkReader(container.Streams, startChunkIdx);
         var usedIds = new MeshIdAllocator();
-        for (int r = 0; r < recordCount; r++)
+        for (int r = 0; r < recordCount && remaining > 0; r++)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            int rLen = recordLengths[r];
-            if (rLen < 0)
+            // A final record may declare trailing bytes absent from the geometry chunks.
+            int declared = BinaryPrimitives.ReadInt32LittleEndian(tocData.AsSpan(tocOffset + 4 * r));
+            int rLen = (int)Math.Min(declared, remaining);
+            if (rLen < 0 || rLen > Array.MaxLength)
             {
                 break;
             }
 
-            // A final record may declare trailing bytes absent from the geometry chunks.
-            // Bound both header and vertex reads by the bytes actually available.
-            rLen = Math.Min(rLen, combined.Length - curPos);
-
+            var record = await reader.ReadAsync(rLen, cancellationToken).ConfigureAwait(false);
+            remaining -= rLen;
             if (rLen >= 24)
             {
-                int recTag = BinaryPrimitives.ReadInt32LittleEndian(combined.AsSpan(curPos + 4));
-                int subTag = BinaryPrimitives.ReadInt32LittleEndian(combined.AsSpan(curPos + 12));
+                int recTag = BinaryPrimitives.ReadInt32LittleEndian(record.AsSpan(4));
+                int subTag = BinaryPrimitives.ReadInt32LittleEndian(record.AsSpan(12));
 
                 if ((recTag is 94 or 95) && subTag == 60)
                 {
-                    int p1 = BinaryPrimitives.ReadInt32LittleEndian(combined.AsSpan(curPos + 16));
-                    int p2 = BinaryPrimitives.ReadInt32LittleEndian(combined.AsSpan(curPos + 20));
+                    int p1 = BinaryPrimitives.ReadInt32LittleEndian(record.AsSpan(16));
+                    int p2 = BinaryPrimitives.ReadInt32LittleEndian(record.AsSpan(20));
 
                     int vCount = -1;
                     if (p2 > 0 && p2 % 3 == 0 && p2 / 3 <= (rLen - 24) / 12)
@@ -213,10 +185,9 @@ internal static class MeshParser
                     int minVertices = lines ? 2 : MinMeshVertices;
                     if (vCount >= minVertices && vCount <= maxVertices)
                     {
-                        int recId = BinaryPrimitives.ReadInt32LittleEndian(combined.AsSpan(curPos));
                         // Ids and transforms follow record order, not the count of accepted meshes: a skipped
                         // record must not shift the placement of the records after it.
-                        var mesh = TryBuildMesh(combined, curPos, curPos + 24, vCount, recId, rLen, r, lines, usedIds);
+                        var mesh = TryBuildMesh(record.Array!, record.Offset, record.Offset + 24, vCount, rLen, r, lines, usedIds);
                         if (mesh is not null)
                         {
                             AssignTransform(mesh, r, transforms, transformIndices);
@@ -234,8 +205,6 @@ internal static class MeshParser
                     }
                 }
             }
-
-            curPos += rLen;
         }
 
         return skippedRecords;
@@ -283,7 +252,7 @@ internal static class MeshParser
                     continue;
                 }
 
-                var mesh = TryBuildMesh(data, i, i + 16, vCount, 0, 0, meshes.Count, lines);
+                var mesh = TryBuildMesh(data, i, i + 16, vCount, 0, meshes.Count, lines);
                 if (mesh is not null)
                 {
                     AssignTransform(mesh, meshes.Count, transforms, transformIndices);
@@ -335,7 +304,6 @@ internal static class MeshParser
         int recordOffset,
         int vertexOffset,
         int vertexCount,
-        int storedId,
         int recordLength,
         int meshId,
         bool lines,
@@ -375,18 +343,21 @@ internal static class MeshParser
             if (z > maxZ) maxZ = z;
         }
 
-        int id = meshId;
-        string name = $"Mesh_{meshId}";
-        IReadOnlyList<int> indices = lines ? [] : BuildStripIndices(vertexCount);
+        int id;
+        string name;
+        IReadOnlyList<int> indices;
 
-        // The writer's own records append the exact triangle indices and the mesh name after the positions.
-        // Real Navisworks records have no such trailer, so anything that does not validate keeps the strip.
+        // Only build the fallback strip if the writer's exact indices are absent or invalid.
         if (!lines && recordLength > 0 &&
-            TryReadMeshTrailer(buffer, recordOffset, recordLength, vertexCount, storedId, out var trailerId, out var trailerIndices, out var trailerName))
+            TryReadMeshTrailer(buffer, recordOffset, recordLength, vertexCount, out id, out indices, out var trailerName))
         {
-            id = trailerId;
             name = SanitizeMeshName(trailerName, id);
-            indices = trailerIndices;
+        }
+        else
+        {
+            id = meshId;
+            name = $"Mesh_{meshId}";
+            indices = lines ? [] : BuildStripIndices(vertexCount);
         }
 
         // A merged document can repeat ids. Keep the first occurrence exact and give later duplicates a
@@ -412,12 +383,11 @@ internal static class MeshParser
         int recordOffset,
         int recordLength,
         int vertexCount,
-        int storedId,
         out int id,
         out IReadOnlyList<int> indices,
         out string? name)
     {
-        id = storedId;
+        id = 0;
         indices = [];
         name = null;
 
