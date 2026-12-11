@@ -33,24 +33,36 @@ public sealed class JsonExportTests
         parent.Children.Add(child);
         parent.Properties.Add(new NwcPropertyRecord
         {
-            FirstInt = 1, Tag = 52, Name = "Line Number", Class = "Piping",
-            ValueType = 4, Value = "P-101",
+            FirstInt = 1,
+            Tag = 52,
+            Name = "Line Number",
+            Class = "Piping",
+            ValueType = 4,
+            Value = "P-101",
         });
 
         var first = new NwcMesh
         {
-            Id = 10, Name = "Mesh_10", Node = child,
-            Vertices = [new(0, 0, 0), new(1, 0, 0), new(0, 1, 0)], Indices = [0, 1, 2],
+            Id = 10,
+            Name = "Mesh_10",
+            Node = child,
+            Vertices = [new(0, 0, 0), new(1, 0, 0), new(0, 1, 0)],
+            Indices = [0, 1, 2],
         };
         var second = new NwcMesh
         {
-            Id = 11, Name = "Mesh_11", Node = child,
-            Vertices = [new(0, 0, 1), new(1, 0, 1), new(0, 1, 1)], Indices = [0, 1, 2],
+            Id = 11,
+            Name = "Mesh_11",
+            Node = child,
+            Vertices = [new(0, 0, 1), new(1, 0, 1), new(0, 1, 1)],
+            Indices = [0, 1, 2],
         };
         var unlinked = new NwcMesh
         {
-            Id = 12, Name = "Mesh_12",
-            Vertices = [new(0, 0, 2), new(1, 0, 2), new(0, 1, 2)], Indices = [0, 1, 2],
+            Id = 12,
+            Name = "Mesh_12",
+            Vertices = [new(0, 0, 2), new(1, 0, 2), new(0, 1, 2)],
+            Indices = [0, 1, 2],
         };
         child.Mesh = first;
         child.Meshes.AddRange([first, second]);
