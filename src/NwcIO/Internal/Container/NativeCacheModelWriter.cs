@@ -109,11 +109,13 @@ internal sealed class NativeCacheModelWriter : IDisposable
         bool hasMeshes = meshes.Any();
         bool isGroup = !hasMeshes || node.Children.Count != 0;
         Guid? guid = node.ElementGuid;
+        bool needsIfcParameter = false;
         if (node.IfcGlobalId is { } ifc)
         {
             if (!IfcGuid.TryFromIfcGuid(ifc, out Guid parsed))
                 throw new ArgumentException("A native NWC element has an invalid IFC GlobalId.");
-            guid = parsed;
+            guid ??= parsed;
+            needsIfcParameter = guid != parsed;
         }
         int element = 0;
         if (guid is Guid value)
@@ -124,14 +126,15 @@ internal sealed class NativeCacheModelWriter : IDisposable
 
         int seq = ++_sequence;
         if (node.IsHidden) _hiddenNodes.Add(seq);
-        var properties = node.Properties.Where(IsModelProperty).GroupBy(property => property.Class).ToArray();
+        var properties = ModelProperties(node, needsIfcParameter)
+            .GroupBy(property => (property.Class, Tab: property.TabInternalName ?? property.Class)).ToArray();
         var id = node.Properties.FirstOrDefault(property => property.Class == "Revit" && property.Name == "Element ID");
         bool hasId = int.TryParse(id?.Value, NumberStyles.None, CultureInfo.InvariantCulture, out int elementId) && elementId > 0;
         WriteNodeHeader(isGroup, node.Name, node.Class, element, properties.Length + (hasId ? 1 : 0), node.IsHidden);
         foreach (var group in properties)
         {
             _hierarchy.Write(0);
-            WritePropertyTab(group.Key, group);
+            WritePropertyTab(group.Key.Class, group.Key.Tab, group);
             _propertyCount++;
         }
 
@@ -174,17 +177,18 @@ internal sealed class NativeCacheModelWriter : IDisposable
         _hierarchy.Write(propertyCount);
     }
 
-    private void WritePropertyTab(string name, IEnumerable<NwcPropertyRecord> properties)
+    private void WritePropertyTab(string name, string internalName, IEnumerable<NwcPropertyRecord> properties)
     {
         _properties.NewObject(86);
         _properties.WriteText(null);
-        WriteName(_properties, name, name);
+        WriteName(_properties, name, internalName);
         _properties.Write(0x01000000);
         _properties.Write(properties.Count());
         foreach (var property in properties)
         {
             WriteName(_properties, property.Name, property.InternalName ?? property.Name);
-            _properties.Write(4);
+            // A type-9 identifier is not a type-4 Revit IFC_GUID override.
+            _properties.Write(property.ValueType == 9 ? 9 : 4);
             _properties.WriteText(property.Value ?? property.IntValue?.ToString(CultureInfo.InvariantCulture)
                 ?? property.DoubleValue?.ToString("R", CultureInfo.InvariantCulture));
         }
@@ -405,7 +409,57 @@ internal sealed class NativeCacheModelWriter : IDisposable
         return nodes;
     }
 
-    private static bool IsModelProperty(NwcPropertyRecord property) => property.Class != LegacyMeshLink;
+    // ElementGuid belongs to the GUID table. A distinct Revit IFC_GUID and an imported IFC object's
+    // GlobalId belong to different tabs, even when the file uses the same display name for both.
+    private static IEnumerable<NwcPropertyRecord> ModelProperties(NwcNode node, bool needsIfcParameter)
+    {
+        string? sourceId = node.SourceIfcGlobalId;
+        if (sourceId is not null && !IfcGuid.TryFromIfcGuid(sourceId, out _))
+            throw new ArgumentException("A native NWC node has an invalid source IFC GlobalId.");
+
+        foreach (var property in node.Properties)
+        {
+            if (property.Class == LegacyMeshLink) continue;
+
+            string tab = property.TabInternalName ?? property.Class;
+            string key = property.InternalName ?? property.Name;
+            if (tab == "LcRevitData_Element" && key == "lcldrevit_parameter_-1019000" &&
+                property.ValueType != 9 && node.IfcGlobalId is { } ifc)
+            {
+                if (property.Value != ifc && (needsIfcParameter || property.Value is { } text && IfcGuid.TryFromIfcGuid(text, out _)))
+                    throw new ArgumentException("The native NWC element's IFC GlobalId conflicts with its IFC_GUID parameter.");
+                needsIfcParameter = false;
+            }
+            if (node.SourceIfcGlobalId is not null && tab == "lcatfconsumer_Element_tab" &&
+                key is "lcatfconsumer_parameter_GlobalId" or "lcatfconsumer_parameter_IfcGUID" &&
+                property.Value is { } value && IfcGuid.TryFromIfcGuid(value, out _))
+            {
+                if (value != node.SourceIfcGlobalId)
+                    throw new ArgumentException("The native NWC node's source IFC GlobalId conflicts with its imported element properties.");
+                sourceId = null;
+            }
+            yield return property;
+        }
+
+        // These identities survive ReadPropertyRecords = false. Restore their native representation
+        // without adding records to the caller's node or duplicating existing parameters.
+        if (needsIfcParameter)
+            yield return IdentityProperty("LcRevitData_Element", "IFC_GUID", "lcldrevit_parameter_-1019000", node.IfcGlobalId!);
+        if (sourceId is not null)
+            yield return IdentityProperty("lcatfconsumer_Element_tab", "GlobalId", "lcatfconsumer_parameter_GlobalId", sourceId);
+    }
+
+    private static NwcPropertyRecord IdentityProperty(string tab, string name, string key, string value) => new()
+    {
+        FirstInt = 0,
+        Tag = 52,
+        Class = "Element",
+        TabInternalName = tab,
+        Name = name,
+        InternalName = key,
+        ValueType = 4,
+        Value = value,
+    };
 
     private static NativeCacheSegment Single(string name, byte[] data) => new(name, NativeCacheContainerWriter.Compress(data));
 

@@ -279,6 +279,124 @@ public class ElementIdentityTests
         Assert.False(root.TryGetProperty("sourceIfcGlobalId", out _));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void WriteNative_KeepsExportGuidRevitOverrideAndImportedIdIndependent(bool readProperties)
+    {
+        var revit = new Tab(null, "Élément", "LcRevitData_Element",
+            new Prop("Identifiant IFC", "lcldrevit_parameter_-1019000", 4, OtherSourceId));
+        var imported = new Tab(null, "Élément", IfcElementTab,
+            new Prop("Identifiant IFC", "lcatfconsumer_parameter_GlobalId", 9, SourceId));
+        var doc = Open([new("Group", "Group", Children: [
+            new("Wall", "LcRevitInstance", X: 1, Slots: [new HTab(revit), new HTab(imported)])])], [G2],
+            new NwcReaderOptions { ReadPropertyRecords = readProperties });
+        var owner = doc.RootNode!.Children[0].Children[0];
+
+        var first = NativeRoundTrip(owner);
+        var second = NativeRoundTrip(first);
+
+        foreach (var node in new[] { first, second })
+        {
+            Assert.Equal(G2, node.ElementGuid);
+            Assert.Equal(OtherSourceId, node.IfcGlobalId);
+            Assert.Equal(SourceId, node.SourceIfcGlobalId);
+            Assert.Equal(["LcRevitData_Element", IfcElementTab], node.PropertyTabs.Select(t => t.InternalName));
+            Assert.Equal([OtherSourceId, SourceId], node.Properties.Select(p => p.Value));
+            if (readProperties)
+            {
+                Assert.All(node.PropertyTabs, tab => Assert.Equal("Élément", tab.Name));
+                Assert.Equal(9, node.Properties[1].ValueType);
+            }
+        }
+        if (!readProperties) Assert.Empty(owner.Properties);
+    }
+
+    [Fact]
+    public void WriteNative_IdentifierStringDoesNotBecomeARevitGuidOverride()
+    {
+        var tab = new Tab(null, "Element", "LcRevitData_Element",
+            new Prop("IFC_GUID", "lcldrevit_parameter_-1019000", 9, SourceId));
+        var doc = Open([new("Group", "Group", Children: [
+            new("Wall", "LcRevitInstance", X: 1, Slots: [new HTab(tab)])])], [G1]);
+
+        var node = NativeRoundTrip(doc.RootNode!.Children[0].Children[0]);
+
+        Assert.Equal(G1, node.ElementGuid);
+        Assert.Equal(OtherSourceId, node.IfcGlobalId);
+        Assert.Null(node.SourceIfcGlobalId);
+        Assert.Equal(9, Assert.Single(node.Properties).ValueType);
+    }
+
+    [Fact]
+    public void WriteNative_ImportedIdAloneDoesNotCreateARevitElement()
+    {
+        var owner = new NwcNode { Id = 1, Name = "Item", Class = "IfcProxy", SourceIfcGlobalId = SourceId };
+        var node = NativeRoundTrip(owner);
+        Assert.Equal(SourceId, node.SourceIfcGlobalId);
+        Assert.Null(node.ElementGuid);
+        Assert.Null(node.IfcGlobalId);
+        Assert.False(node.IsElement);
+    }
+
+    [Theory]
+    [InlineData("invalid")]
+    [InlineData(OtherSourceId)]
+    public void WriteNative_RejectsInvalidOrContradictoryImportedIdBeforeWriting(string id)
+    {
+        var owner = new NwcNode { Id = 1, Name = "Item", Class = "IfcProxy", SourceIfcGlobalId = id };
+        owner.Properties.Add(new()
+        {
+            FirstInt = 1,
+            Tag = 52,
+            Class = "Item",
+            Name = "GlobalId",
+            TabInternalName = IfcElementTab,
+            InternalName = "lcatfconsumer_parameter_IfcGUID",
+            ValueType = 4,
+            Value = SourceId,
+        });
+        using var output = new MemoryStream();
+        Assert.Throws<ArgumentException>(() => NwcWriter.WriteNative(NativeTriangle(owner), output));
+        Assert.Equal(0, output.Length);
+    }
+
+    [Fact]
+    public void WriteNative_RejectsConflictingRevitOverrideBeforeWriting()
+    {
+        var tab = new Tab(null, "Element", "LcRevitData_Element",
+            new Prop("IFC_GUID", "lcldrevit_parameter_-1019000", 4, SourceId));
+        var doc = Open([new("Group", "Group", Children: [
+            new("Wall", "LcRevitInstance", X: 1, Slots: [new HTab(tab)])])], [G2]);
+        var owner = doc.RootNode!.Children[0].Children[0];
+        owner.IfcGlobalId = OtherSourceId;
+        using var output = new MemoryStream();
+        Assert.Throws<ArgumentException>(() => NwcWriter.WriteNative(NativeTriangle(owner), output));
+        Assert.Equal(0, output.Length);
+    }
+
+    private static NwcNode NativeRoundTrip(NwcNode owner)
+    {
+        using var file = new MemoryStream();
+        NwcWriter.WriteNative(NativeTriangle(owner), file);
+        file.Position = 0;
+        return Assert.Single(NwcDocument.Open(file, new() { Strict = true }).Meshes).Node!;
+    }
+
+    private static NwcDocument NativeTriangle(NwcNode owner)
+    {
+        var root = new NwcNode { Id = 0, Name = "Model", Class = "Model" };
+        root.Children.Add(owner);
+        var mesh = new NwcMesh
+        {
+            Id = 1,
+            Vertices = [new(0, 0, 0), new(1, 0, 0), new(0, 1, 0)],
+            Indices = [0, 1, 2],
+            Node = owner,
+        };
+        return NwcDocument.Create(fileInfo: new() { LengthUnit = NwcLengthUnit.Feet }, rootNode: root, meshes: [mesh]);
+    }
+
     private static NwcDocument Open(TreeNode[] top, Guid[] guids, NwcReaderOptions? o = null) =>
         NwcDocument.Open(new MemoryStream(SyntheticNwcFile.Build(SyntheticTree.Write(1, top).Hierarchy, null, [], [],
             extraStreams: [("LcOpGuidStore", SyntheticNwcFile.GuidStore(guids))])), o);
