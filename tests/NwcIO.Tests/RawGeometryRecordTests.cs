@@ -274,6 +274,27 @@ public class RawGeometryRecordTests
     }
 
     [Fact]
+    public void ParseQuantised_RejectsACodeBeyondTheLastStep()
+    {
+        float[] range = [0, 0, 0, 1, 0, 0];
+        int[] widths = [2, 0, 0];
+        var endpoint = QuantisedPoints(0.4f, range, widths, [[0, 0, 0], [2, 0, 0]]);
+        Assert.Equal(1, endpoint.Vertices[1].X);
+
+        var error = Assert.Throws<InvalidDataException>(
+            () => QuantisedPoints(0.4f, range, widths, [[0, 0, 0], [3, 0, 0]]));
+        Assert.Contains("quantised position code exceeds the range", error.Message);
+    }
+
+    [Fact]
+    public void ParseQuantised_RejectsAStepCountOfTwoToThePowerOf32()
+    {
+        var error = Assert.Throws<InvalidDataException>(() =>
+            QuantisedPoints(MathF.ScaleB(1, -32), [0, 0, 0, 1, 0, 0], [32, 0, 0], [[0, 0, 0]]));
+        Assert.Contains("position precision gives no step count for its range", error.Message);
+    }
+
+    [Fact]
     public void ParseQuantised_TwentyOneBitCodes_StayWithinHalfAStep()
     {
         // Power-of-two precision and extents: 65536, 1638400 and 2048 steps, each exact in single precision.

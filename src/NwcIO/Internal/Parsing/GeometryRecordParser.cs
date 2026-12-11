@@ -461,6 +461,7 @@ internal static class GeometryRecordParser
 
         Span<int> widths = stackalloc int[3];
         Span<float> steps = stackalloc float[3];
+        Span<uint> maxCodes = stackalloc uint[3];
         int widthsAt = pos;
         int stride = 0;
         for (int axis = 0; axis < 3; axis++)
@@ -478,13 +479,15 @@ internal static class GeometryRecordParser
             }
 
             stride += widths[axis];
-            steps[axis] = widths[axis] switch
+            uint maxCode = widths[axis] switch
             {
                 0 => 0,
-                1 => extent,
-                _ when extent == 0 => 0,
-                _ => extent / Intervals(extent, precision, at),
+                1 => 1,
+                _ when extent == 0 => uint.MaxValue,
+                _ => Intervals(extent, precision, at),
             };
+            maxCodes[axis] = maxCode;
+            steps[axis] = maxCode == 0 ? 0 : extent / maxCode;
         }
 
         Pad(record, ref pos, 4);
@@ -507,7 +510,13 @@ internal static class GeometryRecordParser
             for (int axis = 0; axis < 3; axis++)
             {
                 // Single precision, as the stored range and step are single precision.
-                point[axis] = range[axis] + (ReadBits(packed, ref bit, widths[axis]) * steps[axis]);
+                uint code = ReadBits(packed, ref bit, widths[axis]);
+                if (code > maxCodes[axis])
+                {
+                    throw Fail("quantised position code exceeds the range", packedAt);
+                }
+
+                point[axis] = range[axis] + (code * steps[axis]);
                 if (!float.IsFinite(point[axis]))
                 {
                     throw Fail("quantised position is not finite", packedAt);
@@ -522,15 +531,15 @@ internal static class GeometryRecordParser
     }
 
     // The whole number of precision steps in an axis extent, as an unsigned 32-bit count.
-    private static float Intervals(float extent, float precision, int at)
+    private static uint Intervals(float extent, float precision, int at)
     {
         float ratio = MathF.Truncate(extent / precision);
-        if (!(ratio >= 1) || ratio > uint.MaxValue)
+        if (!(ratio >= 1) || (double)ratio > uint.MaxValue)
         {
             throw Fail("position precision gives no step count for its range", at);
         }
 
-        return ratio;
+        return (uint)ratio;
     }
 
     // An unsigned value of 0..32 bits from a PACKED stream at bit position bit, most significant bit first.
