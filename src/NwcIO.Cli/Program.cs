@@ -78,6 +78,8 @@ internal static class Program
           --no-transforms    Exclude 3D transform matrices from JSON export
           --no-tree          Skip reading the scene tree and exclude it from JSON export
           --max-property-refs <count> Cap expanded scene tree property and tab references (default: 134217728)
+          --max-decompressed-stream-bytes <bytes> Cap one decompressed stream (default: 512 MiB)
+          --max-total-decompressed-bytes <bytes> Cap all decompressed streams per file (default: 2 GiB)
           --no-indent        Write compact JSON instead of pretty-printed indented JSON
           --bvh-stats        Include Bounding Volume Hierarchy (BVH) spatial index statistics
           --raycast <coords> Perform 3D raycast test: "originX,originY,originZ,dirX,dirY,dirZ"
@@ -172,6 +174,8 @@ internal static class Program
         bool includeTransforms = true;
         bool includeTree = true;
         int? maxExpandedPropertyReferences = null;
+        long? maxDecompressedStreamBytes = null;
+        long? maxTotalDecompressedBytes = null;
         bool indent = true;
         bool printReport = false;
 
@@ -224,6 +228,23 @@ internal static class Program
                         return 1;
                     }
                     maxExpandedPropertyReferences = maxRefs;
+                    break;
+                case "--max-decompressed-stream-bytes":
+                case "--max-total-decompressed-bytes":
+                    if (!TryConsumeValue(args, ref i, arg, out string maxBytesValue, @err)) return 1;
+                    if (!long.TryParse(maxBytesValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out long maxBytes) || maxBytes <= 0)
+                    {
+                        @err.WriteLine($"Error: Invalid value '{maxBytesValue}' for {arg}. Expected a positive 64-bit integer in bytes.");
+                        return 1;
+                    }
+                    if (arg == "--max-decompressed-stream-bytes")
+                    {
+                        maxDecompressedStreamBytes = maxBytes;
+                    }
+                    else
+                    {
+                        maxTotalDecompressedBytes = maxBytes;
+                    }
                     break;
                 case "--no-meshes":
                     readMeshes = false;
@@ -551,6 +572,14 @@ internal static class Program
         if (maxExpandedPropertyReferences is int limit)
         {
             readerOptions.MaxExpandedPropertyReferences = limit;
+        }
+        if (maxDecompressedStreamBytes is long streamLimit)
+        {
+            readerOptions.MaxDecompressedStreamBytes = streamLimit;
+        }
+        if (maxTotalDecompressedBytes is long totalLimit)
+        {
+            readerOptions.MaxTotalDecompressedBytes = totalLimit;
         }
 
         if (!multipleInputs && !isDirectory && !isNwf && !isManifest)
@@ -1069,6 +1098,8 @@ internal static class Program
                 {
                     BuildSceneTree = includeTree,
                     MaxExpandedPropertyReferences = readerOptions.MaxExpandedPropertyReferences,
+                    MaxDecompressedStreamBytes = readerOptions.MaxDecompressedStreamBytes,
+                    MaxTotalDecompressedBytes = readerOptions.MaxTotalDecompressedBytes,
                 });
                 var diffReport = baseDoc.Compare(doc, new Model.Diff.NwcDiffOptions { GeometricTolerance = diffTolerance });
 

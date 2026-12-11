@@ -145,6 +145,16 @@ Each occurrence of a shared node contributes its references to the total. Use `-
 nwcio model.nwd model.json --no-meshes --no-materials --no-transforms --max-property-refs 268435456 --report
 ```
 
+The decompression defaults are 512 MiB per stream and 2 GiB per file. Use
+`--max-decompressed-stream-bytes` and `--max-total-decompressed-bytes` with positive
+64-bit byte counts to override the respective limits. The limits apply separately
+to each input file, including the `--diff` baseline. A higher limit can increase memory use.
+Each stream is also bounded by the maximum .NET array length.
+
+```bash
+nwcio model.nwd model.json --max-decompressed-stream-bytes 1073741824 --max-total-decompressed-bytes 4294967296
+```
+
 Run standard coordination and export tasks from your terminal or CI/CD pipelines. Except `--report`, the commands below use frozen features (bug fixes only):
 
 ```bash
