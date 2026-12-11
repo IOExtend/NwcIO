@@ -904,6 +904,7 @@ internal static class GeometryRecordParser
             throw Fail("parametric basis is not orthonormal", basisOffset);
         }
 
+        var source = new NwcRoundGeometry(!hasSide, start, end, u, v, radius);
         var normal = Vector3d.Cross(u, v).Normalize();
         if (hasSide)
         {
@@ -977,7 +978,7 @@ internal static class GeometryRecordParser
         return new GeometryRecord
         {
             IsLines = false,
-            Parametric = new(indices.Length / 3, bounds, outer, radiusBounds, radius, IsDisk: !hasSide),
+            Parametric = new(indices.Length / 3, bounds, outer, radiusBounds, radius, IsDisk: !hasSide, RoundGeometry: source),
             Vertices = vertices,
             Normals = normals,
             Indices = indices,
