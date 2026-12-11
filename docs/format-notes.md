@@ -111,7 +111,7 @@ The nesting is therefore independent of the exporter UI language for the marker 
 - **Classes**:
   - `13` fragment: `[f64 D][i32 a][i32 b][i32 c][i32 seq][ptr pose][ptr appearance][ptr geometry]`.
     - `seq`: preorder index of the owning leaf (§2.2).
-    - `a`: triangle count Σ(L − 2) over the strip lengths `L` for a triangle record, segment count Σ(L − 1) over the polyline lengths `L` for a line record.
+    - `a`: triangle count Σ(L − 2) over the strip lengths `L` for a triangle record, segment count Σ(L − 1) over the polyline lengths `L` for a line record, or vertex count for a point set.
     - `D`, `b`, `c`: not decoded.
     - `pose` may be null (seen in `.nwd` files saved by Navisworks 2026, in partitions loaded from MicroStation): the record is then placed at its class-93 `c`, unrotated and unscaled.
   - `14` pose: `[3 x f64 t]`, a translation (identity rotation, scale 1). The Revit NWC exporter writes it for unrotated poses.

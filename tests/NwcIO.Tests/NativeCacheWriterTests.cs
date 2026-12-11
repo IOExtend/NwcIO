@@ -84,6 +84,97 @@ public class NativeCacheWriterTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void NativeRoundTripKeepsOwnedPoints(bool withColors)
+    {
+        var root = new NwcNode { Id = 1, Name = "model.rvt", Class = "Model" };
+        var owner = new NwcNode { Id = 2, Name = "Survey", Class = "LcRevitElement" };
+        root.Children.Add(owner);
+        var points = new NwcMesh
+        {
+            Id = 1,
+            Node = owner,
+            IsPointSet = true,
+            Vertices = [new(0, 0, 0), new(0.3048, 0, 0), new(0, 0.3048, 0)],
+            Indices = [],
+            Transform = new() { Id = 1, Translation = new(0.3048, 0, 0) },
+            PointColors = withColors ? [new(1, 0, 0, 0), new(0, 1, 0), new(0, 0, 1)] : null,
+        };
+        var triangle = new NwcMesh
+        {
+            Id = 2,
+            Node = owner,
+            Vertices = [new(0, 0, 1), new(1, 0, 1), new(0, 1, 1)],
+            Indices = [0, 1, 2],
+        };
+        var document = NwcDocument.Create(
+            fileInfo: new() { LengthUnit = NwcLengthUnit.Meters }, rootNode: root, meshes: [points, triangle]);
+        using var stream = new MemoryStream();
+        NwcWriter.WriteNative(document, stream);
+        stream.Position = 0;
+        var loaded = NwcDocument.Open(stream, new() { Strict = true });
+        var loadedPoints = Assert.Single(loaded.Meshes, mesh => mesh.IsPointSet);
+        Assert.Equal(owner.Name, loadedPoints.Node?.Name);
+        var worldPoints = loadedPoints.GetWorldVertices();
+        Assert.Equal(3, worldPoints.Count);
+        Assert.Equal(1, worldPoints[0].X, 6);
+        Assert.Equal(2, worldPoints[1].X, 6);
+        Assert.Equal(1, worldPoints[2].X, 6);
+        Assert.Equal(1, worldPoints[2].Y, 6);
+        var bounds = loadedPoints.GetWorldBoundingBox();
+        Assert.Equal(1, bounds.Min.X, 6);
+        Assert.Equal(2, bounds.Max.X, 6);
+        Assert.Equal(1, bounds.Max.Y, 6);
+        if (withColors)
+            Assert.Equal(points.PointColors, loadedPoints.PointColors);
+        else
+            Assert.Null(loadedPoints.PointColors);
+        Assert.Single(loaded.Meshes, mesh => !mesh.IsPointSet && mesh.Indices.Count == 3);
+    }
+
+    [Fact]
+    public void NativeRoundTripKeepsASinglePointWithoutIndices()
+    {
+        var root = new NwcNode { Id = 1, Name = "Survey", Class = "Model", IsHidden = true };
+        var point = new NwcMesh { Id = 1, Node = root, IsPointSet = true, Vertices = [new(2, 3, 4)], Indices = [] };
+        var document = NwcDocument.Create(fileInfo: new() { LengthUnit = NwcLengthUnit.Feet }, rootNode: root, meshes: [point]);
+        using var stream = new MemoryStream();
+        NwcWriter.WriteNative(document, stream);
+        stream.Position = 0;
+
+        var loaded = Assert.Single(NwcDocument.Open(stream, new() { Strict = true }).Meshes);
+        Assert.Equal("Survey", loaded.Node?.Name);
+        Assert.True(loaded.Node?.Parent?.IsHidden);
+        Assert.True(loaded.IsPointSet);
+        Assert.Equal(new Vector3d(2, 3, 4), Assert.Single(loaded.Vertices));
+        Assert.Empty(loaded.Indices);
+        Assert.Empty(loaded.LineIndices);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void InvalidPointTopologyOrColorsLeavesOutputEmpty(bool hasLineTopology, bool mismatchedColors)
+    {
+        var root = new NwcNode { Id = 1, Name = "Model", Class = "Model" };
+        var invalid = new NwcMesh
+        {
+            Id = 1,
+            Node = root,
+            IsPointSet = true,
+            Vertices = [new(0, 0, 0), new(1, 0, 0)],
+            Indices = [],
+            LineIndices = hasLineTopology ? [0, 1] : [],
+            PointColors = mismatchedColors ? [new(1, 0, 0)] : null,
+        };
+        var document = NwcDocument.Create(fileInfo: new() { LengthUnit = NwcLengthUnit.Feet }, rootNode: root, meshes: [invalid]);
+        using var stream = new MemoryStream();
+        Assert.Throws<ArgumentException>(() => NwcWriter.WriteNative(document, stream));
+        Assert.Equal(0, stream.Length);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void InvalidLineTopologyLeavesOutputEmpty(bool mixed)
     {
         var root = new NwcNode { Id = 1, Name = "model.rvt", Class = "Model" };

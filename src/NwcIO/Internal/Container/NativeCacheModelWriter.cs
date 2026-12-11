@@ -107,7 +107,8 @@ internal sealed class NativeCacheModelWriter : IDisposable
     {
         var meshes = _meshes[node];
         bool hasMeshes = meshes.Any();
-        bool isGroup = !hasMeshes || node.Children.Count != 0;
+        // With a partition property stream the top-level node must be a group, even if it owns just one mesh.
+        bool isGroup = _sequence == 0 || !hasMeshes || node.Children.Count != 0;
         Guid? guid = node.ElementGuid;
         if (node.IfcGlobalId is { } ifc)
         {
@@ -198,7 +199,7 @@ internal sealed class NativeCacheModelWriter : IDisposable
         if (!double.IsFinite(translation.X) || !double.IsFinite(translation.Y) || !double.IsFinite(translation.Z))
             throw new ArgumentException("A native NWC mesh has a nonfinite translation.");
 
-        var (data, bounds) = NativeCacheGeometryWriter.WriteMesh(mesh, _feetPerUnit);
+        var (data, bounds, primitiveCount) = NativeCacheGeometryWriter.WriteMesh(mesh, _feetPerUnit);
         double radius = (bounds.Max - bounds.Min).Length / 2;
         if (!float.IsFinite((float)radius))
             throw new ArgumentException("A native NWC mesh is too large for its fragment bounds.");
@@ -206,7 +207,7 @@ internal sealed class NativeCacheModelWriter : IDisposable
         _recordLengths.Add(data.Length);
         _fragments.NewObject(13);
         _fragments.WriteDouble(radius);
-        _fragments.Write(mesh.LineIndices.Count > 0 ? mesh.LineIndices.Count / 2 : mesh.TriangleCount);
+        _fragments.Write(primitiveCount);
         _fragments.Write(hidden ? 6 : 4);
         _fragments.Write(0x2100);
         _fragments.Write(sequence);
