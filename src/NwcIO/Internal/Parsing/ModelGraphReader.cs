@@ -257,7 +257,8 @@ internal static class ModelGraphReader
                         Node = leaf,
                         ElementKey = elementKey,
 
-                        Material = options.ReadMaterials && (compact || leaf is not null || fragment.Look.DiffuseTexturePath is not null)
+                        Material = options.ReadMaterials && (compact || leaf is not null || fragment.Look.NoMaterial
+                            || fragment.Look.DiffuseTexturePath is not null)
                             ? MaterialOf(leaf?.MaterialName, fragment.Look, references, materialsByKey, materials) : null,
                     };
                     meshes.Add(mesh);

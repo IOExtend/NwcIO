@@ -85,6 +85,29 @@ public class AppearanceMaterialTests
         Assert.Equal(2, doc.Materials.Count);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Open_WithoutTree_OnlyCreatesFallbackMaterialWhenRequested(bool readMaterials)
+    {
+        var doc = Open([new("G", "LcRevitLayer", Children: [new("A", "LcRevitSolid")])],
+            [Quad(2, new Look(0, 0, 0, 0, 0, Flags: 0x40, Overrides: [5]))],
+            new NwcReaderOptions { BuildSceneTree = false, ReadMaterials = readMaterials });
+
+        var mesh = Assert.Single(doc.Meshes);
+        if (readMaterials)
+        {
+            var material = Assert.Single(doc.Materials);
+            Assert.Same(material, mesh.Material);
+            Assert.True(material.IsInferred);
+        }
+        else
+        {
+            Assert.Empty(doc.Materials);
+            Assert.Null(mesh.Material);
+        }
+    }
+
     // The header's format version selects bit 8 (from 405) or bit 2 (before) for the last override word.
     [Theory]
     [InlineData("448", 0x09, 1)]
