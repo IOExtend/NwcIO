@@ -1,11 +1,19 @@
+using System.Buffers;
+using System.IO.Compression;
 using NwcIO.Model;
 
 namespace NwcIO.Internal.Container;
 
-internal static class NativeCacheGeometryWriter
+internal sealed class NativeCacheGeometryWriter : IDisposable
 {
     private const int ChunkSize = 65536;
     private const string SegmentName = @"cache\LcOpNwdGeometry";
+    private readonly NativeCacheBinaryWriter _segment = new();
+    private readonly List<int> _chunkLengths = [];
+    private byte[]? _pending;
+    private int _used;
+
+    public NativeCacheGeometryWriter() => _segment.Write(ChunkSize);
 
     public static (byte[] Data, BoundingBox3d Bounds, int PrimitiveCount) WriteMesh(NwcMesh mesh, double feetPerUnit)
     {
@@ -144,29 +152,66 @@ internal static class NativeCacheGeometryWriter
             record.Write(packed & (uint.MaxValue << (32 - 2 * (count % 16))));
     }
 
-    public static NativeCacheSegment BuildSegment(MemoryStream geometry, IReadOnlyList<int> recordLengths)
+    // Record boundaries are independent of zlib boundaries. Only partial chunks need a buffer.
+    public void Write(ReadOnlySpan<byte> record)
     {
-        using var segment = new NativeCacheBinaryWriter();
-        using var toc = new NativeCacheBinaryWriter();
-        segment.Write(ChunkSize);
-        ReadOnlySpan<byte> bytes = geometry.GetBuffer().AsSpan(0, checked((int)geometry.Length));
-        int chunks = 1 + (bytes.Length - 1) / ChunkSize;
-        toc.Write(recordLengths.Count);
-        toc.Write(chunks);
-        while (!bytes.IsEmpty)
+        while (!record.IsEmpty)
         {
-            int size = Math.Min(ChunkSize, bytes.Length);
-            byte[] compressed = NativeCacheContainerWriter.Compress(bytes[..size]);
-            segment.Write(compressed);
-            toc.Write(compressed.Length);
-            bytes = bytes[size..];
-        }
+            if (_used == 0 && record.Length >= ChunkSize)
+            {
+                WriteChunk(record[..ChunkSize]);
+                record = record[ChunkSize..];
+                continue;
+            }
 
+            _pending ??= ArrayPool<byte>.Shared.Rent(ChunkSize);
+            int count = Math.Min(record.Length, ChunkSize - _used);
+            record[..count].CopyTo(_pending.AsSpan(_used));
+            _used += count;
+            record = record[count..];
+            if (_used == ChunkSize)
+            {
+                WriteChunk(_pending.AsSpan(0, _used));
+                _used = 0;
+            }
+        }
+    }
+
+    private void WriteChunk(ReadOnlySpan<byte> data)
+    {
+        // The compressed geometry contributes to the cache identity. Feed zlib one whole chunk
+        // per write as before; splitting the input at record boundaries can change its output.
+        long start = _segment.BaseStream.Position;
+        using (var zlib = new ZLibStream(_segment.BaseStream, CompressionLevel.Optimal, leaveOpen: true))
+            zlib.Write(data);
+        _chunkLengths.Add(checked((int)(_segment.BaseStream.Position - start)));
+    }
+
+    public NativeCacheSegment BuildSegment(IReadOnlyList<int> recordLengths)
+    {
+        if (_used != 0)
+            WriteChunk(_pending.AsSpan(0, _used));
+
+        using var toc = new NativeCacheBinaryWriter();
+        toc.Write(recordLengths.Count);
+        toc.Write(_chunkLengths.Count);
+        foreach (int length in _chunkLengths)
+            toc.Write(length);
         foreach (int length in recordLengths)
             toc.Write(length);
         byte[] compressedToc = NativeCacheContainerWriter.Compress(toc.Finish());
-        segment.Write(compressedToc);
-        return new(SegmentName, ((MemoryStream)segment.BaseStream).ToArray(), PrefixBytes: 4, TocBytes: compressedToc.Length);
+        _segment.Write(compressedToc);
+        return new(SegmentName, ((MemoryStream)_segment.BaseStream).ToArray(), PrefixBytes: 4, TocBytes: compressedToc.Length);
+    }
+
+    public void Dispose()
+    {
+        if (_pending is not null)
+        {
+            ArrayPool<byte>.Shared.Return(_pending);
+            _pending = null;
+        }
+        _segment.Dispose();
     }
 
     private static ushort PackNormal(double value) => unchecked((ushort)(short)Math.Round(value * 32767));
