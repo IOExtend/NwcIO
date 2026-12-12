@@ -9,6 +9,17 @@ public sealed class NwcFileInfo
     /// <summary>Path of the source document the cache was exported from (e.g. an .rvt file).</summary>
     public string? SourcePath { get; set; }
 
+    internal string? GetRootName(string? fallbackRootName) =>
+        GetPortablePathStem(SourcePath) ?? (string.IsNullOrEmpty(fallbackRootName) ? null : fallbackRootName);
+
+    internal static string? GetPortablePathStem(string? value)
+    {
+        // Embedded paths can use either separator, regardless of the reader's operating system.
+        ReadOnlySpan<char> path = value;
+        var name = Path.GetFileNameWithoutExtension(path[(path.LastIndexOfAny('/', '\\') + 1)..]);
+        return name.IsEmpty ? null : name.ToString();
+    }
+
     /// <summary>Timestamp stored in the file (Unix seconds, interpreted as UTC).</summary>
     public DateTime? SourceTimestampUtc { get; set; }
 

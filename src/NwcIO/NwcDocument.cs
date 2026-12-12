@@ -139,7 +139,7 @@ public sealed partial class NwcDocument
 
         cancellationToken.ThrowIfCancellationRequested();
         using var stream = File.OpenRead(path);
-        var document = Open(stream, options, Path.GetFileNameWithoutExtension(path), progress, cancellationToken);
+        var document = OpenCore(stream, options, Path.GetFileNameWithoutExtension(path), progress, cancellationToken);
         document._loadedPath = Path.GetFullPath(path);
         return document;
     }
@@ -158,6 +158,14 @@ public sealed partial class NwcDocument
         string? fallbackName,
         IProgress<NwcProgress>? progress,
         CancellationToken cancellationToken)
+        => OpenCore(stream, options, NwcFileInfo.GetPortablePathStem(fallbackName), progress, cancellationToken);
+
+    private static NwcDocument OpenCore(
+        Stream stream,
+        NwcReaderOptions? options,
+        string? fallbackRootName,
+        IProgress<NwcProgress>? progress,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(stream);
         options ??= NwcReaderOptions.Default;
@@ -166,7 +174,7 @@ public sealed partial class NwcDocument
         bool keepStreamCatalog = options.KeepStreamCatalog;
         return NwcContainerReader.Read(stream, options.MaxDecompressedStreamBytes, options.MaxTotalDecompressedBytes,
             deferPayloads: !keepStreamCatalog,
-            container => ParseContainer(container, options, keepStreamCatalog, fallbackName, progress, cancellationToken).GetSynchronousResult(),
+            container => ParseContainer(container, options, keepStreamCatalog, fallbackRootName, progress, cancellationToken).GetSynchronousResult(),
             cancellationToken);
     }
 
@@ -174,7 +182,7 @@ public sealed partial class NwcDocument
         NwcContainer container,
         NwcReaderOptions options,
         bool keepStreamCatalog,
-        string? fallbackName,
+        string? fallbackRootName,
         IProgress<NwcProgress>? progress,
         CancellationToken cancellationToken)
     {
@@ -201,7 +209,7 @@ public sealed partial class NwcDocument
         fileInfo.Encoding ??= container.Sections.Select(s => s.Encoding).FirstOrDefault(e => e is not null);
         fileInfo.ChunkMarker ??= container.Sections.Select(s => s.Marker).FirstOrDefault(m => m is not null);
 
-        string rootName = Path.GetFileNameWithoutExtension(fileInfo.SourcePath ?? fallbackName ?? "Model");
+        string rootName = fileInfo.GetRootName(fallbackRootName) ?? "Model";
 
         var diagnostics = new List<NwcDiagnostic>();
         var records = new List<NwcPropertyRecord>();
@@ -512,19 +520,27 @@ public sealed partial class NwcDocument
         var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 0, FileOptions.Asynchronous);
         await using (stream.ConfigureAwait(false))
         {
-            var document = await OpenAsync(stream, options, Path.GetFileNameWithoutExtension(path), progress, cancellationToken).ConfigureAwait(false);
+            var document = await OpenAsyncCore(stream, options, Path.GetFileNameWithoutExtension(path), progress, cancellationToken).ConfigureAwait(false);
             document._loadedPath = Path.GetFullPath(path);
             return document;
         }
     }
 
     /// <summary>Opens and parses a stream using asynchronous I/O.</summary>
-    public static async Task<NwcDocument> OpenAsync(
+    public static Task<NwcDocument> OpenAsync(
         Stream stream,
         NwcReaderOptions? options = null,
         string? fallbackName = null,
         IProgress<NwcProgress>? progress = null,
         CancellationToken cancellationToken = default)
+        => OpenAsyncCore(stream, options, NwcFileInfo.GetPortablePathStem(fallbackName), progress, cancellationToken);
+
+    private static async Task<NwcDocument> OpenAsyncCore(
+        Stream stream,
+        NwcReaderOptions? options,
+        string? fallbackRootName,
+        IProgress<NwcProgress>? progress,
+        CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(stream);
@@ -533,7 +549,7 @@ public sealed partial class NwcDocument
         bool keepStreamCatalog = options.KeepStreamCatalog;
         return await NwcContainerReader.ReadAsync(stream, options.MaxDecompressedStreamBytes, options.MaxTotalDecompressedBytes,
             deferPayloads: !keepStreamCatalog,
-            container => ParseContainer(container, options, keepStreamCatalog, fallbackName, progress, cancellationToken),
+            container => ParseContainer(container, options, keepStreamCatalog, fallbackRootName, progress, cancellationToken),
             cancellationToken).ConfigureAwait(false);
     }
 
