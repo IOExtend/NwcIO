@@ -723,6 +723,52 @@ public sealed class NwcSceneReaderTests
     }
 
     [Fact]
+    public void Read_AssemblyDocument_PreservesGeometryIdentityAcrossSourceDocumentsAndOccurrences()
+    {
+        var repeated = Model("A.nwc", 1);
+        var assembly = NwcAssembly.Create("Federation", repeated, Model("B.nwc", 10), repeated);
+
+        var combined = assembly.ToDocument();
+        Assert.Equal(NwcLengthUnit.Millimeters, combined.LengthUnit);
+        Assert.Equal(combined.Meshes[0].GeometryIndex, combined.Meshes[2].GeometryIndex);
+        Assert.NotEqual(combined.Meshes[0].GeometryIndex, combined.Meshes[1].GeometryIndex);
+        Assert.Same(repeated.Meshes[0].Vertices, combined.Meshes[0].Vertices);
+        Assert.All(assembly.AllMeshes, mesh => Assert.Equal(0, mesh.GeometryIndex));
+
+        var scene = Valid(NwcSceneReader.Read(combined, new() { ModelKey = "federation.nwc" })).Document;
+
+        Assert.Equal(["A.nwc", "B.nwc"], scene.PropertySets.Select(set => Assert.Single(set.Properties).Value.Text));
+        Assert.Equal(2, scene.Geometries.Count);
+        Assert.Equal(new Vector3d(1, 0, 0), scene.Geometries[0].Vertices[1]);
+        Assert.Equal(new Vector3d(10, 0, 0), scene.Geometries[1].Vertices[1]);
+        Assert.Equal([1, 2, 1], scene.Instances.Select(instance => instance.GeometryId));
+        Assert.Equal([new Vector3d(1, 0, 0), new Vector3d(10, 0, 0), new Vector3d(1, 0, 0)],
+            scene.Instances.Select(instance => instance.Transform!.Value.Translation));
+
+        static NwcDocument Model(string sourcePath, double x)
+        {
+            var root = new NwcNode { Id = 0, Name = "Root", Class = "Model" };
+            var child = new NwcNode { Id = 1, Name = "Part", Class = "Model", Parent = root };
+            child.Properties.Add(new() { FirstInt = 1, Tag = 52, Name = "Origin", Class = "Item", ValueType = 4, Value = sourcePath });
+            child.PropertyTabs.Add(new() { Name = "Item", Properties = child.Properties });
+            root.Children.Add(child);
+            var mesh = new NwcMesh
+            {
+                Id = 1,
+                GeometryIndex = 0,
+                Vertices = [new(0, 0, 0), new(x * 1000, 0, 0), new(0, 1000, 0)],
+                Indices = [0, 1, 2],
+                Transform = new NwcTransform { Id = 1, Translation = new(x * 1000, 0, 0) },
+                Node = child,
+            };
+            child.Mesh = mesh;
+            child.Meshes.Add(mesh);
+            return NwcDocument.Create(new NwcFileInfo { SourcePath = sourcePath, LengthUnit = NwcLengthUnit.Millimeters },
+                meshes: [mesh], rootNode: root);
+        }
+    }
+
+    [Fact]
     public void Read_Assembly_ConvertsEachDocumentWithUniqueIds()
     {
         var assembly = NwcAssembly.Create("Federation",

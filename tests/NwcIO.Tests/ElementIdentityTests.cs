@@ -78,6 +78,35 @@ public class ElementIdentityTests
     }
 
     [Fact]
+    public void ToDocument_RebindsElementsAndLinkedPlacementsWithinEachOccurrence()
+    {
+        var tab = new Tab("Item", null, "ItemTab", new Prop("Mark", "MarkKey", 4, "A"));
+        var model = Open([
+            new("A", "LcRevitLayer", Children: [new("E", "LcRevitInstance", X: 1, Slots: [new HTab(tab)])]),
+            new("B", "LcRevitLayer", Children: [new("E", "LcRevitInstance", X: 1)])], [G1]);
+        var sourceElement = model.RootNode!.Children[0].Children[0];
+        var combined = NwcAssembly.Create("Repeated", model, model).ToDocument();
+        var copies = combined.RootNode!.Children;
+
+        Assert.NotSame(copies[0].Children[0].Children[0], copies[1].Children[0].Children[0]);
+        Assert.All(copies, root =>
+        {
+            var element = root.Children[0].Children[0];
+            var linked = root.Children[1].Children[0];
+            Assert.NotSame(sourceElement, element);
+            Assert.True(element.IsElement);
+            Assert.Same(element, element.Element);
+            Assert.Same(element, linked.Element);
+            Assert.True(linked.IsLinkPlacement);
+            Assert.True(root.Children[1].IsLinkRoot);
+            Assert.Equal(G1, element.ElementGuid);
+            Assert.Equal(sourceElement.IfcGlobalId, element.IfcGlobalId);
+            Assert.Same(Assert.Single(element.Properties), Assert.Single(Assert.Single(element.PropertyTabs).Properties));
+        });
+        Assert.Same(sourceElement, sourceElement.Element);
+    }
+
+    [Fact]
     public void Open_ElementInASharedSubtree_KeepsLinkedPlacement()
     {
         var shared = new TreeNode("S", "LcRevitCollection", Children: [new("E", "LcRevitInstance", X: 1)]);

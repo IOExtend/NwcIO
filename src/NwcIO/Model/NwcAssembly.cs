@@ -422,8 +422,9 @@ public sealed partial class NwcAssembly
     /// </summary>
     /// <remarks>
     /// Node ids of different models overlap (every document root is 0), so the exported tree is a copy
-    /// numbered depth-first from 0 (the assembly root). Mesh links point to the copied nodes;
-    /// the assembly itself is not changed. Selection sets
+    /// numbered depth-first from 0 (the assembly root). Mesh links point to the copied nodes. Geometry records
+    /// are numbered per source document and record, so placements of one record still share it. The length unit
+    /// is kept only when all models agree; coordinates are not converted. The assembly itself is not changed. Selection sets
     /// and TimeLiner tasks stored in the source models bind to the ids of their own tree and are not
     /// carried over; only <see cref="SelectionSets"/> and <see cref="TimeLiner"/> of the assembly are
     /// written, unchanged. Materials are part of the returned document but the .nwc writer does not store them.
@@ -438,11 +439,23 @@ public sealed partial class NwcAssembly
                 Id = nextId++,
                 Name = source.Name,
                 Class = source.Class,
+                Tag = source.Tag,
+                Value = source.Value,
                 IsHidden = source.IsHidden,
                 Parent = parent,
+                IsElement = source.IsElement,
+                IsLinkPlacement = source.IsLinkPlacement,
+                IsLinkRoot = source.IsLinkRoot,
+                ElementGuid = source.ElementGuid,
+                IfcGlobalId = source.IfcGlobalId,
                 SourceIfcGlobalId = source.SourceIfcGlobalId,
+                Transform = source.Transform,
+                Material = source.Material,
+                MaterialName = source.MaterialName,
             };
             copy.Properties.AddRange(source.Properties);
+            copy.PropertyTabs.AddRange(source.PropertyTabs);
+            copy.Hyperlinks.AddRange(source.Hyperlinks);
             return copy;
         }
 
@@ -464,6 +477,15 @@ public sealed partial class NwcAssembly
         {
             var nodes = new Dictionary<NwcNode, NwcNode>();
             root.Children.Add(Renumber(sourceRoot, root, nodes));
+            // Element may point across subtrees, but never into another occurrence of the model.
+            foreach (var (source, copy) in nodes)
+            {
+                if (source.Element is { } element)
+                {
+                    copy.Element = nodes.GetValueOrDefault(element);
+                }
+            }
+
             if (!modelTrees.TryGetValue(sourceRoot, out var copies))
             {
                 copies = new Queue<Dictionary<NwcNode, NwcNode>>();
@@ -473,8 +495,15 @@ public sealed partial class NwcAssembly
         }
 
         var meshes = new List<NwcMesh>(AllMeshes.Count);
+        var geometryIndices = new Dictionary<(NwcDocument, int), int>();
+        var unit = Models.Count == 0 ? NwcLengthUnit.Unknown : Models[0].LengthUnit;
         foreach (var model in Models)
         {
+            if (model.LengthUnit != unit)
+            {
+                unit = NwcLengthUnit.Unknown;
+            }
+
             Dictionary<NwcNode, NwcNode>? nodes = null;
             if (model.RootNode is { } sourceRoot && modelTrees.TryGetValue(sourceRoot, out var copies))
             {
@@ -483,14 +512,21 @@ public sealed partial class NwcAssembly
 
             foreach (var mesh in model.Meshes)
             {
-                if (mesh.Node is not { } sourceNode)
+                int geometryIndex = mesh.GeometryIndex;
+                if (geometryIndex >= 0 && !geometryIndices.TryGetValue((model, mesh.GeometryIndex), out geometryIndex))
+                {
+                    geometryIndex = geometryIndices.Count;
+                    geometryIndices.Add((model, mesh.GeometryIndex), geometryIndex);
+                }
+
+                if (mesh.Node is null && geometryIndex == mesh.GeometryIndex)
                 {
                     meshes.Add(mesh);
                     continue;
                 }
 
-                var node = nodes?.GetValueOrDefault(sourceNode);
-                var copy = mesh.WithNode(node);
+                var node = mesh.Node is null ? null : nodes?.GetValueOrDefault(mesh.Node);
+                var copy = mesh.ForAssembly(node, geometryIndex);
                 meshes.Add(copy);
                 if (node is not null)
                 {
@@ -505,6 +541,7 @@ public sealed partial class NwcAssembly
             {
                 SourcePath = $"{Name}.nwc",
                 LoaderPlugin = "LcOpNwcIOAssembly",
+                LengthUnit = unit,
             },
             meshes: meshes,
             savedViewpoints: SavedViewpoints,
