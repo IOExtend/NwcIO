@@ -149,45 +149,13 @@ internal static class GeometrySegmentReader
         CancellationToken cancellationToken)
     {
         var result = new GeometryRecord[lengths.Length];
-        int nextChunk = 0, offset = 0;
-        byte[] data = [];
+        var reader = new GeometryChunkReader(chunks);
         for (int k = 0; k < lengths.Length; k++)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            int length = lengths[k];
-
-            // The sum check guarantees the remaining chunks hold every remaining record byte.
-            while (offset == data.Length)
-            {
-                data = await chunks[nextChunk++].GetDataAsync().ConfigureAwait(false);
-                offset = 0;
-            }
-
-            ReadOnlyMemory<byte> record;
-            if (data.Length - offset >= length)
-            {
-                record = data.AsMemory(offset, length);
-                offset += length;
-            }
-            else
-            {
-                var copy = new byte[length];
-                int done = data.Length - offset;
-                data.AsSpan(offset).CopyTo(copy);
-                while (done < length)
-                {
-                    data = await chunks[nextChunk++].GetDataAsync().ConfigureAwait(false);
-                    offset = Math.Min(length - done, data.Length);
-                    data.AsSpan(0, offset).CopyTo(copy.AsSpan(done));
-                    done += offset;
-                }
-
-                record = copy;
-            }
-
+            var record = await reader.ReadAsync(lengths[k], cancellationToken).ConfigureAwait(false);
             try
             {
-                result[k] = GeometryRecordParser.Parse(record.Span, normalBits, compact, layout, formatVersion);
+                result[k] = GeometryRecordParser.Parse(record.AsSpan(), normalBits, compact, layout, formatVersion);
             }
             catch (InvalidDataException ex)
             {
