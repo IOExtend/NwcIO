@@ -125,14 +125,10 @@ internal static class ModelGraphReader
             container.Sections.Select(s => s.InternalVersion).FirstOrDefault(v => v is not null));
     }
 
-    public static async ValueTask<NwcLengthUnit> ReadPartitionUnitAsync(NwcContainer container, ModelSegments? segments)
+    public static async ValueTask<NwcLengthUnit> ReadPartitionUnitAsync(NwcContainer container, ModelSegments segments)
     {
         const string name = "LcOpNwdPartition";
         NwcDbCacheEntry? partition = null;
-        if (segments is null)
-        {
-            return NwcLengthUnit.Unknown;
-        }
 
         foreach (var entry in segments.Directory.Entries)
         {

@@ -32,10 +32,9 @@ public sealed class NwcFileInfo
     public string? ChunkMarker { get; set; }
 
     /// <summary>
-    /// Length unit of coordinates and raw length values. Navisworks does not store the unit in a stream we decode;
-    /// the reader infers <see cref="NwcLengthUnit.Feet"/> for the Revit loader/exporter and leaves it
-    /// <see cref="NwcLengthUnit.Unknown"/> otherwise, except linked writer caches, which declare metres in their
-    /// header options. Override with <see cref="NwcReaderOptions.LengthUnit"/>.
+    /// Length unit of coordinates and raw length values, from the root partition or NwcIO writer header.
+    /// Without a declaration the reader uses metres for linked writer caches, feet for the Revit loader/exporter
+    /// and <see cref="NwcLengthUnit.Unknown"/> otherwise. Override with <see cref="NwcReaderOptions.LengthUnit"/>.
     /// </summary>
     public NwcLengthUnit LengthUnit { get; set; } = NwcLengthUnit.Unknown;
 }
