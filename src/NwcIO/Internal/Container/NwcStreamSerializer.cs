@@ -204,9 +204,9 @@ internal static class NwcStreamSerializer
 
     private static void ValidatePropertyValue(NwcPropertyRecord record, int valueType)
     {
-        if (valueType is < 0 or > 13)
+        if (valueType is < 0 or 14 or > 15)
         {
-            throw new ArgumentException($"Property '{record.Name}' (record {record.FirstInt}) has unsupported value type {valueType}; the .nwc writer stores types 0..13.");
+            throw new ArgumentException($"Property '{record.Name}' (record {record.FirstInt}) has unsupported value type {valueType}; the .nwc writer stores types 0..13 and 15.");
         }
 
         if (valueType is 0 or 2 or 3 && record.IntValue is < int.MinValue or > int.MaxValue)
@@ -405,6 +405,10 @@ internal static class NwcStreamSerializer
             case 11:
                 w.Write(doubleValue
                     ?? (double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var dv) ? dv : 0.0));
+                break;
+            case 15:
+                w.Write(intValue ?? (long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var integer)
+                    ? integer : throw new ArgumentException("A type-15 property requires a signed 64-bit integer.", nameof(value))));
                 break;
             case 5:
                 long unixSec = intValue ?? 0L;
