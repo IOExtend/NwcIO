@@ -139,7 +139,7 @@ public sealed partial class NwcDocument
 
         cancellationToken.ThrowIfCancellationRequested();
         using var stream = File.OpenRead(path);
-        var document = Open(stream, options, Path.GetFileNameWithoutExtension(path), progress, cancellationToken);
+        var document = Open(stream, options, path, progress, cancellationToken);
         document._loadedPath = Path.GetFullPath(path);
         return document;
     }
@@ -201,7 +201,7 @@ public sealed partial class NwcDocument
         fileInfo.Encoding ??= container.Sections.Select(s => s.Encoding).FirstOrDefault(e => e is not null);
         fileInfo.ChunkMarker ??= container.Sections.Select(s => s.Marker).FirstOrDefault(m => m is not null);
 
-        string rootName = Path.GetFileNameWithoutExtension(fileInfo.SourcePath ?? fallbackName ?? "Model");
+        string rootName = fileInfo.GetRootName(fallbackName) ?? "Model";
 
         var diagnostics = new List<NwcDiagnostic>();
         var records = new List<NwcPropertyRecord>();
@@ -512,7 +512,7 @@ public sealed partial class NwcDocument
         var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 0, FileOptions.Asynchronous);
         await using (stream.ConfigureAwait(false))
         {
-            var document = await OpenAsync(stream, options, Path.GetFileNameWithoutExtension(path), progress, cancellationToken).ConfigureAwait(false);
+            var document = await OpenAsync(stream, options, path, progress, cancellationToken).ConfigureAwait(false);
             document._loadedPath = Path.GetFullPath(path);
             return document;
         }

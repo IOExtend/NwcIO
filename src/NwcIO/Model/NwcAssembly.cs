@@ -155,7 +155,7 @@ public sealed partial class NwcAssembly
             }
             else
             {
-                string docName = Path.GetFileNameWithoutExtension(doc.FileInfo.SourcePath ?? $"Model_{m + 1}");
+                string docName = doc.FileInfo.GetRootName(doc.GetLoadedPath()) ?? $"Model_{m + 1}";
                 var fallbackNode = new NwcNode
                 {
                     Id = -(m + 2),
