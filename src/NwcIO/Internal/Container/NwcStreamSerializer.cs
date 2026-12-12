@@ -297,8 +297,8 @@ internal static class NwcStreamSerializer
             : DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         w.Write(timestamp);
 
-        // [int64 source file size]
-        w.Write(fileInfo.SourceByteSize ?? 0L);
+        // [int64 source file size], negative when unknown
+        w.Write(fileInfo.SourceByteSize ?? -1L);
 
         // Length-prefixed loader plugin
         string plugin = !string.IsNullOrWhiteSpace(fileInfo.LoaderPlugin) ? fileInfo.LoaderPlugin : "LcOpRevitExport";

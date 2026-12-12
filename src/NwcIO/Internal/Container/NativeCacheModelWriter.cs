@@ -357,7 +357,7 @@ internal sealed class NativeCacheModelWriter : IDisposable
         writer.Write(-1);
         writer.Align(8);
         writer.Write(info.SourceTimestampUtc is DateTime utc ? new DateTimeOffset(utc.ToUniversalTime()).ToUnixTimeSeconds() : 0L);
-        writer.Write(info.SourceByteSize ?? 0L);
+        writer.Write(info.SourceByteSize ?? -1L);
         writer.WriteText(RevitLoader);
         writer.WriteText(WriterSource);
         return writer.Finish();

@@ -45,7 +45,7 @@ Once inflated, streams serve dedicated roles identified by their signature prefi
   - `int32 len` + UTF-8 string: full path of originating source document (e.g., `C:\Projects\Building_Structural.rvt`), then zero pad to 4; a length of `-1` is a null path (no bytes, no pad), as a null string elsewhere in the format
   - `int32 -1`, then zero pad to 8 from the stream start
   - `int64`: modification timestamp as Unix epoch seconds
-  - `int64`: source file size in bytes
+  - `int64`: source file size in bytes; a negative value means unknown. Both NwcIO writers use `-1` for an unknown size.
   - `int32 len` + UTF-8 string: loader plugin ID (e.g., `LcNwcLoaderPlugin:lcldrevit`), then zero pad to 4
   - Subsequent length-prefixed UTF-8 strings: loader export configuration options.
 - The Revit NWC exporter (loader `nwexportrevit`) writes a null path and a timestamp and size of 0: `[int64 7][int32 -1][int32 -1][int64 0][int64 0][int32 13]"nwexportrevit"` plus pad. A timestamp of 0 is outside the accepted range, so the file has no source timestamp. Any other negative path length is not a partition header.
