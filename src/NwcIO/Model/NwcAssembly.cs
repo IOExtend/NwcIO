@@ -585,6 +585,7 @@ public sealed partial class NwcAssembly
         {
             writer.WriteStartObject();
             writer.WriteString("sourcePath", m.FileInfo.SourcePath ?? "");
+            JsonExporter.WriteModelMetadata(writer, m);
             writer.WriteNumber("meshes", m.Meshes.Count);
             writer.WriteNumber("properties", m.PropertyRecords.Count);
             writer.WriteNumber("transforms", m.Transforms.Count);
