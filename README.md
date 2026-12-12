@@ -161,7 +161,7 @@ Reads binary Navisworks Cache (`.nwc`), Navisworks Document (`.nwd`), and Navisw
 ## Limitations
 
 - Version 0.13.0 is a preview. The API can evolve before 1.0.
-- Geometry extraction decodes triangle strips, polylines (including two-vertex line records) and stored normals from `.nwc`/`.nwd` geometry records, including quantised positions and geometry stores written without compression; point records are not supported. On the lenient path, records above `NwcReaderOptions.MaxMeshVertices` (200,000 by default) are skipped; raise the option for exceptionally large records. Vertex positions are stored as 32-bit floats, so double-precision values are rounded on save, and the writer rejects coordinates with magnitude above 1e8 (the reader's limit) before writing.
+- Geometry extraction decodes triangle strips, polylines (including two-vertex line records), point sets and stored normals from `.nwc`/`.nwd` geometry records, including quantised positions and geometry stores written without compression. On the lenient path, records above `NwcReaderOptions.MaxMeshVertices` (200,000 by default) are skipped; raise the option for exceptionally large records. Vertex positions are stored as 32-bit floats, so double-precision values are rounded on save, and the writer rejects coordinates with magnitude above 1e8 (the reader's limit) before writing.
 - The `.nwc` writer stores vertex positions, triangle indices, mesh ids and names, and rotation/translation; it rejects scaled transforms, line meshes and indices outside the vertex buffer. Transform ids are preserved and each mesh keeps its own transform through a writer-side link stream; transforms referenced only by a mesh are written too. Saved viewpoints keep their camera parameters (including FOV, far distance and projection), comments, id, section planes and section box in a writer-specific trailer; redlines are not written. A tree passed as `RootNode` keeps its names, hierarchy and property value types through a writer-specific parent marker; node-level GUID, transform, material and mesh links are not written. When `PropertyRecords` is non-empty it is the source of truth for the scene tree.
 - Scene trees of files without a DbCache directory come from the lenient tag 52/53 scan: the Category/Family/Type nesting is recognized by the stored marker names (the common localized spellings are covered), a repeated marker keeps its level, and other collection names are derived from record order. Node classes other than the observed `LcRevit*` names are recognized by suffix; `LcRevitElement` material definitions stay properties. Model files read through their DbCache hierarchy are not affected by these heuristics.
 - NwcIO reads the declared length unit from supported root partitions, including VUE partitions with legacy photometric light assets. Without a declaration it keeps the existing writer-cache and exact Revit loader/exporter defaults; otherwise the unit remains unknown. Set `NwcReaderOptions.LengthUnit` to override inference. Clash, grouping and diff tolerances are in **document units**. IFC export converts known coordinates to its selected output unit.
@@ -174,9 +174,10 @@ For a non-empty disk or open cylinder side, `NwcMesh.RoundGeometry` exposes the 
 ### Writer limitations
 
 `NwcWriter.WriteNative(document, stream)` writes an interoperable 448 cache without Autodesk software or an SDK.
-It writes ordered triangles with face normals, diffuse colours, mesh ownership, the element hierarchy, GUIDs and property display text.
-Set the input document's length unit and each mesh's owning node. Bake rotation and scale into its vertices before writing.
-The cache stores local positions in float32 and translations in float64, in feet. The native writer covers triangle geometry.
+It writes ordered triangles with face normals, line segments and point sets, along with diffuse colours, mesh ownership, the element hierarchy, GUIDs and property display text.
+Set the input document's length unit and each mesh's owning node. Mesh placements can include rotation and nonzero uniform scale (including mirrors), or an explicit affine `Matrix`. The matrix takes precedence over the other pose fields; its linear part is stored as float32.
+Use one topology per mesh. For points, set `IsPointSet = true`, leave both index lists empty and optionally supply one `PointColors` entry per vertex.
+The cache stores local positions in float32 and translations in float64, in feet.
 
 `NwcWriter.Write` and `NwcDocument.Save` produce NwcIO's original `#LcUStream` layout.
 

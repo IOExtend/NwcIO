@@ -112,7 +112,7 @@ The nesting is therefore independent of the exporter UI language for the marker 
 - **Classes**:
   - `13` fragment: `[f64 D][i32 a][i32 b][i32 c][i32 seq][ptr pose][ptr appearance][ptr geometry]`.
     - `seq`: preorder index of the owning leaf (§2.2).
-    - `a`: triangle count Σ(L − 2) over the strip lengths `L` for a triangle record, segment count Σ(L − 1) over the polyline lengths `L` for a line record.
+    - `a`: triangle count Σ(L − 2) over the strip lengths `L` for a triangle record, segment count Σ(L − 1) over the polyline lengths `L` for a line record, or vertex count for a point set.
     - `D`, `b`, `c`: not decoded.
     - `pose` may be null (seen in `.nwd` files saved by Navisworks 2026, in partitions loaded from MicroStation): the record is then placed at its class-93 `c`, unrotated and unscaled.
   - `14` pose: `[3 x f64 t]`, a translation (identity rotation, scale 1). The Revit NWC exporter writes it for unrotated poses.
@@ -223,6 +223,7 @@ PAD8      := one zero int32 if the cursor (from stream start) is 4 mod 8, else n
 - **Segments the reader uses**: `LcOpNwdLogicalHierarchy` (§2.2), `LcOpGuidStore` (§2.3) and `LcOpNwdFragments` (§2.4) are `(0, 0)`; `LcOpNwdGeometry` (§2.5) and `LcOaPartitionProps` (§2.2.1) are `(4, b)`. `LcOpNwdGeometryCompress` is 40 raw bytes and is not decoded. Other entries are listed but not parsed.
 - **Strict path**: a container is read through these segments when section 1 holds exactly one stream, the stream parses as this directory and it names `LcOpNwdLogicalHierarchy`, `LcOpNwdFragments` or `LcOpNwdGeometry`. The original writer's single-section layout uses the lenient path.
 - **Native writer**. `NwcWriter.WriteNative` writes the strict tree, fragments, geometry, GUID and property streams. It writes the standalone partition and file info segments for Navisworks. Its optional `IOExtendNwcSource` stream uses the partition header grammar to carry the source metadata and declare the Revit cache's feet to NwcIO.
+  Mesh placements use class 14 for translation, 15 for rotation, 16 for non-unit uniform scale, and 17 for explicit affine matrices. The writer converts the local vertices and the translation to feet, not the linear basis or scale.
 - **Model API**: `NwcDbCacheEntry.Offset` is the absolute file offset, `Extra` equals `a + b * 2^32`, and `DatabaseName` is the name of the `LcOpDBCache` entry, or `""` when there is none.
 
 ### 2.8 External Reference Table (`XRefJson` / `XRefTable`)

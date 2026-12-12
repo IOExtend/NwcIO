@@ -8,12 +8,15 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 
 - Override the CLI decompression limits per stream and per file with `--max-decompressed-stream-bytes` and `--max-total-decompressed-bytes` (#310).
 - Read quantised positions in geometry records, and geometry stores written without compression: plain positions, one attribute entry per vertex, and plain strip and corner arrays whose width follows the format version (#310).
+- `NwcWriter.WriteNative` writes point sets with optional per-point colours alongside triangle and line meshes.
+- `NwcWriter.WriteNative` keeps rotations, signed uniform scales and explicit affine mesh placements instead of rejecting them or dropping the matrix.
 
 ### Fixed
 
 - Read zero-valued type-16 properties in class-182 appearance assets in both fragments and hierarchy attributes (#310).
 - Preserve signed 64-bit property values (type 15) in `.nwc` saves and in flat property records.
 - Read class-55 appearance override words from the appearance flags (bits 64, 2, 4, and 8 from format version 405) instead of the `0x71`/`0x61` special cases, and accept appearances without a class-54 material, which get an inferred neutral material. Streams that only read under the earlier rules still do (#310).
+- Reopen native caches written from a single root node that owns geometry directly.
 - Read zero-subdivision disks and cylinder sides without losing their fragment links. Validate round fragment bounds against the section and retain an envelope that contains the reconstructed vertices.
 - Preserve known length units when saving and reopening `.nwc` files, including units set with `NwcReaderOptions.LengthUnit`.
 
