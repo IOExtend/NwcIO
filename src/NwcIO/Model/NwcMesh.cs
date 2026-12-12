@@ -125,36 +125,49 @@ public sealed class NwcMesh
             return localBounds;
         }
 
-        IReadOnlyList<Vector3d> worldVerts;
-        if (Parametric is { } round && Vertices.Count == 0)
+        var transform = Transform;
+        var vertices = Vertices;
+        if (Parametric is { } round && vertices.Count == 0)
         {
-            worldVerts = TransformVertices([round.SurfaceBounds.Min], cancellationToken);
+            vertices = [round.SurfaceBounds.Min];
         }
         else if (Text is not null && BoundingBox is { IsEmpty: false } textBounds)
         {
             var (a, b) = (textBounds.Min, textBounds.Max);
-            worldVerts = TransformVertices(
-                [a, new(b.X, a.Y, a.Z), new(a.X, b.Y, a.Z), new(a.X, a.Y, b.Z),
-                    new(a.X, b.Y, b.Z), new(b.X, a.Y, b.Z), new(b.X, b.Y, a.Z), b],
-                cancellationToken);
+            vertices = [a, new(b.X, a.Y, a.Z), new(a.X, b.Y, a.Z), new(a.X, a.Y, b.Z),
+                new(a.X, b.Y, b.Z), new(b.X, a.Y, b.Z), new(b.X, b.Y, a.Z), b];
         }
-        else
+        else if (getVertices is not null)
         {
-            worldVerts = getVertices is null ? GetWorldVertices() : getVertices(this);
+            vertices = getVertices(this);
+            transform = null; // The caller already supplied world vertices.
         }
-        if (worldVerts.Count == 0)
+
+        var bounds = BoundsOf(vertices, transform?.ToMatrix4x4(), cancellationToken);
+        _cachedWorldBounds = bounds;
+        return bounds;
+    }
+
+    private static BoundingBox3d BoundsOf(IReadOnlyList<Vector3d> vertices, double[]? matrix, CancellationToken cancellationToken)
+    {
+        if (vertices.Count == 0)
         {
-            _cachedWorldBounds = BoundingBox3d.Empty;
             return BoundingBox3d.Empty;
         }
 
         double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
         double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity, maxZ = double.NegativeInfinity;
 
-        for (int i = 0; i < worldVerts.Count; i++)
+        for (int i = 0; i < vertices.Count; i++)
         {
             if ((i & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
-            var v = worldVerts[i];
+            var v = vertices[i];
+            if (matrix is not null && !TryTransform(v, matrix, out v))
+            {
+                // GetWorldVertices falls back to the entire local buffer, not just the invalid point.
+                return BoundsOf(vertices, null, cancellationToken);
+            }
+
             if (v.X < minX) minX = v.X;
             if (v.Y < minY) minY = v.Y;
             if (v.Z < minZ) minZ = v.Z;
@@ -163,9 +176,7 @@ public sealed class NwcMesh
             if (v.Z > maxZ) maxZ = v.Z;
         }
 
-        var bounds = new BoundingBox3d(new(minX, minY, minZ), new(maxX, maxY, maxZ));
-        _cachedWorldBounds = bounds;
-        return bounds;
+        return new BoundingBox3d(new(minX, minY, minZ), new(maxX, maxY, maxZ));
     }
 
     /// <summary>
@@ -174,11 +185,9 @@ public sealed class NwcMesh
     /// </summary>
     public IReadOnlyList<Vector3d> GetWorldVertices() => TransformVertices(default);
 
-    internal IReadOnlyList<Vector3d> TransformVertices(CancellationToken cancellationToken) =>
-        TransformVertices(Vertices, cancellationToken);
-
-    private IReadOnlyList<Vector3d> TransformVertices(IReadOnlyList<Vector3d> vertices, CancellationToken cancellationToken)
+    internal IReadOnlyList<Vector3d> TransformVertices(CancellationToken cancellationToken)
     {
+        var vertices = Vertices;
         if (Transform is null)
         {
             return vertices;
@@ -189,20 +198,22 @@ public sealed class NwcMesh
         for (int i = 0; i < vertices.Count; i++)
         {
             if ((i & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
-            var v = vertices[i];
-            double wx = v.X * m[0] + v.Y * m[4] + v.Z * m[8] + m[12];
-            double wy = v.X * m[1] + v.Y * m[5] + v.Z * m[9] + m[13];
-            double wz = v.X * m[2] + v.Y * m[6] + v.Z * m[10] + m[14];
-
-            if (!double.IsFinite(wx) || !double.IsFinite(wy) || !double.IsFinite(wz))
+            if (!TryTransform(vertices[i], m, out world[i]))
             {
                 return vertices;
             }
-
-            world[i] = new Vector3d(wx, wy, wz);
         }
 
         return world;
+    }
+
+    private static bool TryTransform(Vector3d v, double[] m, out Vector3d result)
+    {
+        result = new(
+            v.X * m[0] + v.Y * m[4] + v.Z * m[8] + m[12],
+            v.X * m[1] + v.Y * m[5] + v.Z * m[9] + m[13],
+            v.X * m[2] + v.Y * m[6] + v.Z * m[10] + m[14]);
+        return double.IsFinite(result.X) && double.IsFinite(result.Y) && double.IsFinite(result.Z);
     }
 
     /// <summary>

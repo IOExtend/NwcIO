@@ -498,6 +498,44 @@ public class MeshParserTests
     }
 
     [Fact]
+    public void Mesh_GetWorldBoundingBox_WithRotationBoundsAllTransformedVertices()
+    {
+        var mesh = new NwcMesh
+        {
+            Id = 1,
+            Vertices = [new(0, 0, 0), new(3, 0, 0), new(0, 1, 0)],
+            Indices = [],
+            Transform = new NwcTransform
+            {
+                Id = 1,
+                // Rotate and scale: the missing corner (3,1) of the local box would give a false Y max of 4.
+                Matrix = [1, 1, 0, 0, -1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+            },
+        };
+
+        Assert.Equal(new BoundingBox3d(new(-1, 0, 0), new(3, 3, 0)), mesh.GetWorldBoundingBox());
+    }
+
+    [Fact]
+    public void Mesh_GetWorldBoundingBox_WithNonFiniteTransformUsesAllOriginalVertices()
+    {
+        var mesh = new NwcMesh
+        {
+            Id = 1,
+            Vertices = [new(1, 2, 3), new(4, 5, 6), new(7, 8, 9)],
+            Indices = [],
+            Transform = new NwcTransform
+            {
+                Id = 1,
+                // The first point transforms to a finite value; the second overflows.
+                Matrix = [double.MaxValue, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+            },
+        };
+
+        Assert.Equal(new BoundingBox3d(new(1, 2, 3), new(7, 8, 9)), mesh.GetWorldBoundingBox());
+    }
+
+    [Fact]
     public void Mesh_GetWorldVertices_WithMirroredTransform_AppliesScale()
     {
         var mesh = new NwcMesh
