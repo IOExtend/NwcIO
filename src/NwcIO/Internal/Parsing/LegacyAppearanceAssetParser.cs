@@ -9,8 +9,8 @@ internal static class LegacyAppearanceAssetParser
 
     public static object ReadAsset(LcObjectReader reader, Func<int, object> readBody)
     {
-        reader.ReadString(); // asset-library id
-        reader.ReadString(); // asset type
+        reader.SkipString(); // asset-library id
+        reader.SkipString(); // asset type
         int count = reader.ReadCount(24);
         for (int i = 0; i < count; i++) ReadProperty(reader, readBody);
 
@@ -19,17 +19,17 @@ internal static class LegacyAppearanceAssetParser
         ReadStringList(reader);
         ReadStringList(reader);
         ReadStringList(reader);
-        reader.ReadString();
-        reader.ReadString();
-        reader.ReadString();
+        reader.SkipString();
+        reader.SkipString();
+        reader.SkipString();
         return MetadataOnly;
     }
 
     public static object ReadSchema(LcObjectReader reader, Func<int, object> readBody)
     {
-        reader.ReadString();
-        reader.ReadString();
-        reader.ReadString();
+        reader.SkipString();
+        reader.SkipString();
+        reader.SkipString();
         reader.ReadPointer(SchemaClass, readBody);
         return MetadataOnly;
     }
@@ -38,7 +38,7 @@ internal static class LegacyAppearanceAssetParser
     {
         int type = reader.ReadInt32();
         reader.ReadInt32();
-        reader.ReadString();
+        reader.SkipString();
         int choices = reader.ReadCount(type is 9 or 15 ? 8 : 0);
         reader.ReadInt32();
         int connections = reader.ReadCount(8);
@@ -64,7 +64,7 @@ internal static class LegacyAppearanceAssetParser
                 break;
             case 10:
             case 12:
-                reader.ReadString();
+                reader.SkipString();
                 break;
             case 11: // Entire value is in the connections.
                 break;
@@ -73,7 +73,7 @@ internal static class LegacyAppearanceAssetParser
                 for (int i = 0; i < choices; i++)
                 {
                     reader.ReadInt32();
-                    reader.ReadString();
+                    reader.SkipString();
                 }
                 break;
             case 16:
@@ -91,6 +91,6 @@ internal static class LegacyAppearanceAssetParser
     private static void ReadStringList(LcObjectReader reader)
     {
         int count = reader.ReadCount(4);
-        for (int i = 0; i < count; i++) reader.ReadString();
+        for (int i = 0; i < count; i++) reader.SkipString();
     }
 }

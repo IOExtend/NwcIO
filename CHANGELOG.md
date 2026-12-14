@@ -15,6 +15,7 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 
 ### Fixed
 
+- Read embedded partition lights with class-182 assets, including short light records before another light or the partition source metadata.
 - `NwcAssembly.ToDocument()` keeps property tabs, element links and a common length unit, and no longer confuses identically numbered geometry from different files in the scene adapter.
 - Read zero-valued type-16 properties in class-182 appearance assets in both fragments and hierarchy attributes (#310).
 - Preserve signed 64-bit property values (type 15) in `.nwc` saves and in flat property records.
