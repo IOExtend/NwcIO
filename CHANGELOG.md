@@ -22,6 +22,7 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 - Reopen native caches written from a single root node that owns geometry directly.
 - Read zero-subdivision disks and cylinder sides without losing their fragment links. Validate round fragment bounds against the section and retain an envelope that contains the reconstructed vertices.
 - Preserve known length units when saving and reopening `.nwc` files, including units set with `NwcReaderOptions.LengthUnit`.
+- Read the progress column of TimeLiner CSV, both from `NwcTimeLinerCsvSerializer` and from legacy CSV schedules embedded in `.nwc` files, instead of leaving every task at 0 %.
 
 ## [0.20.0] - 2026-12-08
 
