@@ -4,8 +4,13 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-14
+
 ### Added
 
+- Export IOScene scenes from federated CLI inputs, including folders, NWF files, XML manifests and repeated input flags (#321).
+- Expose disk and cylinder-side source parameters through `NwcMesh.RoundGeometry` when available (#331).
+- Include the owning scene node ID in JSON mesh summaries when a mesh is linked to the scene tree (#333).
 - Keep the original element GUID, Revit IFC override and imported IFC ID separate in `NwcWriter.WriteNative`, even when property tabs have the same localized label.
 - Override the CLI decompression limits per stream and per file with `--max-decompressed-stream-bytes` and `--max-total-decompressed-bytes` (#310).
 - Include model units and source byte size, line segment counts, property types and internal names in JSON when available. Export numeric properties supplied without display text.
@@ -23,6 +28,15 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 - Reopen native caches written from a single root node that owns geometry directly.
 - Read zero-subdivision disks and cylinder sides without losing their fragment links. Validate round fragment bounds against the section and retain an envelope that contains the reconstructed vertices.
 - Preserve known length units when saving and reopening `.nwc` files, including units set with `NwcReaderOptions.LengthUnit`.
+- Read declared units from VUE root partitions with legacy lights (#332).
+- Keep revision suffixes in model root labels and recognize Windows source paths on Unix (#342).
+
+### Performance
+
+- Reduce memory use by deferring stream decompression and using smaller buffers for decoded geometry (#312, #313, #340).
+- Compute exact mesh world bounds without a temporary array of transformed vertices (#338).
+- Avoid full-size temporary vertex and normal arrays when converting scenes (#343).
+- Compress native geometry in chunks without buffering the full raw segment (#344).
 
 ## [0.20.0] - 2026-12-08
 
