@@ -39,26 +39,16 @@ internal sealed class LcObjectReader
     public int PeekInt32() => BinaryPrimitives.TryReadInt32LittleEndian(_data.AsSpan(Position), out int value)
         ? value : throw Fail("i32 passes the end of the data");
 
-    /// <summary>Tries one layout, rolling back the cursor and any newly read objects. The probe must have no external side effects.</summary>
-    public bool Probe(Func<bool> probe)
+    public readonly record struct Checkpoint(int Position, int ObjectCount, int Depth);
+
+    public Checkpoint Save() => new(Position, _objects.Count, _depth);
+
+    // Only restore across complete pointer slots. Earlier object bodies must remain unchanged.
+    public void Restore(Checkpoint start)
     {
-        int start = Position;
-        int count = _objects.Count;
-        int depth = _depth;
-        try
-        {
-            return probe();
-        }
-        catch (InvalidDataException)
-        {
-            return false;
-        }
-        finally
-        {
-            Position = start;
-            _depth = depth;
-            _objects.RemoveRange(count, _objects.Count - count);
-        }
+        Position = start.Position;
+        _depth = start.Depth;
+        _objects.RemoveRange(start.ObjectCount, _objects.Count - start.ObjectCount);
     }
 
     public bool NextIsPointer(int classId)

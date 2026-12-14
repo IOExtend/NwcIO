@@ -702,14 +702,98 @@ internal static class HierarchyParser
             // A shared light takes only the two words of its back-reference.
             int lightCount = _reader.ReadCount(8);
             int light = 0;
-            object ReadLight(int _) => ReadPartitionLight(partitionId, hasFollowingLight: light + 1 < lightCount);
-            Func<int, object> readLight = ReadLight;
-            for (; light < lightCount; light++)
+            var start = _reader.Save();
+            bool sharedFirst = false;
+            bool retrying = false;
+            bool useShared = false;
+            int confirmed = 0;
+            Func<int, object> readLight = _ =>
             {
-                _reader.ReadPointer(PartitionLightClasses, readLight, allowNull: false);
-            }
+                confirmed = light;
+                return ReadPartitionLight(useShared, light + 1 < lightCount);
+            };
 
-            ReadPartitionMetadata(partitionId);
+            // A plausible inline asset can consume several light references and still leave a
+            // valid-looking next header. Keep the shared alternative until the entire list and
+            // metadata fit. Retry iteratively so sibling lights never add to the call stack.
+            Stack<(int Light, LcObjectReader.Checkpoint Start)>? alternatives = null;
+            (int Light, InvalidDataException Error)? furthest = null;
+            int slotsLeft = 2 * lightCount;
+            while (true)
+            {
+                try
+                {
+                    for (; light < lightCount; light++)
+                    {
+                        slotsLeft--;
+                        bool ambiguous = IsAmbiguousLight();
+                        if (ambiguous && !retrying)
+                        {
+                            (alternatives ??= new()).Push((light, _reader.Save()));
+                        }
+
+                        useShared = ambiguous && (retrying ? !sharedFirst : sharedFirst);
+                        retrying = false;
+                        _reader.ReadPointer(PartitionLightClasses, readLight, allowNull: false);
+                        // A shared candidate can skip arbitrary asset bytes as doubles. Reject
+                        // a missing next pointer here, before counting another light attempt.
+                        if (useShared && light + 1 < lightCount && !_reader.NextIsPointer(27))
+                        {
+                            throw _reader.Fail("expected another class-27 light after a shared material index");
+                        }
+                        if (!useShared) confirmed = light + 1;
+                    }
+
+                    ReadPartitionMetadata(partitionId);
+                    if (alternatives is not null && !AtPartitionEnd(partitionId))
+                    {
+                        throw _reader.Fail("expected the next top-level node or hierarchy tail after partition metadata");
+                    }
+                    return;
+                }
+                catch (InvalidDataException error) when (alternatives is not null)
+                {
+                    // Keep the original inline diagnostic on a tie.
+                    if (furthest is null || confirmed > furthest.Value.Light) furthest = (confirmed, error);
+                    if (alternatives.Count == 0) throw furthest.Value.Error;
+                    if (slotsLeft <= 0)
+                    {
+                        // An inline asset can absorb a whole sibling light. Give shared indices
+                        // priority on one restart instead of exploring exponentially many prefixes.
+                        if (sharedFirst) throw furthest.Value.Error;
+                        sharedFirst = true;
+                        slotsLeft = 2 * lightCount;
+                        alternatives.Clear();
+                        light = confirmed = 0;
+                        _reader.Restore(start);
+                        continue;
+                    }
+
+                    var retry = alternatives.Pop();
+                    light = confirmed = retry.Light;
+                    _reader.Restore(retry.Start);
+                    retrying = true;
+                }
+            }
+        }
+
+        private bool IsAmbiguousLight()
+        {
+            // After [id, 27, 1, index] the first aligned double can start with the word 182.
+            int id = _reader.Next;
+            return _sharedNodes is not null && _reader.Position % 8 == 0
+                && _reader.NextWordsAre([id, 27, 1, id + 1, 182]) && _sharedNodes.HasIndex(id + 1);
+        }
+
+        private bool AtPartitionEnd(int partitionId)
+        {
+            if (!_hasFollowingTopLevelNode) return _reader.NextInt32IsEnd(1);
+            if (_reader.NextWordsAre([1, partitionId])) return true;
+            foreach (int cls in _roots!.TopClasses)
+            {
+                if (_reader.NextIsPointer(cls)) return true;
+            }
+            return false;
         }
 
         private void ReadPartitionMetadata(int partitionId)
@@ -737,46 +821,7 @@ internal static class HierarchyParser
             _reader.ReadInt32();
         }
 
-        // [Next, 182] can also be a shared index followed by the low word of an aligned double.
-        // Doubles can mimic an asset and asset fields can mimic a light reference. Check both layouts
-        // against the following record before choosing shared over a new asset.
-        private bool PreferSharedLight(int partitionId, bool hasFollowingLight)
-        {
-            int lightId = _reader.Next - 1;
-            return _reader.Probe(() => Fits(inline: false)) && !_reader.Probe(() => Fits(inline: true));
-
-            bool Fits(bool inline)
-            {
-                if (inline) ReadLightAsset();
-                else _reader.ReadInt32();
-                ReadLightValues(hasAsset: true, legacyAsset: inline, hasFollowingLight);
-                if (hasFollowingLight)
-                {
-                    // The current light can be referenced as soon as its body returns.
-                    return _reader.NextWordsAre([_reader.Next, 27, 1])
-                        || _reader.NextWordsAre([1, lightId])
-                        || (_reader.PeekInt32() == 1 && _reader.NextIsPointer(27));
-                }
-
-                ReadPartitionMetadata(partitionId);
-                if (!_hasFollowingTopLevelNode)
-                {
-                    return _reader.NextInt32IsEnd(1);
-                }
-
-                if (_reader.NextWordsAre([1, partitionId]))
-                {
-                    return true;
-                }
-                foreach (int cls in _roots!.TopClasses)
-                {
-                    if (_reader.NextIsPointer(cls)) return true;
-                }
-                return false;
-            }
-        }
-
-        private object ReadPartitionLight(int partitionId, bool hasFollowingLight)
+        private object ReadPartitionLight(bool useShared, bool hasFollowingLight)
         {
             if (_reader.ReadInt32() != 1)
             {
@@ -784,19 +829,12 @@ internal static class HierarchyParser
             }
 
             bool hasAsset = _reader.PeekInt32() is not (0 or 1);
-            bool legacyAsset = hasAsset && _reader.NextIsPointer(182);
+            bool legacyAsset = hasAsset && !useShared && _reader.NextIsPointer(182);
             if (!hasAsset)
             {
                 _reader.ReadInt32();
             }
-            else if (_sharedNodes is not null
-                && (!legacyAsset || (_reader.Position % 8 == 4 && _sharedNodes.HasIndex(_reader.Next)
-                    && PreferSharedLight(partitionId, hasFollowingLight)))
-                && _sharedNodes.TryReadMaterial(_reader, out _))
-            {
-                legacyAsset = false;
-            }
-            else
+            else if (legacyAsset || _sharedNodes?.TryReadMaterial(_reader, out _) != true)
             {
                 ReadLightAsset();
             }
