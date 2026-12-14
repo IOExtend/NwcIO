@@ -159,11 +159,37 @@ public static class NwcTimeLinerCsvSerializer
             {
                 task.AttachedSelectionSetName = parts[9];
             }
+            if (parts.Count > 10 && !string.IsNullOrWhiteSpace(parts[10]))
+            {
+                if (TryParsePercent(parts[10], out double progress))
+                {
+                    task.Progress = progress;
+                }
+                else
+                {
+                    schedule.Warnings.Add($"Row {rowNumber} ('{id}'): progress '{parts[10]}' is invalid; ignored.");
+                }
+            }
 
             schedule.Tasks.Add(task);
         }
 
         return schedule;
+    }
+
+    // Write stores progress as a whole percent ("50 %"); a bare number is read as a percent as well.
+    private static bool TryParsePercent(string text, out double fraction)
+    {
+        fraction = 0;
+        string number = text.Trim();
+        if (number.EndsWith('%')) number = number[..^1].TrimEnd();
+        if (!double.TryParse(number, NumberStyles.Float, CultureInfo.InvariantCulture, out double percent) ||
+            !double.IsFinite(percent))
+        {
+            return false;
+        }
+        fraction = Math.Clamp(percent / 100.0, 0.0, 1.0);
+        return true;
     }
 
     private static string EscapeCsv(string text)

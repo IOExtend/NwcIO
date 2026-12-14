@@ -85,6 +85,7 @@ public class TimeLinerTests
         Assert.Equal(task.PlannedStart.AddDays(14), task.PlannedEnd);
         Assert.Equal(75000m, task.PlannedCost);
         Assert.Equal("Groundwork Elements", task.AttachedSelectionSetName);
+        Assert.Equal(0.5, task.Progress);
     }
 
     [Fact]
@@ -140,12 +141,14 @@ public class TimeLinerTests
             {
                 PlannedCost = 15000m,
                 ActualCost = 14200m,
-                AttachedSelectionSetName = "ShedElements"
+                AttachedSelectionSetName = "ShedElements",
+                Progress = 1,
             },
             new NwcTimeLinerTask("2", "Erect Steel Frame", baseDate.AddDays(4), baseDate.AddDays(20), NwcTimeLinerTaskType.Construct)
             {
                 PlannedCost = 350000m,
-                AttachedSelectionSetName = "SteelStructure"
+                AttachedSelectionSetName = "SteelStructure",
+                Progress = 0.25,
             }
         ]);
 
@@ -163,12 +166,41 @@ public class TimeLinerTests
         Assert.Equal(15000m, t1.PlannedCost);
         Assert.Equal(14200m, t1.ActualCost);
         Assert.Equal("ShedElements", t1.AttachedSelectionSetName);
+        Assert.Equal(1, t1.Progress);
 
         var t2 = loaded.Tasks[1];
         Assert.Equal("2", t2.Id);
         Assert.Equal("Erect Steel Frame", t2.Name);
         Assert.Equal(NwcTimeLinerTaskType.Construct, t2.TaskType);
         Assert.Equal(350000m, t2.PlannedCost);
+        Assert.Equal(0.25, t2.Progress);
+    }
+
+    [Theory]
+    [InlineData("50 %", 0.5)]
+    [InlineData("12.5%", 0.125)]
+    [InlineData("75", 0.75)]
+    [InlineData("150 %", 1.0)]
+    [InlineData("-5 %", 0.0)]
+    public void Csv_ProgressColumn_IsReadAsPercent(string progress, double expected)
+    {
+        string csv = "h\nT1,A,Construct,2020-01-01,2020-02-01,,,,,," + progress + "\n";
+
+        var task = Assert.Single(NwcTimeLinerCsvSerializer.Read(new StringReader(csv)).Tasks);
+
+        Assert.Equal(expected, task.Progress);
+    }
+
+    [Fact]
+    public void Csv_InvalidProgress_IsWarnedAndLeftAtZero()
+    {
+        const string csv = "h\nT1,A,Construct,2020-01-01,2020-02-01,,,,,,half\nT2,B,Construct,2020-01-01,2020-02-01,,,,,,\n";
+
+        var loaded = NwcTimeLinerCsvSerializer.Read(new StringReader(csv));
+
+        Assert.All(loaded.Tasks, t => Assert.Equal(0, t.Progress));
+        var warning = Assert.Single(loaded.Warnings);
+        Assert.Contains("progress 'half'", warning, StringComparison.Ordinal);
     }
 
     [Fact]
