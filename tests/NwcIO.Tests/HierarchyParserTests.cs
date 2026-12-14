@@ -616,6 +616,48 @@ public class HierarchyParserTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Read_AmbiguousLightAsset_ConsumesExactlyTheDeclaredLights(bool inline)
+    {
+        int lightId = 0;
+        void FirstLight(LcGraphWriter p)
+        {
+            lightId = p.New(27);
+            p.Int(1);
+            if (inline)
+            {
+                p.New(182);
+                p.Str("").Str("").Int(0).Null();
+                p.Int(0).Int(0).Int(0).Int(0); // GUID
+                p.Int(0).Int(0).Int(0).Str("").Str("").Str("");
+                // At the shared layout's boundary the last eight doubles look like references.
+                double reference = BitConverter.Int64BitsToDouble(((long)lightId << 32) | 1);
+                for (int i = 0; i < 13; i++) p.Double(i < 5 ? 0 : reference);
+            }
+            else
+            {
+                // The index and first double look like a new class-182 asset. An inline
+                // interpretation consumes eight references and still sees a valid ninth.
+                p.Int(p.Next).Double(BitConverter.Int64BitsToDouble(182));
+                for (int i = 0; i < 12; i++) p.Double(0);
+            }
+        }
+
+        var references = Enumerable.Repeat<Action<LcGraphWriter>>(p => p.Ref(lightId), 9);
+        var w = Partition(Begin(), "A", 0, _ => { }, lights: [FirstLight, .. references]);
+        int index = lightId + 1;
+        var table = new LcGraphWriter().Int(index + 1);
+        for (int i = 0; i < index; i++) table.Null();
+        table.New(185);
+        table.Str("{}").Str(null).Int(0);
+
+        var nodes = HierarchyParser.Read(End(w), "Model", sharedNodes: new SharedNodeTable(table.ToArray(), readTextures: false));
+
+        Assert.Equal("A", Assert.Single(nodes[0].Children).Name);
+    }
+
+    [Theory]
     [InlineData(1)]
     [InlineData(8)]
     public void Read_SharedPartitionLights_ResolvesEarlierLightObjects(int count)
