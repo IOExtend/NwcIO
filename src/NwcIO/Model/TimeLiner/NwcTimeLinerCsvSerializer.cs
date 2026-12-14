@@ -69,17 +69,26 @@ public static class NwcTimeLinerCsvSerializer
         ArgumentNullException.ThrowIfNull(reader);
 
         var schedule = new NwcTimeLinerSchedule();
-        string? header = reader.ReadLine();
-        if (header is null) return schedule;
+        var records = new CsvRecordReader(reader);
+        if (records.Read(out _, out bool unterminatedHeader) is null) return schedule;
+        if (unterminatedHeader)
+        {
+            schedule.Warnings.Add("Row 1: unterminated quoted CSV header; ignored.");
+        }
 
+        // Rows are counted as CSV records: a quoted field may span several lines.
         int rowNumber = 1;
-        string? line;
-        while ((line = reader.ReadLine()) != null)
+        List<string>? parts;
+        while ((parts = records.Read(out bool blank, out bool unterminated)) != null)
         {
             rowNumber++;
-            if (string.IsNullOrWhiteSpace(line)) continue;
+            if (unterminated)
+            {
+                schedule.Warnings.Add(
+                    $"Row {rowNumber}: a quoted field is not closed; the row was read up to the end of its line.");
+            }
+            if (blank) continue;
 
-            var parts = ParseCsvLine(line);
             if (parts.Count < 5) continue;
 
             string id = parts[0];
@@ -185,46 +194,139 @@ public static class NwcTimeLinerCsvSerializer
 
     private static string EscapeCsv(string text)
     {
-        if (text.Contains(',') || text.Contains('"') || text.Contains('\n') || text.Contains('\r'))
+        // Quoted, because the reader trims unquoted fields, and keeps quoted fields exactly.
+        if (text.Contains(',') || text.Contains('"') || text.Contains('\n') || text.Contains('\r') ||
+            (text.Length > 0 && (char.IsWhiteSpace(text[0]) || char.IsWhiteSpace(text[^1]))))
         {
             return $"\"{text.Replace("\"", "\"\"")}\"";
         }
         return text;
     }
 
-    private static List<string> ParseCsvLine(string line)
+    /// <summary>
+    /// Reads CSV records as <see cref="Write"/> produces them (RFC 4180): a quoted field keeps its text exactly, including
+    /// commas, doubled quotes and line breaks; an unquoted field is trimmed. If a quote is still open at EOF, the
+    /// first physical line is returned with a warning and subsequent lines are read again as separate records.
+    /// </summary>
+    private sealed class CsvRecordReader(TextReader reader)
     {
-        var result = new List<string>();
-        var sb = new StringBuilder();
-        bool inQuotes = false;
+        private int _peeked = -2;
+        private string? _pendingInput;
+        private int _pendingPosition;
 
-        for (int i = 0; i < line.Length; i++)
+        /// <summary>Reads the next record, or null at the end of the input.</summary>
+        public List<string>? Read(out bool blank, out bool unterminated)
         {
-            char c = line[i];
-            if (c == '"')
+            blank = true;
+            unterminated = false;
+            int c = Next();
+            if (c < 0) return null;
+
+            var fields = new List<string>();
+            var sb = new StringBuilder();
+            bool inQuotes = false;
+            bool quoted = false;
+            List<string>? firstLine = null;
+            StringBuilder? continuation = null;
+            for (; c >= 0; c = Next())
             {
-                if (inQuotes && i + 1 < line.Length && line[i + 1] == '"')
+                char ch = (char)c;
+                continuation?.Append(ch);
+                if (inQuotes)
                 {
-                    sb.Append('"');
-                    i++;
+                    if (ch != '"')
+                    {
+                        sb.Append(ch);
+                        if (continuation is null && (ch is '\r' or '\n'))
+                        {
+                            firstLine = [.. fields, sb.ToString(0, sb.Length - 1)];
+                            if (ch == '\r' && Peek() == '\n') sb.Append((char)Next());
+                            continuation = new StringBuilder();
+                        }
+                    }
+                    else if (Peek() == '"')
+                    {
+                        sb.Append('"');
+                        continuation?.Append('"');
+                        Next();
+                    }
+                    else
+                    {
+                        inQuotes = false;
+                    }
+                    continue;
                 }
-                else
+
+                if (ch is '\r' or '\n')
                 {
-                    inQuotes = !inQuotes;
+                    if (ch == '\r' && Peek() == '\n') Next();
+                    break;
+                }
+
+                if (ch == '"')
+                {
+                    // White space before the opening quote is not part of the field.
+                    if (!quoted && string.IsNullOrWhiteSpace(sb.ToString())) sb.Clear();
+                    inQuotes = true;
+                    quoted = true;
+                    blank = false;
+                }
+                else if (ch == ',')
+                {
+                    fields.Add(Field(sb, quoted));
+                    sb.Clear();
+                    quoted = false;
+                    blank = false;
+                }
+                else if (!(quoted && char.IsWhiteSpace(ch)))
+                {
+                    // White space after the closing quote is not part of the field either.
+                    sb.Append(ch);
+                    if (!char.IsWhiteSpace(ch)) blank = false;
                 }
             }
-            else if (c == ',' && !inQuotes)
+
+            if (inQuotes)
             {
-                result.Add(sb.ToString().Trim());
-                sb.Clear();
+                unterminated = true;
+                if (firstLine is not null && continuation is not null)
+                {
+                    // Only retry once we know the quote never closed. Valid multiline fields
+                    // can contain text that looks like a separate record.
+                    _pendingInput = continuation.ToString();
+                    _pendingPosition = 0;
+                    return firstLine;
+                }
             }
-            else
-            {
-                sb.Append(c);
-            }
+
+            fields.Add(Field(sb, quoted));
+            return fields;
         }
 
-        result.Add(sb.ToString().Trim());
-        return result;
+        private static string Field(StringBuilder sb, bool quoted) => quoted ? sb.ToString() : sb.ToString().Trim();
+
+        private int Next()
+        {
+            if (_peeked == -2) return ReadCharacter();
+            int c = _peeked;
+            _peeked = -2;
+            return c;
+        }
+
+        private int Peek()
+        {
+            if (_peeked == -2) _peeked = ReadCharacter();
+            return _peeked;
+        }
+
+        private int ReadCharacter()
+        {
+            if (_pendingInput is not null)
+            {
+                if (_pendingPosition < _pendingInput.Length) return _pendingInput[_pendingPosition++];
+                _pendingInput = null;
+            }
+            return reader.Read();
+        }
     }
 }
