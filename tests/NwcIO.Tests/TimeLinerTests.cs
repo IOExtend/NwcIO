@@ -205,7 +205,7 @@ public class TimeLinerTests
     }
 
     [Fact]
-    public void Csv_UnquotedFieldsAreTrimmedAndAnUnterminatedQuoteEndsAtTheEnd()
+    public void Csv_UnquotedFieldsAreTrimmedAndAnUnterminatedQuoteIsWarned()
     {
         const string csv = "h\r\n T1 , A ,Construct, 2020-01-01 ,2020-02-01\r\nT2,\"open,Construct,2020-01-01,2020-02-01\r\n";
 
@@ -215,6 +215,39 @@ public class TimeLinerTests
         Assert.Equal("T1", task.Id);
         Assert.Equal("A", task.Name);
         Assert.Equal(new DateTimeOffset(2020, 1, 1, 0, 0, 0, TimeSpan.Zero), task.PlannedStart);
+        Assert.Contains(loaded.Warnings, w => w.StartsWith("Row 3: a quoted field is not closed", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    public void Csv_AnUnterminatedQuote_DoesNotDropTheTasksAfterIt(string newline)
+    {
+        string csv = string.Join(newline,
+            "Id,Name,Type,PlannedStart,PlannedEnd",
+            "bad,\"open",
+            "ok,Complete,Construct,2020-01-01,2020-01-02",
+            "T3,\"keeps \"\"this\"\", too\",Demolish,2020-02-01,2020-02-02") + newline;
+
+        var loaded = NwcTimeLinerCsvSerializer.Read(new StringReader(csv));
+
+        Assert.Equal(["ok", "T3"], loaded.Tasks.Select(t => t.Id));
+        Assert.Equal("keeps \"this\", too", loaded.Tasks[1].Name);
+        Assert.Equal(NwcTimeLinerTaskType.Demolish, loaded.Tasks[1].TaskType);
+        var warning = Assert.Single(loaded.Warnings);
+        Assert.StartsWith("Row 2: a quoted field is not closed", warning, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Csv_AnUnterminatedQuoteInAFullRow_KeepsTheRestOfItsLine()
+    {
+        const string csv = "h\nT1,\"Name, open,Construct,2020-01-01,2020-01-02\nT2,B,Construct,2020-01-01,2020-01-02\n";
+
+        var loaded = NwcTimeLinerCsvSerializer.Read(new StringReader(csv));
+
+        // The open field takes the rest of its line, so the first row has too few fields and is skipped; T2 is kept.
+        Assert.Equal("T2", Assert.Single(loaded.Tasks).Id);
+        Assert.Single(loaded.Warnings, w => w.StartsWith("Row 2: a quoted field is not closed", StringComparison.Ordinal));
     }
 
     [Fact]

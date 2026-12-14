@@ -78,6 +78,11 @@ public static class NwcTimeLinerCsvSerializer
         while ((parts = records.Read(out bool blank)) != null)
         {
             rowNumber++;
+            if (records.Unterminated)
+            {
+                schedule.Warnings.Add(
+                    $"Row {rowNumber}: a quoted field is not closed; the row was read up to the end of its line.");
+            }
             if (blank) continue;
 
             if (parts.Count < 5) continue;
@@ -170,37 +175,76 @@ public static class NwcTimeLinerCsvSerializer
 
     /// <summary>
     /// Reads CSV records as <see cref="Write"/> produces them (RFC 4180): a quoted field keeps its text exactly, including
-    /// commas, doubled quotes and line breaks; an unquoted field is trimmed. A quote left open runs to the end of the input.
+    /// commas, doubled quotes and line breaks; an unquoted field is trimmed. A quote that is still open at the end of the
+    /// input is not allowed to swallow the rows after it: that record is read again with its line break ending it, the
+    /// open field keeps the rest of that line, and <see cref="Unterminated"/> is set.
     /// </summary>
     private sealed class CsvRecordReader(TextReader reader)
     {
-        private int _peeked = -2;
+        private readonly string _text = reader.ReadToEnd();
+        private int _pos;
+
+        /// <summary>True when the record last read had a quoted field that was never closed.</summary>
+        public bool Unterminated { get; private set; }
 
         /// <summary>Reads the next record; null at the end of the input. <paramref name="blank"/> tells a line of white
         /// space only.</summary>
         public List<string>? Read(out bool blank)
         {
-            blank = true;
-            int c = Next();
-            if (c < 0) return null;
+            Unterminated = false;
+            if (_pos >= _text.Length)
+            {
+                blank = true;
+                return null;
+            }
 
+            int start = _pos;
+            var fields = Parse(lineBreakEndsQuote: false, out blank, out bool open, out bool brokeInQuote);
+            if (open)
+            {
+                Unterminated = true;
+                if (brokeInQuote)
+                {
+                    // Read the record again as one line, so that the records after it survive.
+                    _pos = start;
+                    fields = Parse(lineBreakEndsQuote: true, out blank, out _, out _);
+                }
+            }
+            return fields;
+        }
+
+        private List<string> Parse(bool lineBreakEndsQuote, out bool blank, out bool open, out bool brokeInQuote)
+        {
+            blank = true;
+            brokeInQuote = false;
             var fields = new List<string>();
             var sb = new StringBuilder();
             bool inQuotes = false;
             bool quoted = false;
-            for (; c >= 0; c = Next())
+            while (_pos < _text.Length)
             {
-                char ch = (char)c;
+                char ch = _text[_pos++];
                 if (inQuotes)
                 {
-                    if (ch != '"')
+                    if (ch is '\r' or '\n')
+                    {
+                        brokeInQuote = true;
+                        if (lineBreakEndsQuote)
+                        {
+                            if (ch == '\r' && Peek() == '\n') _pos++;
+                            inQuotes = false;
+                            break;
+                        }
+                        sb.Append(ch);
+                    }
+                    else if (ch != '"')
                     {
                         sb.Append(ch);
                     }
                     else if (Peek() == '"')
                     {
                         sb.Append('"');
-                        Next();
+                        _pos++;
                     }
                     else
                     {
@@ -211,7 +255,7 @@ public static class NwcTimeLinerCsvSerializer
 
                 if (ch is '\r' or '\n')
                 {
-                    if (ch == '\r' && Peek() == '\n') Next();
+                    if (ch == '\r' && Peek() == '\n') _pos++;
                     break;
                 }
 
@@ -238,24 +282,13 @@ public static class NwcTimeLinerCsvSerializer
                 }
             }
 
+            open = inQuotes;
             fields.Add(Field(sb, quoted));
             return fields;
         }
 
         private static string Field(StringBuilder sb, bool quoted) => quoted ? sb.ToString() : sb.ToString().Trim();
 
-        private int Next()
-        {
-            if (_peeked == -2) return reader.Read();
-            int c = _peeked;
-            _peeked = -2;
-            return c;
-        }
-
-        private int Peek()
-        {
-            if (_peeked == -2) _peeked = reader.Read();
-            return _peeked;
-        }
+        private int Peek() => _pos < _text.Length ? _text[_pos] : -1;
     }
 }
