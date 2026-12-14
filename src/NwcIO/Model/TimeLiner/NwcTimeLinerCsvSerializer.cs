@@ -69,17 +69,17 @@ public static class NwcTimeLinerCsvSerializer
         ArgumentNullException.ThrowIfNull(reader);
 
         var schedule = new NwcTimeLinerSchedule();
-        string? header = reader.ReadLine();
-        if (header is null) return schedule;
+        var records = new CsvRecordReader(reader);
+        if (records.Read(out _) is null) return schedule;
 
+        // Rows are counted as CSV records: a quoted field may span several lines.
         int rowNumber = 1;
-        string? line;
-        while ((line = reader.ReadLine()) != null)
+        List<string>? parts;
+        while ((parts = records.Read(out bool blank)) != null)
         {
             rowNumber++;
-            if (string.IsNullOrWhiteSpace(line)) continue;
+            if (blank) continue;
 
-            var parts = ParseCsvLine(line);
             if (parts.Count < 5) continue;
 
             string id = parts[0];
@@ -159,46 +159,103 @@ public static class NwcTimeLinerCsvSerializer
 
     private static string EscapeCsv(string text)
     {
-        if (text.Contains(',') || text.Contains('"') || text.Contains('\n') || text.Contains('\r'))
+        // Quoted, because the reader trims unquoted fields, and keeps quoted fields exactly.
+        if (text.Contains(',') || text.Contains('"') || text.Contains('\n') || text.Contains('\r') ||
+            (text.Length > 0 && (char.IsWhiteSpace(text[0]) || char.IsWhiteSpace(text[^1]))))
         {
             return $"\"{text.Replace("\"", "\"\"")}\"";
         }
         return text;
     }
 
-    private static List<string> ParseCsvLine(string line)
+    /// <summary>
+    /// Reads CSV records as <see cref="Write"/> produces them (RFC 4180): a quoted field keeps its text exactly, including
+    /// commas, doubled quotes and line breaks; an unquoted field is trimmed. A quote left open runs to the end of the input.
+    /// </summary>
+    private sealed class CsvRecordReader(TextReader reader)
     {
-        var result = new List<string>();
-        var sb = new StringBuilder();
-        bool inQuotes = false;
+        private int _peeked = -2;
 
-        for (int i = 0; i < line.Length; i++)
+        /// <summary>Reads the next record; null at the end of the input. <paramref name="blank"/> tells a line of white
+        /// space only.</summary>
+        public List<string>? Read(out bool blank)
         {
-            char c = line[i];
-            if (c == '"')
+            blank = true;
+            int c = Next();
+            if (c < 0) return null;
+
+            var fields = new List<string>();
+            var sb = new StringBuilder();
+            bool inQuotes = false;
+            bool quoted = false;
+            for (; c >= 0; c = Next())
             {
-                if (inQuotes && i + 1 < line.Length && line[i + 1] == '"')
+                char ch = (char)c;
+                if (inQuotes)
                 {
-                    sb.Append('"');
-                    i++;
+                    if (ch != '"')
+                    {
+                        sb.Append(ch);
+                    }
+                    else if (Peek() == '"')
+                    {
+                        sb.Append('"');
+                        Next();
+                    }
+                    else
+                    {
+                        inQuotes = false;
+                    }
+                    continue;
                 }
-                else
+
+                if (ch is '\r' or '\n')
                 {
-                    inQuotes = !inQuotes;
+                    if (ch == '\r' && Peek() == '\n') Next();
+                    break;
+                }
+
+                if (ch == '"')
+                {
+                    // White space before the opening quote is not part of the field.
+                    if (!quoted && string.IsNullOrWhiteSpace(sb.ToString())) sb.Clear();
+                    inQuotes = true;
+                    quoted = true;
+                    blank = false;
+                }
+                else if (ch == ',')
+                {
+                    fields.Add(Field(sb, quoted));
+                    sb.Clear();
+                    quoted = false;
+                    blank = false;
+                }
+                else if (!(quoted && char.IsWhiteSpace(ch)))
+                {
+                    // White space after the closing quote is not part of the field either.
+                    sb.Append(ch);
+                    if (!char.IsWhiteSpace(ch)) blank = false;
                 }
             }
-            else if (c == ',' && !inQuotes)
-            {
-                result.Add(sb.ToString().Trim());
-                sb.Clear();
-            }
-            else
-            {
-                sb.Append(c);
-            }
+
+            fields.Add(Field(sb, quoted));
+            return fields;
         }
 
-        result.Add(sb.ToString().Trim());
-        return result;
+        private static string Field(StringBuilder sb, bool quoted) => quoted ? sb.ToString() : sb.ToString().Trim();
+
+        private int Next()
+        {
+            if (_peeked == -2) return reader.Read();
+            int c = _peeked;
+            _peeked = -2;
+            return c;
+        }
+
+        private int Peek()
+        {
+            if (_peeked == -2) _peeked = reader.Read();
+            return _peeked;
+        }
     }
 }

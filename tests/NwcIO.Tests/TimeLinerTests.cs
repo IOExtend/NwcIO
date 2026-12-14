@@ -172,6 +172,52 @@ public class TimeLinerTests
     }
 
     [Fact]
+    public void Csv_QuotedFieldsWithLineBreaksAndSpaces_RoundtripExactly()
+    {
+        var start = new DateTimeOffset(2026, 5, 1, 0, 0, 0, TimeSpan.Zero);
+        var schedule = new NwcTimeLinerSchedule(
+        [
+            new NwcTimeLinerTask("1", "Pour slab\r\nlevel 2, zone \"A\"", start, start.AddDays(2))
+            {
+                AttachedSelectionSetName = "Slab\nL2",
+            },
+            new NwcTimeLinerTask("2", " Strip forms ", start.AddDays(3), start.AddDays(4))
+            {
+                AttachedSelectionSetName = "Forms, L2",
+            },
+        ]);
+
+        using var ms = new MemoryStream();
+        NwcTimeLinerCsvSerializer.Write(schedule, ms);
+        ms.Position = 0;
+
+        var loaded = NwcTimeLinerCsvSerializer.Read(ms);
+
+        Assert.Equal(2, loaded.Tasks.Count);
+        Assert.Empty(loaded.Warnings);
+        Assert.Equal("1", loaded.Tasks[0].Id);
+        Assert.Equal("Pour slab\r\nlevel 2, zone \"A\"", loaded.Tasks[0].Name);
+        Assert.Equal(start, loaded.Tasks[0].PlannedStart);
+        Assert.Equal("Slab\nL2", loaded.Tasks[0].AttachedSelectionSetName);
+        Assert.Equal("2", loaded.Tasks[1].Id);
+        Assert.Equal(" Strip forms ", loaded.Tasks[1].Name);
+        Assert.Equal("Forms, L2", loaded.Tasks[1].AttachedSelectionSetName);
+    }
+
+    [Fact]
+    public void Csv_UnquotedFieldsAreTrimmedAndAnUnterminatedQuoteEndsAtTheEnd()
+    {
+        const string csv = "h\r\n T1 , A ,Construct, 2020-01-01 ,2020-02-01\r\nT2,\"open,Construct,2020-01-01,2020-02-01\r\n";
+
+        var loaded = NwcTimeLinerCsvSerializer.Read(new StringReader(csv));
+
+        var task = Assert.Single(loaded.Tasks);
+        Assert.Equal("T1", task.Id);
+        Assert.Equal("A", task.Name);
+        Assert.Equal(new DateTimeOffset(2020, 1, 1, 0, 0, 0, TimeSpan.Zero), task.PlannedStart);
+    }
+
+    [Fact]
     public void Csv_InvalidDatesAndMissingId_AreDeterministicAndWarned()
     {
         const string csv = "h\nT1,A,Construct,2020-01-01,2020-02-01\n,B,Construct,not-a-date,\n";
