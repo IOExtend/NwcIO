@@ -221,6 +221,7 @@ public class TimeLinerTests
     [Theory]
     [InlineData("\n")]
     [InlineData("\r\n")]
+    [InlineData("\r")]
     public void Csv_AnUnterminatedQuote_DoesNotDropTheTasksAfterIt(string newline)
     {
         string csv = string.Join(newline,
@@ -248,6 +249,30 @@ public class TimeLinerTests
         // The open field takes the rest of its line, so the first row has too few fields and is skipped; T2 is kept.
         Assert.Equal("T2", Assert.Single(loaded.Tasks).Id);
         Assert.Single(loaded.Warnings, w => w.StartsWith("Row 2: a quoted field is not closed", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Csv_UnterminatedFinalFieldPreservesEarlierColumns()
+    {
+        const string csv = "h\nT1,A,Construct,2020-01-01,2020-02-01,,,,,\"Unfinished";
+
+        var loaded = NwcTimeLinerCsvSerializer.Read(new StringReader(csv));
+
+        var task = Assert.Single(loaded.Tasks);
+        Assert.Equal("T1", task.Id);
+        Assert.Equal("Unfinished", task.AttachedSelectionSetName);
+        Assert.Single(loaded.Warnings, w => w.StartsWith("Row 2: a quoted field is not closed", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Csv_UnterminatedHeaderWarnsAndPreservesTasks()
+    {
+        const string csv = "\"Task ID,Task Name\nT1,A,Construct,2020-01-01,2020-02-01";
+
+        var loaded = NwcTimeLinerCsvSerializer.Read(new StringReader(csv));
+
+        Assert.Equal("T1", Assert.Single(loaded.Tasks).Id);
+        Assert.Equal("Row 1: unterminated quoted CSV header; ignored.", Assert.Single(loaded.Warnings));
     }
 
     [Fact]
