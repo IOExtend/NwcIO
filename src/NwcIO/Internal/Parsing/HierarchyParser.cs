@@ -29,6 +29,7 @@ internal static class HierarchyParser
     private static ReadOnlySpan<int> TopLevelClassesWithoutPropertyStreams => [22, 53, 32];
 
     private static ReadOnlySpan<int> ChildClasses => [22, 53];
+    private static ReadOnlySpan<int> PartitionChildClasses => [22, 53, 32];
 
     private static ReadOnlySpan<int> UsernameClasses => [52];
 
@@ -37,7 +38,7 @@ internal static class HierarchyParser
     private static ReadOnlySpan<int> NodeAssetClasses => [182, 185];
     private static ReadOnlySpan<int> PartitionLightClasses => [27];
 
-    private static ReadOnlySpan<int> PartitionRootClasses => [86, 79, 66, 70, 76, 98];
+    private static ReadOnlySpan<int> PartitionRootClasses => [86, 79, 66, 70, 76, 92, 98];
 
     private static ReadOnlySpan<int> KnownClasses => [53, 22, 32, 52, 86, 31, 40, 41, 39, 79, 200, 185];
 
@@ -191,7 +192,7 @@ internal static class HierarchyParser
                 throw reader.Fail("class-27 light marker is not 1");
             }
 
-            bool hasAsset = reader.PeekInt32() is not (0 or 1);
+            bool hasAsset = reader.PeekInt32() is not (-1 or 0 or 1);
             if (hasAsset)
             {
                 reader.ReadPointer(NodeAssetClasses, ReadAsset, allowNull: false);
@@ -551,7 +552,8 @@ internal static class HierarchyParser
 
         // The roots the null attribute slots take; ReadStream sets it from the header.
         private PartitionRoots? _roots;
-        private bool _hasFollowingTopLevelNode;
+        private enum Continuation { HierarchyTail, TopLevelNode, PartitionChild, ParentTrailer }
+        private Continuation _continuation;
 
         public Parser(LcObjectReader reader, int guidCount, Func<IReadOnlyList<byte[]>?>? partitionProps,
             int maxExpandedPropertyReferences = DefaultMaxExpandedPropertyReferences, SharedNodeTable? sharedNodes = null)
@@ -576,7 +578,7 @@ internal static class HierarchyParser
 
             _roots = new PartitionRoots(_reader, rootCounts, _partitionProps!);
             _reader.ReadImplicitRoot();
-            var top = ReadNodes(_roots.TopClasses, topLevel: true);
+            var top = ReadNodes(_roots.TopClasses, "top-level node", topLevel: true);
             var (total, _, _) = Measure(top, 0);
             if (_reader.ReadInt32() != 1)
             {
@@ -610,24 +612,29 @@ internal static class HierarchyParser
             66 => ReadElementId(),
             70 => ReadStringProperty(),
             76 => ReadTextProperty(),
+            92 => ReadPublishAttribute(),
             97 => ReadLegacyAppearance(),
             98 => ReadPlaneProperty(),
             _ => throw new InvalidOperationException($"class {classId} has no body reader"),
         };
 
-        private Node[] ReadNodes(ReadOnlySpan<int> allowedClasses, bool topLevel = false)
+        private Node[] ReadNodes(ReadOnlySpan<int> allowedClasses, string slot, bool topLevel = false)
         {
             // A node pointer is never null, so it takes at least [1][id].
             int count = _reader.ReadCount(8);
 
             // Grown as items are read: an array sized from the count could take the rest of the stream at every nesting level.
             var nodes = new List<Node>();
+            var enclosing = _continuation;
             for (int i = 0; i < count; i++)
             {
-                if (topLevel) _hasFollowingTopLevelNode = i + 1 < count;
-                nodes.Add((Node)_reader.ReadPointer(allowedClasses, _readBody, allowNull: false)!);
+                _continuation = topLevel
+                    ? (i + 1 < count ? Continuation.TopLevelNode : Continuation.HierarchyTail)
+                    : (i + 1 < count ? Continuation.PartitionChild : Continuation.ParentTrailer);
+                nodes.Add((Node)_reader.ReadPointer(allowedClasses, _readBody, allowNull: false, slot: slot)!);
             }
 
+            _continuation = enclosing;
             return [.. nodes];
         }
 
@@ -643,7 +650,12 @@ internal static class HierarchyParser
             }
 
             string? name = _reader.ReadString();
-            var username = ReadUsername();
+            var username = ReadUsername(classId switch
+            {
+                32 => "class-32 node username",
+                53 => "class-53 node username",
+                _ => "class-22 node username",
+            });
             bool hidden = (_reader.ReadInt32() & 1) != 0;
             int x = _reader.ReadInt32();
             if (x < 0 || x > _guidCount)
@@ -680,7 +692,12 @@ internal static class HierarchyParser
                 }
             }
 
-            Node[] children = classId is 53 or 32 ? ReadNodes(ChildClasses) : [];
+            Node[] children = classId switch
+            {
+                53 => ReadNodes(ChildClasses, "class-53 child"),
+                32 => ReadNodes(PartitionChildClasses, "class-32 child"),
+                _ => [],
+            };
             if (classId == 32)
             {
                 ReadPartitionTrailer(nodeId);
@@ -734,7 +751,7 @@ internal static class HierarchyParser
 
                         useShared = ambiguous && (retrying ? !sharedFirst : sharedFirst);
                         retrying = false;
-                        _reader.ReadPointer(PartitionLightClasses, readLight, allowNull: false);
+                        _reader.ReadPointer(PartitionLightClasses, readLight, allowNull: false, slot: "class-32 light");
                         // A shared candidate can skip arbitrary asset bytes as doubles. Reject
                         // a missing next pointer here, before counting another light attempt.
                         if (useShared && light + 1 < lightCount && !_reader.NextIsPointer(27))
@@ -747,7 +764,7 @@ internal static class HierarchyParser
                     ReadPartitionMetadata(partitionId);
                     if (alternatives is not null && !AtPartitionEnd(partitionId))
                     {
-                        throw _reader.Fail("expected the next top-level node or hierarchy tail after partition metadata");
+                        throw _reader.Fail("expected the next node, parent trailer or hierarchy tail after partition metadata");
                     }
                     return;
                 }
@@ -787,13 +804,26 @@ internal static class HierarchyParser
 
         private bool AtPartitionEnd(int partitionId)
         {
-            if (!_hasFollowingTopLevelNode) return _reader.NextInt32IsEnd(1);
+            if (_continuation == Continuation.HierarchyTail) return _reader.NextInt32IsEnd(1);
+            if (_continuation == Continuation.ParentTrailer) return NextIsPartitionTrailer();
             if (_reader.NextWordsAre([1, partitionId])) return true;
-            foreach (int cls in _roots!.TopClasses)
+            foreach (int cls in _continuation == Continuation.PartitionChild ? PartitionChildClasses : _roots!.TopClasses)
             {
                 if (_reader.NextIsPointer(cls)) return true;
             }
             return false;
+        }
+
+        // A trailer starts with 2, its light count and, for a positive count, a class-27 pointer. The second word of a
+        // full child trailer can also be 2, so the whole header is checked before the child's trailer counts as short.
+        private bool NextIsPartitionTrailer()
+        {
+            if (!_reader.NextWordsAre([2])) return false;
+            var start = _reader.Save();
+            _reader.ReadInt32();
+            bool trailer = _reader.ReadInt32() == 0 || _reader.NextIsPointer(27);
+            _reader.Restore(start);
+            return trailer;
         }
 
         private void ReadPartitionMetadata(int partitionId)
@@ -810,11 +840,10 @@ internal static class HierarchyParser
             _reader.ReadInt32();
             _reader.SkipString();
             SkipDoubles(7);
-            // Short DWG trailers have one final word (zero) before the next partition or hierarchy tail.
+            // A short DWG trailer ends with one zero word, even before its parent's trailer.
             int flags = _reader.ReadInt32();
             // A reference to this partition becomes valid when its body returns.
-            if (flags == 0 && (_reader.NextIsPointer(32)
-                || _reader.NextWordsAre([1, partitionId]) || _reader.NextInt32IsEnd(1)))
+            if (flags == 0 && AtPartitionEnd(partitionId))
             {
                 return;
             }
@@ -828,7 +857,8 @@ internal static class HierarchyParser
                 throw _reader.Fail("class-27 light marker is not 1");
             }
 
-            bool hasAsset = _reader.PeekInt32() is not (0 or 1);
+            // A built-in light has a selector. A light with an asset has a class-182 or class-185 object in its place.
+            bool hasAsset = _reader.PeekInt32() is not (-1 or 0 or 1);
             bool legacyAsset = hasAsset && !useShared && _reader.NextIsPointer(182);
             if (!hasAsset)
             {
@@ -844,7 +874,7 @@ internal static class HierarchyParser
         }
 
         private void ReadLightAsset() =>
-            _reader.ReadPointer(NodeAssetClasses, _readBody, allowNull: false, allowBackReference: false);
+            _reader.ReadPointer(NodeAssetClasses, _readBody, allowNull: false, allowBackReference: false, slot: "class-27 asset");
 
         private void ReadLightValues(bool hasAsset, bool legacyAsset, bool hasFollowingLight)
         {
@@ -903,7 +933,8 @@ internal static class HierarchyParser
             return (size, propertyReferences, height);
         }
 
-        private Username ReadUsername() => (Username)_reader.ReadPointer(UsernameClasses, _readBody, allowNull: false)!;
+        private Username ReadUsername(string? slot = null) =>
+            (Username)_reader.ReadPointer(UsernameClasses, _readBody, allowNull: false, slot: slot)!;
 
         private Username ReadUsernameBody()
         {
@@ -916,7 +947,7 @@ internal static class HierarchyParser
         private NwcPropertyTab ReadPropertyTab()
         {
             string? name = _reader.ReadString();
-            var username = ReadUsername();
+            var username = ReadUsername("class-86 tab username");
             _reader.ReadInt32();
             string tab = name ?? username.Display ?? "";
 
@@ -925,7 +956,7 @@ internal static class HierarchyParser
             var records = new List<NwcPropertyRecord>();
             for (int i = 0; i < count; i++)
             {
-                var key = ReadUsername();
+                var key = ReadUsername("class-86 property key");
                 int type = _reader.ReadInt32();
                 long? wideInteger = type == 15 ? _reader.ReadInt64() : null;
                 string? value = type switch
@@ -935,7 +966,7 @@ internal static class HierarchyParser
                     2 or 3 => _reader.ReadInt32().ToString(CultureInfo.InvariantCulture),
                     4 or 9 => _reader.ReadString(),
                     5 => FormatUnixSeconds(_reader.ReadInt64()),
-                    8 => ReadUsername().Display,
+                    8 => ReadUsername("class-86 type-8 value").Display,
                     12 => string.Create(CultureInfo.InvariantCulture, $"({_reader.ReadDouble()}, {_reader.ReadDouble()}, {_reader.ReadDouble()})"),
                     13 => string.Create(CultureInfo.InvariantCulture, $"({_reader.ReadDouble()}, {_reader.ReadDouble()})"),
                     15 => wideInteger?.ToString(CultureInfo.InvariantCulture),
@@ -967,7 +998,7 @@ internal static class HierarchyParser
                 throw _reader.Fail("class-66 name is not null");
             }
 
-            var key = ReadUsername();
+            var key = ReadUsername("class-66 key");
             int flags = _reader.ReadInt32();
             bool dwgHandle = key.Internal == "LcOpDwgEntityAttrib";
             bool legacyFlags = flags is 0x01000000 or 0x00020000;
@@ -1003,6 +1034,20 @@ internal static class HierarchyParser
             var key = ReadUsername();
             _reader.ReadInt32();
             return SingleProperty(key, 4, _reader.ReadString(), label: label);
+        }
+
+        // Class 92 publish metadata has four strings on each side of the aligned timestamps.
+        private object ReadPublishAttribute()
+        {
+            _reader.SkipString();
+            _reader.ReadPointer(UsernameClasses, _readBody);
+            _reader.ReadInt32();
+            _reader.ReadInt32();
+            for (int i = 0; i < 4; i++) _reader.SkipString();
+            _reader.ReadInt64();
+            _reader.ReadInt64();
+            for (int i = 0; i < 4; i++) _reader.SkipString();
+            return Dropped;
         }
 
         // Legacy class 98: an unnamed attribute with one named group of vectors (8) and points (9).
@@ -1316,14 +1361,15 @@ internal static class HierarchyParser
             _reader.ReadString();
             int x = _reader.ReadInt32();
             int y = _reader.ReadInt32();
-            // The selector 1 is followed by a zero in the observed layout. Asset back-references use a nonzero id.
-            if (x == 0 && y == 0 && (_reader.PeekInt32() == 0 || _reader.NextWordsAre([1, 0])))
+            // The selector 1 can precede a zero or a new group pointer. Asset back-references use an earlier id.
+            if (x == 0 && y == 0 && (_reader.PeekInt32() is -1 or 0
+                || _reader.NextWordsAre([1, 0]) || _reader.NextWordsAre([1, _reader.Next, 53])))
             {
                 _reader.ReadInt32();
             }
             else if (_reader.NextIsPointer(182) || _sharedNodes?.TryReadMaterial(_reader, out _) != true)
             {
-                _reader.ReadPointer(NodeAssetClasses, _readBody, allowNull: false);
+                _reader.ReadPointer(NodeAssetClasses, _readBody, allowNull: false, slot: "class-200 asset");
             }
 
             return Dropped;

@@ -44,7 +44,7 @@ internal static class LegacyAppearanceAssetParser
         int connections = reader.ReadCount(8);
         for (int i = 0; i < connections; i++)
         {
-            reader.ReadPointer(AssetClass, readBody, allowNull: false);
+            reader.ReadPointer(AssetClass, readBody, allowNull: false, slot: "class-182 property connection");
         }
 
         switch (type)

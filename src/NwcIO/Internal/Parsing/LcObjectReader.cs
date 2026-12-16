@@ -219,12 +219,15 @@ internal sealed class LcObjectReader
         ReadOnlySpan<int> allowedClasses,
         Func<int, object> readBody,
         bool allowNull = true,
-        bool allowBackReference = true)
+        bool allowBackReference = true,
+        string? slot = null)
     {
         int lead = ReadInt32();
         if (lead == 0)
         {
-            return allowNull ? null : throw Fail("null pointer in a slot that needs an object");
+            return allowNull ? null : throw Fail(slot is null
+                ? "null pointer in a slot that needs an object"
+                : $"null pointer in {slot}");
         }
 
         if (lead == 1)

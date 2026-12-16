@@ -72,11 +72,18 @@ public class PartitionLengthUnitTests
         Assert.Equal(expected, NwcDocument.Open(input).LengthUnit);
     }
 
+    [Fact]
+    public void Open_RootPartition_WithLegacyLightSelector_UsesDeclaredUnit()
+    {
+        using var input = File(Partition(2, lightDoubles: 13, lightSelector: -1));
+        Assert.Equal(NwcLengthUnit.Millimeters, NwcDocument.Open(input).LengthUnit);
+    }
+
     private static MemoryStream File(byte[] partition) => new(SyntheticNwcFile.Build(FormatVectors.H1, null, [], [],
         extraStreams: [("cache\\LcOpNwdPartition", partition)]));
 
     private static byte[] Partition(int unit, string loader = "lcodpdbx0", bool includeNode = true,
-        bool includeTrailer = true, int? lightDoubles = null, bool hasAsset = false, int? type16Value = null)
+        bool includeTrailer = true, int? lightDoubles = null, bool hasAsset = false, int? type16Value = null, int lightSelector = 0)
     {
         var w = new LcGraphWriter();
         w.New(32);
@@ -107,7 +114,7 @@ public class PartitionLengthUnitTests
                 }
                 else if (count > 0)
                 {
-                    w.Int(0);
+                    w.Int(lightSelector);
                 }
                 for (int i = 0; i < count; i++) w.Double(0);
             }
