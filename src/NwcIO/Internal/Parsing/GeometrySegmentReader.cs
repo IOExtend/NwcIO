@@ -31,7 +31,7 @@ internal static class GeometrySegmentReader
 
         if (compact)
         {
-            throw new InvalidDataException($"LcOpNwdGeometry record {wide.FailedAt}: {wide.Error!.Message}", wide.Error);
+            throw Record(lengths, wide.FailedAt, wide.Error!);
         }
 
         var narrow = await TryParseAll(chunks, lengths, 8, compact: false, GeometryLayout.Packed, formatVersion, cancellationToken)
@@ -68,7 +68,7 @@ internal static class GeometrySegmentReader
             (index, inner) = (raw.FailedAt, raw.Error!);
         }
 
-        throw new InvalidDataException($"LcOpNwdGeometry record {index}: {inner.Message}", inner);
+        throw Record(lengths, index, inner);
     }
 
     private static (int[] Lengths, bool Compact, bool CanBeCompact) ReadToc(IReadOnlyList<LcRawStream> chunks, byte[] toc, bool allowCompact)
@@ -167,4 +167,8 @@ internal static class GeometrySegmentReader
     }
 
     private static InvalidDataException Toc(string rule) => new($"LcOpNwdGeometry TOC: {rule}");
+
+    // The TOC length lets a report of an unreadable record be told apart from another one without sending its bytes.
+    private static InvalidDataException Record(int[] lengths, int index, InvalidDataException error)
+        => new($"LcOpNwdGeometry record {index}: {error.Message} (record length {lengths[index]})", error);
 }

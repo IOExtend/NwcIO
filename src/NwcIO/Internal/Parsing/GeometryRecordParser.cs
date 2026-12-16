@@ -333,7 +333,7 @@ internal static class GeometryRecordParser
 
             if (!compact && s > 0 && s <= p1)
             {
-                throw Fail("corner count is not above p1", at);
+                throw Fail($"corner count {s} is not above p1 {p1}", at);
             }
 
             int cornerCount = s == 0 ? p1 : s;

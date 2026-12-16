@@ -143,7 +143,7 @@ public class GeometrySegmentReaderTests
         // R5 + 8 zero bytes: B = 16 fails in its palette, B = 8 at its end
         byte[] record = [.. FormatVectors.R5, .. new byte[8]];
         var ex = Assert.Throws<InvalidDataException>(() => GeometrySegmentReader.Read([Chunk(record, 1)], Toc(1, [1], [136], padTo8: true)));
-        Assert.Equal("LcOpNwdGeometry record 0: unused packed bit is set at +96", ex.Message);
+        Assert.Equal("LcOpNwdGeometry record 0: unused packed bit is set at +96 (record length 136)", ex.Message);
     }
 
     [Fact]
