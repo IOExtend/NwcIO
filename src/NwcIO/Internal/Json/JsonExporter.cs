@@ -1,5 +1,7 @@
+using System.Globalization;
 using System.Text.Json;
 using NwcIO.Internal.Container;
+using NwcIO.Internal.Parsing;
 using NwcIO.Model;
 
 namespace NwcIO.Internal.Json;
@@ -41,6 +43,7 @@ internal static class JsonExporter
         writer.WriteString("sourcePath", document.FileInfo.SourcePath);
         writer.WriteString("sourceTimestampUtc", document.FileInfo.SourceTimestampUtc?.ToString("O"));
         writer.WriteString("loaderPlugin", document.FileInfo.LoaderPlugin);
+        WriteModelMetadata(writer, document);
         if (document.FileInfo.FormatVersion is not null)
         {
             writer.WriteNumber("formatVersion", document.FileInfo.FormatVersion.Value);
@@ -70,13 +73,7 @@ internal static class JsonExporter
             writer.WriteStartObject();
             writer.WriteNumber("firstInt", record.FirstInt);
             writer.WriteNumber("tag", record.Tag);
-            writer.WriteString("name", record.Name);
-            writer.WriteString("class", record.Class);
-            if (record.Value is not null)
-            {
-                writer.WriteNumber("valueType", record.ValueType);
-                writer.WriteString("value", record.Value);
-            }
+            WriteProperty(writer, record);
 
             writer.WriteEndObject();
             await FlushIfNeeded(writer, asynchronous, cancellationToken).ConfigureAwait(false);
@@ -176,6 +173,10 @@ internal static class JsonExporter
                 writer.WriteString("name", mesh.Name);
                 writer.WriteNumber("vertexCount", mesh.Vertices.Count);
                 writer.WriteNumber("triangleCount", mesh.TriangleCount);
+                if (mesh.LineIndices.Count > 0)
+                {
+                    writer.WriteNumber("lineSegmentCount", mesh.LineIndices.Count / 2);
+                }
 
                 if (mesh.IsPointSet)
                 {
@@ -375,6 +376,49 @@ internal static class JsonExporter
 
     private const int FlushThreshold = 64 * 1024;
 
+    internal static void WriteModelMetadata(Utf8JsonWriter writer, NwcDocument document)
+    {
+        if (document.FileInfo.SourceByteSize is long size)
+        {
+            writer.WriteNumber("sourceByteSize", size);
+        }
+        if (document.MetresPerUnit is double metres)
+        {
+            writer.WriteString("lengthUnit", document.LengthUnit.GetSymbol());
+            writer.WriteNumber("metresPerUnit", metres);
+        }
+    }
+
+    private static void WriteProperty(Utf8JsonWriter writer, NwcPropertyRecord record)
+    {
+        writer.WriteString("name", record.Name);
+        writer.WriteString("class", record.Class);
+        if (record.TabInternalName is { } tab)
+        {
+            writer.WriteString("tabInternalName", tab);
+        }
+        if (record.InternalName is { } key)
+        {
+            writer.WriteString("internalName", key);
+        }
+
+        // Match the reader's display strings for programmatically supplied numeric values.
+        string? value = record.Value ?? record.IntValue switch
+        {
+            long seconds when record.ValueType == 5 => HierarchyParser.FormatUnixSeconds(seconds),
+            long integer => integer.ToString(CultureInfo.InvariantCulture),
+            _ => record.DoubleValue?.ToString("R", CultureInfo.InvariantCulture),
+        };
+        if (record.Tag == 52 || value is not null)
+        {
+            writer.WriteNumber("valueType", record.ValueType);
+        }
+        if (value is not null)
+        {
+            writer.WriteString("value", value);
+        }
+    }
+
     private static async ValueTask WriteNodeRecursive(Utf8JsonWriter writer, NwcNode node, bool asynchronous, CancellationToken cancellationToken)
     {
         writer.WriteNumber("id", node.Id);
@@ -430,12 +474,7 @@ internal static class JsonExporter
             {
                 await FlushIfNeeded(writer, asynchronous, cancellationToken).ConfigureAwait(false);
                 writer.WriteStartObject();
-                writer.WriteString("name", prop.Name);
-                writer.WriteString("class", prop.Class);
-                if (prop.Value is not null)
-                {
-                    writer.WriteString("value", prop.Value);
-                }
+                WriteProperty(writer, prop);
 
                 writer.WriteEndObject();
             }

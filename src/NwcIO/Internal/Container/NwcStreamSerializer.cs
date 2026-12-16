@@ -204,9 +204,9 @@ internal static class NwcStreamSerializer
 
     private static void ValidatePropertyValue(NwcPropertyRecord record, int valueType)
     {
-        if (valueType is < 0 or > 13)
+        if (valueType is < 0 or 14 or > 15)
         {
-            throw new ArgumentException($"Property '{record.Name}' (record {record.FirstInt}) has unsupported value type {valueType}; the .nwc writer stores types 0..13.");
+            throw new ArgumentException($"Property '{record.Name}' (record {record.FirstInt}) has unsupported value type {valueType}; the .nwc writer stores types 0..13 and 15.");
         }
 
         if (valueType is 0 or 2 or 3 && record.IntValue is < int.MinValue or > int.MaxValue)
@@ -297,8 +297,8 @@ internal static class NwcStreamSerializer
             : DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         w.Write(timestamp);
 
-        // [int64 source file size]
-        w.Write(fileInfo.SourceByteSize ?? 0L);
+        // [int64 source file size], negative when unknown
+        w.Write(fileInfo.SourceByteSize ?? -1L);
 
         // Length-prefixed loader plugin
         string plugin = !string.IsNullOrWhiteSpace(fileInfo.LoaderPlugin) ? fileInfo.LoaderPlugin : "LcOpRevitExport";
@@ -307,18 +307,25 @@ internal static class NwcStreamSerializer
         w.Write(pluginBytes);
         w.Write(new byte[(4 - (pluginBytes.Length % 4)) % 4]);
 
-        // Options
-        if (fileInfo.Options.Count > 0)
+        // Put the declaration before the partially decoded export options. Older readers see one more option.
+        if (fileInfo.LengthUnit != NwcLengthUnit.Unknown)
         {
-            foreach (var opt in fileInfo.Options)
-            {
-                byte[] optBytes = Encoding.UTF8.GetBytes(opt);
-                w.Write(optBytes.Length);
-                w.Write(optBytes);
-            }
+            WriteOption(PartitionHeaderParser.WriterUnitPrefix + fileInfo.LengthUnit);
+        }
+
+        foreach (var option in fileInfo.Options)
+        {
+            WriteOption(option);
         }
 
         return ms.ToArray();
+
+        void WriteOption(string option)
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(option);
+            w.Write(bytes.Length);
+            w.Write(bytes);
+        }
     }
 
     public static byte[] BuildSceneTreeStream(IReadOnlyList<NwcPropertyRecord> records, NwcNode? rootNode)
@@ -398,6 +405,10 @@ internal static class NwcStreamSerializer
             case 11:
                 w.Write(doubleValue
                     ?? (double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var dv) ? dv : 0.0));
+                break;
+            case 15:
+                w.Write(intValue ?? (long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var integer)
+                    ? integer : throw new ArgumentException("A type-15 property requires a signed 64-bit integer.", nameof(value))));
                 break;
             case 5:
                 long unixSec = intValue ?? 0L;

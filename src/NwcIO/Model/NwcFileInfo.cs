@@ -9,6 +9,17 @@ public sealed class NwcFileInfo
     /// <summary>Path of the source document the cache was exported from (e.g. an .rvt file).</summary>
     public string? SourcePath { get; set; }
 
+    internal string? GetRootName(string? fallbackRootName) =>
+        GetPortablePathStem(SourcePath) ?? (string.IsNullOrEmpty(fallbackRootName) ? null : fallbackRootName);
+
+    internal static string? GetPortablePathStem(string? value)
+    {
+        // Embedded paths can use either separator, regardless of the reader's operating system.
+        ReadOnlySpan<char> path = value;
+        var name = Path.GetFileNameWithoutExtension(path[(path.LastIndexOfAny('/', '\\') + 1)..]);
+        return name.IsEmpty ? null : name.ToString();
+    }
+
     /// <summary>Timestamp stored in the file (Unix seconds, interpreted as UTC).</summary>
     public DateTime? SourceTimestampUtc { get; set; }
 
@@ -32,10 +43,9 @@ public sealed class NwcFileInfo
     public string? ChunkMarker { get; set; }
 
     /// <summary>
-    /// Length unit of coordinates and raw length values. Navisworks does not store the unit in a stream we decode;
-    /// the reader infers <see cref="NwcLengthUnit.Feet"/> for the Revit loader/exporter and leaves it
-    /// <see cref="NwcLengthUnit.Unknown"/> otherwise, except linked writer caches, which declare metres in their
-    /// header options. Override with <see cref="NwcReaderOptions.LengthUnit"/>.
+    /// Length unit of coordinates and raw length values, from the root partition or NwcIO writer header.
+    /// Without a declaration the reader uses metres for linked writer caches, feet for the Revit loader/exporter
+    /// and <see cref="NwcLengthUnit.Unknown"/> otherwise. Override with <see cref="NwcReaderOptions.LengthUnit"/>.
     /// </summary>
     public NwcLengthUnit LengthUnit { get; set; } = NwcLengthUnit.Unknown;
 }

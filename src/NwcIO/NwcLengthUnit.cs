@@ -3,10 +3,10 @@ namespace NwcIO;
 /// <summary>The length unit of a document's coordinates and length values.</summary>
 public enum NwcLengthUnit
 {
-    /// <summary>The unit is not known; no file names its unit.</summary>
+    /// <summary>The unit is not known.</summary>
     Unknown = 0,
 
-    /// <summary>International foot, 0.3048 m. Feet when the cache was written by the Revit loader <c>LcNwcLoaderPlugin:lcldrevit</c> or the Revit NWC exporter <c>nwexportrevit</c>; no file names its unit.</summary>
+    /// <summary>International foot, 0.3048 m. The default for the Revit loader <c>LcNwcLoaderPlugin:lcldrevit</c> and the Revit NWC exporter <c>nwexportrevit</c>.</summary>
     Feet = 1,
 
     /// <summary>Meter (SI base unit), 1.0 m.</summary>

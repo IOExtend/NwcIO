@@ -13,7 +13,9 @@ namespace NwcIO.Internal.Parsing;
 /// </summary>
 internal static class PartitionHeaderParser
 {
-    public static NwcFileInfo Parse(LcRawStream stream)
+    internal const string WriterUnitPrefix = "IOExtend.NwcWriter.LengthUnit/1:";
+
+    public static NwcFileInfo Parse(LcRawStream stream, bool readWriterUnit = false)
     {
         var info = new NwcFileInfo();
         var data = stream.Data;
@@ -75,7 +77,20 @@ internal static class PartitionHeaderParser
         info.LoaderPlugin = plugin!.TrimEnd('\0');
         if (padded)
         {
-            info.Options = ScanOptionStrings(data, pos);
+            var options = ScanOptionStrings(data, pos);
+            if (readWriterUnit && options.Count > 0 && options[0].StartsWith(WriterUnitPrefix, StringComparison.Ordinal))
+            {
+                var name = options[0].AsSpan(WriterUnitPrefix.Length);
+                // Enum.TryParse alone also accepts numbers, comma-separated names and whitespace.
+                if (Enum.TryParse<NwcLengthUnit>(name, out var unit) && unit != NwcLengthUnit.Unknown
+                    && name.SequenceEqual(Enum.GetName(unit)))
+                {
+                    info.LengthUnit = unit;
+                    options.RemoveAt(0);
+                }
+            }
+
+            info.Options = options;
         }
 
         return info;

@@ -31,11 +31,25 @@ internal sealed class LcObjectReader
 
     public int Position { get; private set; }
 
+    public ReadOnlySpan<byte> Remaining => _data.AsSpan(Position);
+
     /// <summary>The id the next new object takes; inside a body, the body's own id is <c>Next - 1</c> until it reads a pointer.</summary>
     public int Next => _firstId + _objects.Count;
 
     public int PeekInt32() => BinaryPrimitives.TryReadInt32LittleEndian(_data.AsSpan(Position), out int value)
         ? value : throw Fail("i32 passes the end of the data");
+
+    public readonly record struct Checkpoint(int Position, int ObjectCount, int Depth);
+
+    public Checkpoint Save() => new(Position, _objects.Count, _depth);
+
+    // Only restore across complete pointer slots. Earlier object bodies must remain unchanged.
+    public void Restore(Checkpoint start)
+    {
+        Position = start.Position;
+        _depth = start.Depth;
+        _objects.RemoveRange(start.ObjectCount, _objects.Count - start.ObjectCount);
+    }
 
     public bool NextIsPointer(int classId)
     {
@@ -63,7 +77,7 @@ internal sealed class LcObjectReader
 
     public bool NextWordsAre(ReadOnlySpan<int> words)
     {
-        var remaining = _data.AsSpan(Position);
+        var remaining = Remaining;
         if (words.Length > remaining.Length / sizeof(int))
         {
             return false;
@@ -109,7 +123,11 @@ internal sealed class LcObjectReader
     }
 
     /// <summary>[len][UTF-8 bytes][zero pad to 4]; a length of -1 is null.</summary>
-    public string? ReadString()
+    public string? ReadString() => ReadString(decode: true);
+
+    public void SkipString() => ReadString(decode: false);
+
+    private string? ReadString(bool decode)
     {
         int length = ReadInt32();
         if (length == -1)
@@ -122,7 +140,7 @@ internal sealed class LcObjectReader
         var bytes = _data.AsSpan(start, length);
         if (Utf8.IsValid(bytes))
         {
-            return Encoding.UTF8.GetString(bytes);
+            return decode ? Encoding.UTF8.GetString(bytes) : null;
         }
 
         // Some writers store UTF-16 surrogate code units as three-byte sequences in UTF-8 strings.
@@ -139,7 +157,7 @@ internal sealed class LcObjectReader
 
         if (repaired is not null && Utf8.IsValid(repaired))
         {
-            return Encoding.UTF8.GetString(repaired);
+            return decode ? Encoding.UTF8.GetString(repaired) : null;
         }
 
         throw Fail("string is not valid UTF-8");
@@ -201,12 +219,15 @@ internal sealed class LcObjectReader
         ReadOnlySpan<int> allowedClasses,
         Func<int, object> readBody,
         bool allowNull = true,
-        bool allowBackReference = true)
+        bool allowBackReference = true,
+        string? slot = null)
     {
         int lead = ReadInt32();
         if (lead == 0)
         {
-            return allowNull ? null : throw Fail("null pointer in a slot that needs an object");
+            return allowNull ? null : throw Fail(slot is null
+                ? "null pointer in a slot that needs an object"
+                : $"null pointer in {slot}");
         }
 
         if (lead == 1)

@@ -22,6 +22,7 @@ namespace NwcIO.Internal.Parsing;
 ///     - 8: reference element [refId:4][refTag:4][refName][refClass]
 ///     - 12: Point3D (24 bytes)
 ///     - 13: Point2D (16 bytes)
+///     - 15: signed int64 (8 bytes)
 /// The scanner searches forward resiliently for tags 52/53 across the decompressed chunk.
 /// </remarks>
 internal sealed class PropertyRecordScanner
@@ -131,11 +132,13 @@ internal sealed class PropertyRecordScanner
                                 }
                                 break;
                             case 5: // DateTime (int64 unix seconds)
+                            case 15: // signed int64
                                 if (pNext + 8 <= _data.Length)
                                 {
-                                    long unixSec = BinaryPrimitives.ReadInt64LittleEndian(_data.AsSpan(pNext));
-                                    intValue = unixSec;
-                                    value = HierarchyParser.FormatUnixSeconds(unixSec);
+                                    intValue = BinaryPrimitives.ReadInt64LittleEndian(_data.AsSpan(pNext));
+                                    value = valueType == 5
+                                        ? HierarchyParser.FormatUnixSeconds(intValue.Value)
+                                        : intValue.Value.ToString(CultureInfo.InvariantCulture);
                                     pNext += 8;
                                 }
                                 break;

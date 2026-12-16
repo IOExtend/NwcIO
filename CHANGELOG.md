@@ -4,19 +4,49 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 
 ## [Unreleased]
 
-### Added
-
-- Override the CLI decompression limits per stream and per file with `--max-decompressed-stream-bytes` and `--max-total-decompressed-bytes` (#310).
-- Read quantised positions in geometry records, and geometry stores written without compression: plain positions, one attribute entry per vertex, and plain strip and corner arrays whose width follows the format version (#310).
-
 ### Fixed
 
-- Read zero-valued type-16 properties in class-182 appearance assets in both fragments and hierarchy attributes (#310).
-- Read class-55 appearance override words from the appearance flags (bits 64, 2, 4, and 8 from format version 405) instead of the `0x71`/`0x61` special cases, and accept appearances without a class-54 material, which get an inferred neutral material. Streams that only read under the earlier rules still do (#310).
-- Read zero-subdivision disks and cylinder sides without losing their fragment links. Validate round fragment bounds against the section and retain an envelope that contains the reconstructed vertices.
+- Read the progress column of TimeLiner CSV, both from `NwcTimeLinerCsvSerializer` and from legacy CSV schedules embedded in `.nwc` files, instead of leaving every task at 0 %.
+- Read TimeLiner CSV fields that `NwcTimeLinerCsvSerializer` writes: quoted text keeps its commas, quotes, line breaks and surrounding spaces instead of splitting the task across rows. A quoted field that is never closed no longer swallows the rows after it, and the reader warns about it.
+- Write characters outside the Basic Multilingual Plane (emoji, rare CJK ideographs) in IFC strings as `\X4\` codes instead of splitting their surrogate pairs into two `\X2\` codes that readers decode as broken text.
 - Read class-92 publish attributes in NWD partition property streams (#310).
 - Read nested partitions in federated NWD hierarchies (#310).
 - Read legacy material and light selectors in NWD hierarchies, including `-1` and a material selector followed by a new group (#310).
+- Name the slot in "null pointer" errors of the NWD hierarchy, such as `null pointer in class-53 node username`, instead of one message for every slot (#310).
+
+## [0.21.0] - 2026-12-14
+
+### Added
+
+- Export IOScene scenes from federated CLI inputs, including folders, NWF files, XML manifests and repeated input flags (#321).
+- Expose disk and cylinder-side source parameters through `NwcMesh.RoundGeometry` when available (#331).
+- Include the owning scene node ID in JSON mesh summaries when a mesh is linked to the scene tree (#333).
+- Keep the original element GUID, Revit IFC override and imported IFC ID separate in `NwcWriter.WriteNative`, even when property tabs have the same localized label.
+- Override the CLI decompression limits per stream and per file with `--max-decompressed-stream-bytes` and `--max-total-decompressed-bytes` (#310).
+- Include model units and source byte size, line segment counts, property types and internal names in JSON when available. Export numeric properties supplied without display text.
+- Read quantised positions in geometry records, and geometry stores written without compression: plain positions, one attribute entry per vertex, and plain strip and corner arrays whose width follows the format version (#310).
+- `NwcWriter.WriteNative` writes point sets with optional per-point colours alongside triangle and line meshes.
+- `NwcWriter.WriteNative` keeps rotations, signed uniform scales and explicit affine mesh placements instead of rejecting them or dropping the matrix.
+
+### Fixed
+
+- Read embedded partition lights with class-182 assets, including short light records before another light or the partition source metadata.
+- `NwcAssembly.ToDocument()` keeps property tabs, element links and a common length unit, and no longer confuses identically numbered geometry from different files in the scene adapter.
+- Read zero-valued type-16 properties in class-182 appearance assets in both fragments and hierarchy attributes (#310).
+- Preserve signed 64-bit property values (type 15) in `.nwc` saves and in flat property records.
+- Read class-55 appearance override words from the appearance flags (bits 64, 2, 4, and 8 from format version 405) instead of the `0x71`/`0x61` special cases, and accept appearances without a class-54 material, which get an inferred neutral material. Streams that only read under the earlier rules still do (#310).
+- Reopen native caches written from a single root node that owns geometry directly.
+- Read zero-subdivision disks and cylinder sides without losing their fragment links. Validate round fragment bounds against the section and retain an envelope that contains the reconstructed vertices.
+- Preserve known length units when saving and reopening `.nwc` files, including units set with `NwcReaderOptions.LengthUnit`.
+- Read declared units from VUE root partitions with legacy lights (#332).
+- Keep revision suffixes in model root labels and recognize Windows source paths on Unix (#342).
+
+### Performance
+
+- Reduce memory use by deferring stream decompression and using smaller buffers for decoded geometry (#312, #313, #340).
+- Compute exact mesh world bounds without a temporary array of transformed vertices (#338).
+- Avoid full-size temporary vertex and normal arrays when converting scenes (#343).
+- Compress native geometry in chunks without buffering the full raw segment (#344).
 
 ## [0.20.0] - 2026-12-08
 

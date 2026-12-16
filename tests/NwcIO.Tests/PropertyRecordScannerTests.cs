@@ -154,6 +154,8 @@ public class PropertyRecordScannerTests
             new() { FirstInt = 8, Tag = 52, Name = "Point3Prop", Class = "Tab", ValueType = 12, Value = "(1, 2, 3)" },
             new() { FirstInt = 9, Tag = 52, Name = "Point2Prop", Class = "Tab", ValueType = 13, Value = "(4, 5)" },
             new() { FirstInt = 10, Tag = 52, Name = "RefProp", Class = "Tab", ValueType = 8, Value = "Target", ReferenceId = 42, ReferenceTag = 7, ReferenceClass = "LcRevitData_Element" },
+            new() { FirstInt = 11, Tag = 52, Name = "Int64Min", Class = "Tab", ValueType = 15, Value = "-9223372036854775808" },
+            new() { FirstInt = 12, Tag = 52, Name = "Int64Max", Class = "Tab", ValueType = 15, Value = "9223372036854775807" },
         };
 
         var streamBytes = Internal.Container.NwcStreamSerializer.BuildSceneTreeStream(inputRecords, null);
@@ -173,6 +175,8 @@ public class PropertyRecordScannerTests
         Assert.Equal(42, reference.ReferenceId);
         Assert.Equal(7, reference.ReferenceTag);
         Assert.Equal("LcRevitData_Element", reference.ReferenceClass);
+        Assert.Equal(long.MinValue, scanned.Single(r => r.Name == "Int64Min").IntValue);
+        Assert.Equal(long.MaxValue, scanned.Single(r => r.Name == "Int64Max").IntValue);
     }
 
     [Fact]
@@ -190,6 +194,44 @@ public class PropertyRecordScannerTests
         Assert.Equal(99, scanned.Single(r => r.Name == "I").IntValue);
         Assert.Equal(2.5, scanned.Single(r => r.Name == "D").DoubleValue);
         Assert.Equal(86400L, scanned.Single(r => r.Name == "T").IntValue);
+    }
+
+    [Fact]
+    public void Save_NodePropertyInt64_PrefersTypedValueOverDisplayText()
+    {
+        var root = new Model.NwcNode { Id = 1, Name = "Element", Class = "LcRevitElement" };
+        root.Properties.Add(new Model.NwcPropertyRecord
+        {
+            FirstInt = 1,
+            Tag = 52,
+            Name = "Large",
+            Class = "Item",
+            ValueType = 15,
+            Value = "0",
+            IntValue = long.MinValue,
+        });
+
+        using var ms = new MemoryStream();
+        NwcDocument.Create(rootNode: root).Save(ms);
+        ms.Position = 0;
+
+        var property = Assert.Single(NwcDocument.Open(ms).RootNode!.Properties);
+        Assert.Equal(15, property.ValueType);
+        Assert.Equal(long.MinValue, property.IntValue);
+        Assert.Equal("-9223372036854775808", property.Value);
+    }
+
+    [Theory]
+    [InlineData("9223372036854775808")]
+    [InlineData("-9223372036854775809")]
+    [InlineData("1.5")]
+    public void Save_InvalidInt64Text_DoesNotWriteAZeroInItsPlace(string text)
+    {
+        var record = new Model.NwcPropertyRecord { FirstInt = 1, Tag = 52, Name = "Handle", Class = "Item", ValueType = 15, Value = text };
+        using var output = new MemoryStream();
+        var doc = NwcDocument.Create(propertyRecords: [record]);
+        Assert.Throws<ArgumentException>(() => doc.Save(output));
+        Assert.Equal(0, output.Length);
     }
 
     [Fact]

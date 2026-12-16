@@ -353,6 +353,33 @@ public class AssemblyTests
         Assert.Null(document.TimeLiner);
     }
 
+    [Theory]
+    [InlineData(NwcLengthUnit.Feet)]
+    [InlineData(NwcLengthUnit.Unknown)]
+    public void ToDocument_DoesNotAssignOneScaleToDifferentOrUnknownUnits(NwcLengthUnit secondUnit)
+    {
+        var metric = NwcDocument.Create(fileInfo: new() { LengthUnit = NwcLengthUnit.Meters });
+        var other = NwcDocument.Create(fileInfo: new() { LengthUnit = secondUnit });
+        Assert.Equal(NwcLengthUnit.Unknown, NwcAssembly.Create("Mixed", metric, other).ToDocument().LengthUnit);
+    }
+
+    [Fact]
+    public void ToDocument_RemapsUnownedGeometryAndLeavesUnindexedMeshesIndependent()
+    {
+        static NwcMesh Mesh(int index) => new() { Id = 9, GeometryIndex = index, Vertices = [new(0, 0, 0)], IsPointSet = true, Indices = [] };
+        var first = NwcDocument.Create(meshes: [Mesh(42), Mesh(42)]);
+        var second = NwcDocument.Create(meshes: [Mesh(42), Mesh(-1)]);
+
+        var meshes = NwcAssembly.Create("Combined", first, second).ToDocument().Meshes;
+
+        Assert.Equal(meshes[0].GeometryIndex, meshes[1].GeometryIndex);
+        Assert.NotEqual(meshes[0].GeometryIndex, meshes[2].GeometryIndex);
+        Assert.Equal(-1, meshes[3].GeometryIndex);
+        Assert.All(meshes, mesh => Assert.Null(mesh.Node));
+        Assert.Equal(42, first.Meshes[0].GeometryIndex);
+        Assert.Equal(42, second.Meshes[0].GeometryIndex);
+    }
+
     [Fact]
     public void ToDocument_PreservesExplicitNodeVisibility()
     {

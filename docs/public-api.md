@@ -10,10 +10,10 @@ The supported surface is the `NwcIO` and `NwcIO.Model.*` namespaces listed here 
 
 | Type | Description |
 |---|---|
-| `NwcDocument` | Primary document container holding the root scene graph node, meshes, materials, viewpoints, selection sets, and TimeLiner schedules. Opens `.nwc`, `.nwd`, and `.nwf` files via `NwcDocument.Open`. `.nwd` scene trees are decoded: each appended model is a top-level partition node (class `LcOaPartition`) named after its source file. Trees that place one Revit element under two parents (linked models) are decoded: the repeated node is marked `IsLinkPlacement`. `IsRevitSource` is true when the loader plugin is exactly the Revit loader `LcNwcLoaderPlugin:lcldrevit` (Navisworks reading a `.rvt`) or the Revit NWC exporter `nwexportrevit`. `LengthUnit` and `MetresPerUnit` give the length unit of coordinates and length values: feet (0.3048 m) for those two loaders, otherwise `Unknown` and null. |
+| `NwcDocument` | Primary document container holding the root scene graph node, meshes, materials, viewpoints, selection sets, and TimeLiner schedules. Opens `.nwc`, `.nwd`, and `.nwf` files via `NwcDocument.Open`. `.nwd` scene trees are decoded: each appended model is a top-level partition node (class `LcOaPartition`) named after its source file. Trees that place one Revit element under two parents (linked models) are decoded: the repeated node is marked `IsLinkPlacement`. `IsRevitSource` is true when the loader plugin is exactly the Revit loader `LcNwcLoaderPlugin:lcldrevit` (Navisworks reading a `.rvt`) or the Revit NWC exporter `nwexportrevit`. `LengthUnit` and `MetresPerUnit` give the length unit of coordinates and length values, or `Unknown` and null when unavailable. |
 | `NwcProgress` | Progress payload for the cancellation-aware reader overloads and the `.nwc` and JSON export overloads (`export-nwc`, `export-json`): a phase name, completed units, and total units (0 when unknown). |
 | `NwcDocumentBuilder` | Fluent builder API for creating Navisworks documents and geometry programmatically from code. |
-| `NwcWriter` | Direct `#LcUStream-V1.1` binary container serializer and continuous zlib chunk writer. Throws `ArgumentException` before writing for input it cannot store faithfully: an unrecognised header, scaled transforms, line meshes, triangle indices outside the vertex buffer, out-of-range vertex counts or coordinates, records or nodes without a name/class, and viewpoint names the reader would rename. Mesh ids, names and triangle indices are stored; normals and materials are not. `Materials`, `XRefs`, `DbCache`, `AppearanceProfiler`, `ClashTests` and `GridSystem` are not written; the output is read back by NwcIO but has not been verified in Autodesk Navisworks. `WriteNative` writes an interoperable cache with independently owned triangle meshes or line segments and optional line vertex colours. A mesh must use a single topology. |
+| `NwcWriter` | Direct `#LcUStream-V1.1` binary container serializer and continuous zlib chunk writer. Throws `ArgumentException` before writing for input it cannot store faithfully: an unrecognised header, scaled transforms, line or point meshes, triangle indices outside the vertex buffer, out-of-range vertex counts or coordinates, records or nodes without a name/class, and viewpoint names the reader would rename. Mesh ids, names and triangle indices are stored; normals and materials are not. `Materials`, `XRefs`, `DbCache`, `AppearanceProfiler`, `ClashTests` and `GridSystem` are not written; the output is read back by NwcIO but has not been verified in Autodesk Navisworks. `WriteNative` writes an interoperable cache with independently owned triangles, line segments or unindexed point sets. Line and point meshes may include one colour per vertex. A mesh must use a single topology. |
 | `NwcReaderOptions` | Per-open options: which streams to read (property records, GUIDs, transforms, meshes, viewpoints, selection sets, TimeLiner), whether to read materials (`ReadMaterials`: decoded from the file on the strict path, named in property records elsewhere, with a neutral inferred colour unless a `revit_Color` record gives one), whether to build the scene tree (`BuildSceneTree`), catalog retention, and `Strict` (throw `InvalidDataException` when an error-level diagnostic is recorded). |
 | `NwcAssembly` | Federated multi-model assembly: `Create`, `LoadFromDirectory` (several patterns, recursion), `OpenManifest` (`.nwf.xml`), `OpenNwf` (with `UnresolvedXRefs`/`SkippedXRefs` reporting), combined meshes/materials/bounds, per-assembly exports and clash runs. |
 | `NwcDiagnostic` / `NwcDiagnosticSeverity` | Reader warning for skipped or substituted data (`Severity`, stable `Code`, `Message`, optional `StreamIndex` and `ByteOffset`), listed in `NwcDocument.Diagnostics` and `NwcAssembly.Diagnostics`. Codes: `meshes-skipped` (geometry records dropped because their vertex count is out of range or they are truncated or malformed; not raised on the strict DbCache path), `property-scan-failed` (the first malformed string met by the lenient property scan, with its stream index and byte offset; not raised on the strict DbCache path), `ContainerTrailingGap` (bytes after the last container stream, including a truncated zlib stream), `NwfUnresolvedXref` and `NwfSkippedXref` (from `NwcAssembly.OpenNwf`). They are included in JSON export (`diagnostics`) and printed by `nwcio --report`. |
@@ -32,6 +32,10 @@ The supported surface is the `NwcIO` and `NwcIO.Model.*` namespaces listed here 
 
 `NwcDocument.GetLoadedPath()` returns the full path of a document opened by filename. It returns `null` for
 documents opened from a stream or created in memory. `NwcFileInfo.SourcePath` is the source path stored in the file.
+When a tree root needs a display name, the reader uses the stored source filename, falling back to the opened
+filename or the stream's `fallbackName`. The stored path and stream fallback recognize both `/` and `\`.
+Local paths follow the host's filename rules, including when labeling assembly components without a tree.
+Only the final extension is removed, so `Tower.rev2.nwc` gives `Tower.rev2`. Explicitly stored tree names are unchanged.
 
 `NwcReaderOptions.MaxExpandedPropertyReferences` caps the total references to property records and tabs across
 all node occurrences in a DbCache scene tree. The default is 134,217,728. Set a positive `int` to change the limit.
@@ -64,8 +68,9 @@ synchronous counterparts. Directory discovery and reference resolution use synch
 The `load-models` phase reports each folder model, or the primary NWF and each of its reference entries,
 including missing, duplicate and unsupported references.
 
-`NwcDocument.LengthUnit` and `MetresPerUnit` describe the original coordinates. Set
-`NwcReaderOptions.LengthUnit` to override inference. Clash detection, proximity grouping,
+`NwcDocument.LengthUnit` and `MetresPerUnit` describe the original coordinates. `Save` and
+`SaveAsync` preserve known units without rescaling the coordinates. `NwcReaderOptions.LengthUnit`
+overrides the stored unit or loader inference. Clash detection, proximity grouping,
 clash matrix cells and revision diff all interpret tolerances in the input coordinate units.
 Grid locations and length measurements keep these values and display the corresponding unit
 symbol. The measurement overloads accept a unit when their input is a standalone point or mesh.
@@ -73,7 +78,12 @@ IFC converts known coordinates to its selected output unit. BCF camera positions
 view scales are exported in metres, using the original coordinates when the unit is unknown.
 Viewpoint XML labels default to the document's unit when known and accept an explicit label.
 `NwcAssembly.HasMixedLengthUnits` and the `MixedLengthUnits` diagnostic report mixed units.
-Assembly geometry retains its original coordinates.
+Assembly geometry retains its original coordinates. `NwcAssembly.ToDocument()` keeps the length unit
+when all components agree, otherwise the flattened document has an unknown unit. It remaps file-local
+`GeometryIndex` values so that two files' first geometry records stay distinct. Instances of the same
+source record still share the geometry, even when the same document is added more than once.
+The copied tree keeps property tabs and element identities. Linked placements point to the element
+in their own copy of the tree, not to the source document or another copy.
 
 ## Coordination & Clash Detection (`NwcIO.Model.Clash`)
 
@@ -137,6 +147,14 @@ region before testing for intersection. Proximity grouping finds nearby clashes 
 | `NwcDocument.SaveGlb` / `SaveObj`, `NwcAssembly.SaveGlb` / `SaveObj` | Binary glTF 2.0 and Wavefront OBJ geometry export entry points. `NwcGlbExportOptions` configures GLB path and stream exports, including `NwcDocument.SaveGlbAsync`. |
 | `NwcDocument.SaveHtmlViewer` / `NwcAssembly.SaveHtmlViewer` | Interactive single-file 3D WebGL viewer exporter with 4D schedule playback (`NwcHtmlViewerExporter`, `NwcHtmlViewerOptions`). Frozen: bug fixes only. |
 | `NwcJsonExportOptions` | Indentation and content toggles for JSON export (`NwcDocument` and the CLI). For linked meshes, `meshes[].nodeId` matches the owning node in the scene tree of the same document. Follow the tree nesting to inspect that node and its ancestors. Unlinked meshes omit `nodeId`. Mesh IDs are preserved. |
+
+JSON `file` and assembly `models[]` entries include `sourceByteSize` when recorded. When the document unit is
+known (including an override or an inferred unit), `lengthUnit` is its symbol and `metresPerUnit` converts
+one coordinate unit to metres. Coordinates are not rescaled. Mesh summaries include `lineSegmentCount` for lines.
+
+Both `records[]` and scene-tree `properties[]` carry the property `valueType` and, when available, the
+locale-independent `tabInternalName` and `internalName`. `value` remains a string, including for 64-bit integers.
+An unset value is omitted; the type of the property is still available.
 
 In the HTML viewer, use Tab to reach the viewpoint, clash, hierarchy and set buttons, then Enter or
 Space to activate them. With focus on the 3D model view, the arrow keys orbit, + and - zoom, and

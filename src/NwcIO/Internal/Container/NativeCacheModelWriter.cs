@@ -14,7 +14,7 @@ internal sealed class NativeCacheModelWriter : IDisposable
     private readonly NativeCacheBinaryWriter _hierarchy = new();
     private readonly NativeCacheBinaryWriter _properties = new();
     private readonly NativeCacheBinaryWriter _fragments = new();
-    private readonly MemoryStream _geometry = new();
+    private readonly NativeCacheGeometryWriter _geometry = new();
     private readonly List<int> _recordLengths = [];
     private readonly List<Guid> _guids = [];
     private readonly List<int> _hiddenNodes = [];
@@ -62,7 +62,7 @@ internal sealed class NativeCacheModelWriter : IDisposable
 
         byte[] hierarchy = _hierarchy.Finish();
         byte[] fragments = _fragments.Finish();
-        var geometry = NativeCacheGeometryWriter.BuildSegment(_geometry, _recordLengths);
+        var geometry = _geometry.BuildSegment(_recordLengths);
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         hash.AppendData(hierarchy);
         hash.AppendData(fragments);
@@ -107,13 +107,16 @@ internal sealed class NativeCacheModelWriter : IDisposable
     {
         var meshes = _meshes[node];
         bool hasMeshes = meshes.Any();
-        bool isGroup = !hasMeshes || node.Children.Count != 0;
+        // With a partition property stream the top-level node must be a group, even if it owns just one mesh.
+        bool isGroup = _sequence == 0 || !hasMeshes || node.Children.Count != 0;
         Guid? guid = node.ElementGuid;
+        bool needsIfcParameter = false;
         if (node.IfcGlobalId is { } ifc)
         {
             if (!IfcGuid.TryFromIfcGuid(ifc, out Guid parsed))
                 throw new ArgumentException("A native NWC element has an invalid IFC GlobalId.");
-            guid = parsed;
+            guid ??= parsed;
+            needsIfcParameter = guid != parsed;
         }
         int element = 0;
         if (guid is Guid value)
@@ -124,14 +127,15 @@ internal sealed class NativeCacheModelWriter : IDisposable
 
         int seq = ++_sequence;
         if (node.IsHidden) _hiddenNodes.Add(seq);
-        var properties = node.Properties.Where(IsModelProperty).GroupBy(property => property.Class).ToArray();
+        var properties = ModelProperties(node, needsIfcParameter)
+            .GroupBy(property => (property.Class, Tab: property.TabInternalName ?? property.Class)).ToArray();
         var id = node.Properties.FirstOrDefault(property => property.Class == "Revit" && property.Name == "Element ID");
         bool hasId = int.TryParse(id?.Value, NumberStyles.None, CultureInfo.InvariantCulture, out int elementId) && elementId > 0;
         WriteNodeHeader(isGroup, node.Name, node.Class, element, properties.Length + (hasId ? 1 : 0), node.IsHidden);
         foreach (var group in properties)
         {
             _hierarchy.Write(0);
-            WritePropertyTab(group.Key, group);
+            WritePropertyTab(group.Key.Class, group.Key.Tab, group);
             _propertyCount++;
         }
 
@@ -174,17 +178,18 @@ internal sealed class NativeCacheModelWriter : IDisposable
         _hierarchy.Write(propertyCount);
     }
 
-    private void WritePropertyTab(string name, IEnumerable<NwcPropertyRecord> properties)
+    private void WritePropertyTab(string name, string internalName, IEnumerable<NwcPropertyRecord> properties)
     {
         _properties.NewObject(86);
         _properties.WriteText(null);
-        WriteName(_properties, name, name);
+        WriteName(_properties, name, internalName);
         _properties.Write(0x01000000);
         _properties.Write(properties.Count());
         foreach (var property in properties)
         {
             WriteName(_properties, property.Name, property.InternalName ?? property.Name);
-            _properties.Write(4);
+            // A type-9 identifier is not a type-4 Revit IFC_GUID override.
+            _properties.Write(property.ValueType == 9 ? 9 : 4);
             _properties.WriteText(property.Value ?? property.IntValue?.ToString(CultureInfo.InvariantCulture)
                 ?? property.DoubleValue?.ToString("R", CultureInfo.InvariantCulture));
         }
@@ -192,13 +197,7 @@ internal sealed class NativeCacheModelWriter : IDisposable
 
     private void WriteFragment(NwcMesh mesh, int sequence, bool hidden)
     {
-        if (mesh.Transform is { } transform && (transform.Rotation != Quaterniond.Identity || transform.Scale != 1))
-            throw new ArgumentException("Native NWC output requires transforms with rotation and scale baked into the vertices.");
-        Vector3d translation = (mesh.Transform?.Translation ?? Vector3d.Zero) * _feetPerUnit;
-        if (!double.IsFinite(translation.X) || !double.IsFinite(translation.Y) || !double.IsFinite(translation.Z))
-            throw new ArgumentException("A native NWC mesh has a nonfinite translation.");
-
-        var (data, bounds) = NativeCacheGeometryWriter.WriteMesh(mesh, _feetPerUnit);
+        var (data, bounds, primitiveCount) = NativeCacheGeometryWriter.WriteMesh(mesh, _feetPerUnit);
         double radius = (bounds.Max - bounds.Min).Length / 2;
         if (!float.IsFinite((float)radius))
             throw new ArgumentException("A native NWC mesh is too large for its fragment bounds.");
@@ -206,12 +205,11 @@ internal sealed class NativeCacheModelWriter : IDisposable
         _recordLengths.Add(data.Length);
         _fragments.NewObject(13);
         _fragments.WriteDouble(radius);
-        _fragments.Write(mesh.LineIndices.Count > 0 ? mesh.LineIndices.Count / 2 : mesh.TriangleCount);
+        _fragments.Write(primitiveCount);
         _fragments.Write(hidden ? 6 : 4);
         _fragments.Write(0x2100);
         _fragments.Write(sequence);
-        _fragments.NewObject(14);
-        WriteVector(_fragments, translation);
+        Vector3d translation = WritePose(mesh.Transform);
 
         RgbaColor color = mesh.Material?.Color ?? new RgbaColor(0.7f, 0.7f, 0.7f);
         if (_appearances.TryGetValue(color, out int appearance))
@@ -247,6 +245,56 @@ internal sealed class NativeCacheModelWriter : IDisposable
         _fragments.Write((float)radius);
         _fragments.Write(_recordLengths.Count);
         _fragments.Write(_recordLengths.Count);
+    }
+
+    // The geometry reference stores the same offset as the pose. Only lengths are converted to feet.
+    private Vector3d WritePose(NwcTransform? transform)
+    {
+        if (transform?.Matrix is { } matrix)
+        {
+            if (matrix.Length != 16 || matrix[3] != 0 || matrix[7] != 0 || matrix[11] != 0 || matrix[15] != 1)
+                throw new ArgumentException("Native NWC output requires an affine 4x4 matrix.");
+
+            _fragments.NewObject(17);
+            for (int i = 0; i < 12; i++)
+            {
+                float value = (float)matrix[i];
+                if (!float.IsFinite(value) || (value == 0 && matrix[i] != 0))
+                    throw new ArgumentException("A native NWC pose basis entry is outside the single-precision range.");
+                _fragments.Write(value);
+            }
+            _fragments.Write(1f);
+            return WriteTranslation(new(matrix[12], matrix[13], matrix[14]));
+        }
+
+        var q = transform?.Rotation ?? Quaterniond.Identity;
+        double scale = transform?.Scale ?? 1;
+        if (!double.IsFinite(scale) || scale == 0 ||
+            !double.IsFinite(q.X) || !double.IsFinite(q.Y) || !double.IsFinite(q.Z) || !double.IsFinite(q.W))
+            throw new ArgumentException("Native NWC output requires a finite rotation and a finite nonzero scale.");
+
+        int type = scale != 1 ? 16 : q != Quaterniond.Identity ? 15 : 14;
+        _fragments.NewObject(type);
+        var translation = WriteTranslation(transform?.Translation ?? Vector3d.Zero);
+        if (type != 14)
+        {
+            q = q.Normalized();
+            _fragments.WriteDouble(q.X);
+            _fragments.WriteDouble(q.Y);
+            _fragments.WriteDouble(q.Z);
+            _fragments.WriteDouble(q.W);
+            if (type == 16) _fragments.WriteDouble(scale);
+        }
+        return translation;
+    }
+
+    private Vector3d WriteTranslation(Vector3d translation)
+    {
+        translation *= _feetPerUnit;
+        if (!double.IsFinite(translation.X) || !double.IsFinite(translation.Y) || !double.IsFinite(translation.Z))
+            throw new ArgumentException("A native NWC mesh has a nonfinite translation.");
+        WriteVector(_fragments, translation);
+        return translation;
     }
 
     private NativeCacheSegment WritePartitionProps()
@@ -309,7 +357,7 @@ internal sealed class NativeCacheModelWriter : IDisposable
         writer.Write(-1);
         writer.Align(8);
         writer.Write(info.SourceTimestampUtc is DateTime utc ? new DateTimeOffset(utc.ToUniversalTime()).ToUnixTimeSeconds() : 0L);
-        writer.Write(info.SourceByteSize ?? 0L);
+        writer.Write(info.SourceByteSize ?? -1L);
         writer.WriteText(RevitLoader);
         writer.WriteText(WriterSource);
         return writer.Finish();
@@ -405,7 +453,57 @@ internal sealed class NativeCacheModelWriter : IDisposable
         return nodes;
     }
 
-    private static bool IsModelProperty(NwcPropertyRecord property) => property.Class != LegacyMeshLink;
+    // ElementGuid belongs to the GUID table. A distinct Revit IFC_GUID and an imported IFC object's
+    // GlobalId belong to different tabs, even when the file uses the same display name for both.
+    private static IEnumerable<NwcPropertyRecord> ModelProperties(NwcNode node, bool needsIfcParameter)
+    {
+        string? sourceId = node.SourceIfcGlobalId;
+        if (sourceId is not null && !IfcGuid.TryFromIfcGuid(sourceId, out _))
+            throw new ArgumentException("A native NWC node has an invalid source IFC GlobalId.");
+
+        foreach (var property in node.Properties)
+        {
+            if (property.Class == LegacyMeshLink) continue;
+
+            string tab = property.TabInternalName ?? property.Class;
+            string key = property.InternalName ?? property.Name;
+            if (tab == "LcRevitData_Element" && key == "lcldrevit_parameter_-1019000" &&
+                property.ValueType != 9 && node.IfcGlobalId is { } ifc)
+            {
+                if (property.Value != ifc && (needsIfcParameter || property.Value is { } text && IfcGuid.TryFromIfcGuid(text, out _)))
+                    throw new ArgumentException("The native NWC element's IFC GlobalId conflicts with its IFC_GUID parameter.");
+                needsIfcParameter = false;
+            }
+            if (node.SourceIfcGlobalId is not null && tab == "lcatfconsumer_Element_tab" &&
+                key is "lcatfconsumer_parameter_GlobalId" or "lcatfconsumer_parameter_IfcGUID" &&
+                property.Value is { } value && IfcGuid.TryFromIfcGuid(value, out _))
+            {
+                if (value != node.SourceIfcGlobalId)
+                    throw new ArgumentException("The native NWC node's source IFC GlobalId conflicts with its imported element properties.");
+                sourceId = null;
+            }
+            yield return property;
+        }
+
+        // These identities survive ReadPropertyRecords = false. Restore their native representation
+        // without adding records to the caller's node or duplicating existing parameters.
+        if (needsIfcParameter)
+            yield return IdentityProperty("LcRevitData_Element", "IFC_GUID", "lcldrevit_parameter_-1019000", node.IfcGlobalId!);
+        if (sourceId is not null)
+            yield return IdentityProperty("lcatfconsumer_Element_tab", "GlobalId", "lcatfconsumer_parameter_GlobalId", sourceId);
+    }
+
+    private static NwcPropertyRecord IdentityProperty(string tab, string name, string key, string value) => new()
+    {
+        FirstInt = 0,
+        Tag = 52,
+        Class = "Element",
+        TabInternalName = tab,
+        Name = name,
+        InternalName = key,
+        ValueType = 4,
+        Value = value,
+    };
 
     private static NativeCacheSegment Single(string name, byte[] data) => new(name, NativeCacheContainerWriter.Compress(data));
 

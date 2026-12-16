@@ -9,6 +9,8 @@ internal sealed class SharedNodeTable(byte[] data, bool readTextures)
     private Entry?[]? _entries;
     private static ReadOnlySpan<int> Classes => [102, 185];
 
+    public bool HasIndex(int index) => BinaryPrimitives.TryReadInt32LittleEndian(data, out int count) && index >= 0 && index < count;
+
     public bool TryReadMaterial(LcObjectReader reader, out string? texture)
     {
         texture = null;
@@ -19,7 +21,7 @@ internal sealed class SharedNodeTable(byte[] data, bool readTextures)
         }
 
         // Small leads are reserved for shared indices. Larger ones can also be new object IDs.
-        if (index >= 100 && (!BinaryPrimitives.TryReadInt32LittleEndian(data, out int count) || index >= count))
+        if (index >= 100 && !HasIndex(index))
         {
             return false;
         }

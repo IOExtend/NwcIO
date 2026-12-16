@@ -495,7 +495,7 @@ public class HierarchyParserTests
 
     [Theory]
     [InlineData("topLevelLeaf", "class 22, which this slot does not allow")]          // root's top-level slot holds a new 22 (observed: 53 or 32 only)
-    [InlineData("extra200NullWithFlags", "null pointer in a slot that needs an object")]
+    [InlineData("extra200NullWithFlags", "null pointer in class-200 asset")]
     [InlineData("extra200UnknownAsset", "back-reference to unknown id 999")]
     public void Read_SlotFamilyDefect_Throws(string defect, string rule) => AssertRule(rule, Defective(defect));
 
@@ -600,7 +600,7 @@ public class HierarchyParserTests
     [InlineData(192, 103, "back-reference to class 40, which this slot does not allow")]  // L2 username -> class-40 object
     [InlineData(80, 45, "class 45, which this slot does not allow")]                      // unknown class 45
     [InlineData(12, int.MaxValue, "count 2147483647 is negative or exceeds the remaining bytes")] // count beyond remaining bytes
-    [InlineData(256, 0, "null pointer in a slot that needs an object")]                   // null child pointer
+    [InlineData(256, 0, "null pointer in class-53 child")]
     public void Read_InvalidGraph_Throws(int offset, int value, string rule)
         => AssertRule(rule, FormatVectors.Patched(FormatVectors.H1, offset, BitConverter.GetBytes(value)));
 
@@ -637,12 +637,43 @@ public class HierarchyParserTests
     }
 
     [Fact]
+    public void Read_NullNodeUsername_IdentifiesRequiredSlot()
+    {
+        var w = Begin();
+        w.New(53);
+        w.Str("G").Null().Int(0).Int(0).Int(0).Int(0);
+        AssertRule("null pointer in class-53 node username", End(w));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Read_ShortNestedTrailer_LeavesSiblingOrParentTrailer(bool sibling)
+    {
+        var w = Begin();
+        Partition(w, "outer", sibling ? 2 : 1, children =>
+        {
+            Partition(children, "inner", 0, _ => { }, shortTrailer: true);
+            if (sibling) Leaf(children, 0, _ => { });
+        });
+        var nodes = HierarchyParser.Read(End(w), "Model");
+        Assert.Equal(sibling ? 4 : 3, nodes.Count);
+        Assert.Equal("inner", nodes[2].Name);
+    }
+
+    [Fact]
     public void Read_NestedPartitions_KeepsParentsAndPreorder()
     {
         var w = Begin(n: 2);
         Partition(w, "outer.nwd", 2, children =>
         {
-            Partition(children, "inner.nwd", 1, child => Leaf(child, 0, _ => { }));
+            Partition(children, "inner.nwd", 1, child => Leaf(child, 1, leaf =>
+            {
+                leaf.New(66);
+                leaf.Str(null);
+                Username(leaf, "Handle", "LcOpDwgEntityAttrib");
+                leaf.Int(0).Long(4294967296L);
+            }));
             Leaf(children, 0, _ => { });
         });
         Partition(w, "following.nwd", 0, _ => { });
@@ -653,7 +684,17 @@ public class HierarchyParserTests
         Assert.Equal("LcOaPartition", nodes[2].Class);
         Assert.Same(nodes[1], nodes[2].Parent);
         Assert.Same(nodes[2], nodes[3].Parent);
+        Assert.Equal(4294967296L, Assert.Single(nodes[3].Properties).IntValue);
         Assert.Same(nodes[1], nodes[4].Parent);
+    }
+
+    [Fact]
+    public void Read_GroupStillRejectsPartitionChild()
+    {
+        var w = Begin();
+        Group(w, 1);
+        Partition(w, "nested", 0, _ => { });
+        AssertRule("class 32, which this slot does not allow", End(w));
     }
 
     [Fact]
@@ -688,6 +729,48 @@ public class HierarchyParserTests
 
         Assert.Equal(["A", "B"], nodes[0].Children.Select(n => n.Name));
         Assert.Single(nodes[2].Children);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Read_AmbiguousLightAsset_ConsumesExactlyTheDeclaredLights(bool inline)
+    {
+        int lightId = 0;
+        void FirstLight(LcGraphWriter p)
+        {
+            lightId = p.New(27);
+            p.Int(1);
+            if (inline)
+            {
+                p.New(182);
+                p.Str("").Str("").Int(0).Null();
+                p.Int(0).Int(0).Int(0).Int(0); // GUID
+                p.Int(0).Int(0).Int(0).Str("").Str("").Str("");
+                // At the shared layout's boundary the last eight doubles look like references.
+                double reference = BitConverter.Int64BitsToDouble(((long)lightId << 32) | 1);
+                for (int i = 0; i < 13; i++) p.Double(i < 5 ? 0 : reference);
+            }
+            else
+            {
+                // The index and first double look like a new class-182 asset. An inline
+                // interpretation consumes eight references and still sees a valid ninth.
+                p.Int(p.Next).Double(BitConverter.Int64BitsToDouble(182));
+                for (int i = 0; i < 12; i++) p.Double(0);
+            }
+        }
+
+        var references = Enumerable.Repeat<Action<LcGraphWriter>>(p => p.Ref(lightId), 9);
+        var w = Partition(Begin(), "A", 0, _ => { }, lights: [FirstLight, .. references]);
+        int index = lightId + 1;
+        var table = new LcGraphWriter().Int(index + 1);
+        for (int i = 0; i < index; i++) table.Null();
+        table.New(185);
+        table.Str("{}").Str(null).Int(0);
+
+        var nodes = HierarchyParser.Read(End(w), "Model", sharedNodes: new SharedNodeTable(table.ToArray(), readTextures: false));
+
+        Assert.Equal("A", Assert.Single(nodes[0].Children).Name);
     }
 
     [Theory]
