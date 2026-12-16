@@ -4,6 +4,10 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 
 ## [Unreleased]
 
+### Changed
+
+- A rejected NWD geometry record is reported with its length from the table of contents, and a rejected corner count with both numbers, for example `corner count 4 is not above p1 4` (#310).
+
 ### Fixed
 
 - Read the progress column of TimeLiner CSV, both from `NwcTimeLinerCsvSerializer` and from legacy CSV schedules embedded in `.nwc` files, instead of leaving every task at 0 %.
