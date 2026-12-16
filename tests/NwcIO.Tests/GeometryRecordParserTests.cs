@@ -279,11 +279,13 @@ public class GeometryRecordParserTests
     }
 
     // Triangles with S > p1 (docs/format-notes.md §2.6): R1 with S = 4 at +116, token 03 (-> [0,1,2,3]) and 7 zero pad bytes (128 bytes)
-    [Fact]
-    public void Parse_CornerCountNotAboveP1_Throws()
+    [Theory]
+    [InlineData(4)]
+    [InlineData(3)]
+    public void Parse_CornerCountNotAboveP1_Throws(byte cornerCount)
     {
-        var ex = Assert.Throws<InvalidDataException>(() => GeometryRecordParser.Parse([.. FormatVectors.R1[..116], 4, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0], 16));
-        Assert.Equal("corner count 4 is not above p1 4 at +116", ex.Message);
+        var ex = Assert.Throws<InvalidDataException>(() => GeometryRecordParser.Parse([.. FormatVectors.R1[..116], cornerCount, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0], 16));
+        Assert.Equal($"corner count {cornerCount} is not above p1 4 at +116", ex.Message);
     }
 
     [Fact]
