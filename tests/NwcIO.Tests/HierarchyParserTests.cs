@@ -661,6 +661,22 @@ public class HierarchyParserTests
         Assert.Equal("inner", nodes[2].Name);
     }
 
+    // The first row's child has a full trailer whose words are 0 and 2; the parent's own trailer starts with 2 as well.
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 2)]
+    public void Read_LastNestedChild_IsToldFromTheParentTrailer(bool shortTrailer, int parentLights)
+    {
+        var w = Begin();
+        Action<LcGraphWriter>[] lights = [.. Enumerable.Repeat<Action<LcGraphWriter>>(p => PartitionLight(p), parentLights)];
+        Partition(w, "outer", 1, children => Partition(children, "inner", 0, _ => { }, shortTrailer: shortTrailer,
+            trailerFlags: 0, trailerWord: 2), lights: lights);
+
+        var nodes = HierarchyParser.Read(End(w), "Model");
+
+        Assert.Equal(["Model", "outer", "inner"], nodes.Select(n => n.Name));
+    }
+
     [Fact]
     public void Read_NestedPartitions_KeepsParentsAndPreorder()
     {
@@ -1018,6 +1034,22 @@ public class HierarchyParserTests
         Assert.Contains("nonzero class-182 property type 16 value", error.Message);
     }
 
+    [Fact]
+    public void Read_NullAssetConnection_IdentifiesRequiredSlot()
+    {
+        var bytes = GroupWithLeaf(2, w =>
+        {
+            w.New(200);
+            w.Str("appearance").Int(0).Int(0);
+            w.New(182);
+            w.Str("library").Str("material").Int(1);
+            w.Int(11).Int(0).Str("bitmap").Int(1).Int(1).Int(1).Null();
+            PropertyTab(w, 1);
+        });
+
+        AssertRule("null pointer in class-182 property connection", bytes);
+    }
+
     private static byte[] InlineLegacyAsset(int type16Value)
     {
         return GroupWithLeaf(2, w =>
@@ -1108,7 +1140,7 @@ public class HierarchyParserTests
     // A class-32 node named after its source file: an empty string, a class-53 body without attributes whose childCount children
     // the callback writes, then the trailer.
     internal static LcGraphWriter Partition(LcGraphWriter w, string name, int childCount, Action<LcGraphWriter> children,
-        int trailerTag = 2, Action<LcGraphWriter>[]? lights = null, bool shortTrailer = false)
+        int trailerTag = 2, Action<LcGraphWriter>[]? lights = null, bool shortTrailer = false, int trailerFlags = 1, int trailerWord = 0)
     {
         w.New(32);
         w.Str("");
@@ -1129,7 +1161,7 @@ public class HierarchyParserTests
         w.Int(0).Str(null).Int(1).Str("dir/" + name);
         w.Double(0).Double(1).Double(double.Epsilon);
         w.Double(10).Double(20).Double(30).Double(40);
-        return shortTrailer ? w.Int(0) : w.Int(1).Int(0);
+        return shortTrailer ? w.Int(0) : w.Int(trailerFlags).Int(trailerWord);
     }
 
     private static void PartitionLight(LcGraphWriter w, int marker = 1, int selector = 0, int? assetClass = null, int tailDoubles = 13)

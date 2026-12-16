@@ -805,13 +805,25 @@ internal static class HierarchyParser
         private bool AtPartitionEnd(int partitionId)
         {
             if (_continuation == Continuation.HierarchyTail) return _reader.NextInt32IsEnd(1);
-            if (_continuation == Continuation.ParentTrailer) return _reader.NextWordsAre([2]);
+            if (_continuation == Continuation.ParentTrailer) return NextIsPartitionTrailer();
             if (_reader.NextWordsAre([1, partitionId])) return true;
             foreach (int cls in _continuation == Continuation.PartitionChild ? PartitionChildClasses : _roots!.TopClasses)
             {
                 if (_reader.NextIsPointer(cls)) return true;
             }
             return false;
+        }
+
+        // A trailer starts with 2, its light count and, for a positive count, a class-27 pointer. The second word of a
+        // full child trailer can also be 2, so the whole header is checked before the child's trailer counts as short.
+        private bool NextIsPartitionTrailer()
+        {
+            if (!_reader.NextWordsAre([2])) return false;
+            var start = _reader.Save();
+            _reader.ReadInt32();
+            bool trailer = _reader.ReadInt32() == 0 || _reader.NextIsPointer(27);
+            _reader.Restore(start);
+            return trailer;
         }
 
         private void ReadPartitionMetadata(int partitionId)
@@ -1027,14 +1039,14 @@ internal static class HierarchyParser
         // Class 92 publish metadata has four strings on each side of the aligned timestamps.
         private object ReadPublishAttribute()
         {
-            _reader.ReadString();
+            _reader.SkipString();
             _reader.ReadPointer(UsernameClasses, _readBody);
             _reader.ReadInt32();
             _reader.ReadInt32();
-            for (int i = 0; i < 4; i++) _reader.ReadString();
+            for (int i = 0; i < 4; i++) _reader.SkipString();
             _reader.ReadInt64();
             _reader.ReadInt64();
-            for (int i = 0; i < 4; i++) _reader.ReadString();
+            for (int i = 0; i < 4; i++) _reader.SkipString();
             return Dropped;
         }
 
