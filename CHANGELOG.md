@@ -8,6 +8,7 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 
 - Read the progress column of TimeLiner CSV, both from `NwcTimeLinerCsvSerializer` and from legacy CSV schedules embedded in `.nwc` files, instead of leaving every task at 0 %.
 - Read TimeLiner CSV fields that `NwcTimeLinerCsvSerializer` writes: quoted text keeps its commas, quotes, line breaks and surrounding spaces instead of splitting the task across rows. A quoted field that is never closed no longer swallows the rows after it, and the reader warns about it.
+- Write characters outside the Basic Multilingual Plane (emoji, rare CJK ideographs) in IFC strings as `\X4\` codes instead of splitting their surrogate pairs into two `\X2\` codes that readers decode as broken text.
 
 ## [0.21.0] - 2026-12-14
 

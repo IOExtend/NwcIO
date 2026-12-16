@@ -5,6 +5,19 @@ namespace NwcIO.Tests;
 
 public class StepWriterTests
 {
+    [Theory]
+    // U+1F3D7 BUILDING CONSTRUCTION and U+20B9F, outside the Basic Multilingual Plane.
+    [InlineData("A\U0001F3D7", @"A\X4\0001F3D7\X0\")]
+    [InlineData("\U0001F3D7\U00020B9F", @"\X4\0001F3D700020B9F\X0\")]
+    [InlineData("Т\U0001F3D7Т", @"\X2\0422\X0\\X4\0001F3D7\X0\\X2\0422\X0\")]
+    [InlineData("\U0001F3D7\u00E9", @"\X4\0001F3D7\X0\\X\E9")]
+    public void StepWriter_EscapesCharactersOutsideTheBmpAsFourByteCodes(string text, string expected) =>
+        Assert.Equal(expected, StepWriter.Escape(text));
+
+    [Fact]
+    public void StepWriter_KeepsUnpairedSurrogatesAsTwoByteCodes() =>
+        Assert.Equal(@"\X2\D83C\X0\a\X2\DFD7\X0\", StepWriter.Escape("\uD83Ca\uDFD7"));
+
     [Fact]
     public void StepWriter_StreamsHeaderAndEntitiesBeforeCompletion()
     {

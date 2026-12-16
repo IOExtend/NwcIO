@@ -85,7 +85,10 @@ internal sealed class StepWriter
 
     /// <summary>
     /// Escapes string according to ISO 10303-21 STEP rules:
-    /// - Extended Unicode characters (e.g. Cyrillic) encoded as \X2\HHHH...\X0\
+    /// - Characters from U+0080 to U+00FF and control characters encoded as \X\HH
+    /// - Other characters of the Basic Multilingual Plane (e.g. Cyrillic) encoded as \X2\HHHH...\X0\
+    /// - Characters beyond it (a UTF-16 surrogate pair) encoded as \X4\HHHHHHHH...\X0\, because \X2\ holds
+    ///   16-bit characters only; an unpaired surrogate stays a 16-bit code
     /// - Single quotes escaped as ''
     /// - Backslashes escaped as \\
     /// </summary>
@@ -97,34 +100,52 @@ internal sealed class StepWriter
         }
 
         var sb = new StringBuilder(s.Length * 2);
-        bool inUnicode = false;
+        // The open \X2\ or \X4\ run, or null.
+        string? run = null;
 
-        foreach (char c in s)
+        void Open(string directive)
         {
-            if (c < 0x100 && (c > 0x7E || c < 0x20))
+            if (run == directive) return;
+            if (run != null) sb.Append("\\X0\\");
+            sb.Append(directive);
+            run = directive;
+        }
+
+        void Close()
+        {
+            if (run == null) return;
+            sb.Append("\\X0\\");
+            run = null;
+        }
+
+        for (int i = 0; i < s.Length; i++)
+        {
+            char c = s[i];
+            if (char.IsHighSurrogate(c) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1]))
             {
-                if (inUnicode) { sb.Append("\\X0\\"); inUnicode = false; }
+                Open("\\X4\\");
+                sb.Append(char.ConvertToUtf32(c, s[++i]).ToString("X8", CultureInfo.InvariantCulture));
+            }
+            else if (c < 0x100 && (c > 0x7E || c < 0x20))
+            {
+                Close();
                 sb.Append("\\X\\").Append(((int)c).ToString("X2", CultureInfo.InvariantCulture));
             }
             else if (c > 0x7E || c < 0x20)
             {
-                if (!inUnicode) { sb.Append("\\X2\\"); inUnicode = true; }
+                Open("\\X2\\");
                 sb.Append(((int)c).ToString("X4", CultureInfo.InvariantCulture));
             }
             else
             {
-                if (inUnicode) { sb.Append("\\X0\\"); inUnicode = false; }
+                Close();
                 if (c == '\\') sb.Append("\\\\");
                 else if (c == '\'') sb.Append("''");
                 else sb.Append(c);
             }
         }
 
-        if (inUnicode)
-        {
-            sb.Append("\\X0\\");
-        }
-
+        Close();
         return sb.ToString();
     }
 }
