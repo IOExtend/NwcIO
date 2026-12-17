@@ -51,6 +51,8 @@ internal static class IfcExporter
         string schemaName = isIfc4 ? "IFC4" : "IFC2X3";
         string viewDef = isIfc4 ? "ViewDefinition [DesignTransferView_1.0]" : "ViewDefinition [CoordinationView_V2.0]";
         var w = new StepWriter(writer, fileName, schemaName, viewDef, options.Application, options.Organization, options.Author);
+        string modelIdentity = NwcElementGuid.ModelKey(doc);
+        string RootGuid(string key) => IfcGuid.FromKey($"{modelIdentity}:{key}");
 
         // 1. Project infrastructure & Owner History
         int personId = w.Add("IFCPERSON", $"$,{StepWriter.Str(options.Author)},$,$,$,$,$,$");
@@ -97,26 +99,26 @@ internal static class IfcExporter
         string storeyName = options.StoreyName ?? "Level 1";
 
         int projectId = w.Add("IFCPROJECT",
-            $"{StepWriter.Str(IfcGuid.FromKey("ifc:project"))},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(projectName)},$,$,$,$,({StepWriter.Ref(mainContextId)}),{StepWriter.Ref(unitAssignmentId)}");
+            $"{StepWriter.Str(RootGuid("ifc:project"))},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(projectName)},$,$,$,$,({StepWriter.Ref(mainContextId)}),{StepWriter.Ref(unitAssignmentId)}");
 
         int sitePlacementId = w.Add("IFCLOCALPLACEMENT", $"$,{StepWriter.Ref(worldPlacement3dId)}");
         int siteId = w.Add("IFCSITE",
-            $"{StepWriter.Str(IfcGuid.FromKey("ifc:site"))},{StepWriter.Ref(ownerHistoryId)},'Site',$,$,{StepWriter.Ref(sitePlacementId)},$,$,.ELEMENT.,$,$,$,$,$");
+            $"{StepWriter.Str(RootGuid("ifc:site"))},{StepWriter.Ref(ownerHistoryId)},'Site',$,$,{StepWriter.Ref(sitePlacementId)},$,$,.ELEMENT.,$,$,$,$,$");
 
         int buildingPlacementId = w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(sitePlacementId)},{StepWriter.Ref(worldPlacement3dId)}");
         int buildingId = w.Add("IFCBUILDING",
-            $"{StepWriter.Str(IfcGuid.FromKey("ifc:building"))},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(buildingName)},$,$,{StepWriter.Ref(buildingPlacementId)},$,$,.ELEMENT.,$,$,$");
+            $"{StepWriter.Str(RootGuid("ifc:building"))},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(buildingName)},$,$,{StepWriter.Ref(buildingPlacementId)},$,$,.ELEMENT.,$,$,$");
 
         int storeyPlacementId = w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(buildingPlacementId)},{StepWriter.Ref(worldPlacement3dId)}");
         int storeyId = w.Add("IFCBUILDINGSTOREY",
-            $"{StepWriter.Str(IfcGuid.FromKey("ifc:storey"))},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(storeyName)},$,$,{StepWriter.Ref(storeyPlacementId)},$,$,.ELEMENT.,{StepWriter.Real(0)}");
+            $"{StepWriter.Str(RootGuid("ifc:storey"))},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(storeyName)},$,$,{StepWriter.Ref(storeyPlacementId)},$,$,.ELEMENT.,{StepWriter.Real(0)}");
 
         w.Add("IFCRELAGGREGATES",
-            $"{StepWriter.Str(IfcGuid.FromKey("ifc:rel:project-site"))},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(projectId)},({StepWriter.Ref(siteId)})");
+            $"{StepWriter.Str(RootGuid("ifc:rel:project-site"))},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(projectId)},({StepWriter.Ref(siteId)})");
         w.Add("IFCRELAGGREGATES",
-            $"{StepWriter.Str(IfcGuid.FromKey("ifc:rel:site-building"))},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(siteId)},({StepWriter.Ref(buildingId)})");
+            $"{StepWriter.Str(RootGuid("ifc:rel:site-building"))},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(siteId)},({StepWriter.Ref(buildingId)})");
         w.Add("IFCRELAGGREGATES",
-            $"{StepWriter.Str(IfcGuid.FromKey("ifc:rel:building-storey"))},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(buildingId)},({StepWriter.Ref(storeyId)})");
+            $"{StepWriter.Str(RootGuid("ifc:rel:building-storey"))},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(buildingId)},({StepWriter.Ref(storeyId)})");
 
         // 4. Materials & Styles Cache
         var styleCache = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -245,7 +247,7 @@ internal static class IfcExporter
         if (elementIds.Count > 0)
         {
             w.Add("IFCRELCONTAINEDINSPATIALSTRUCTURE",
-                $"{StepWriter.Str(IfcGuid.FromKey("ifc:rel:contained"))},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.List(elementIds.Select(StepWriter.Ref))},{StepWriter.Ref(storeyId)}");
+                $"{StepWriter.Str(RootGuid("ifc:rel:contained"))},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.List(elementIds.Select(StepWriter.Ref))},{StepWriter.Ref(storeyId)}");
         }
 
         // 8. Write complete STEP physical file
@@ -287,7 +289,11 @@ internal static class IfcExporter
         bool isIfc4 = options.SchemaVersion == NwcIfcSchemaVersion.Ifc4;
         string schemaName = isIfc4 ? "IFC4" : "IFC2X3";
         string viewDef = isIfc4 ? "ViewDefinition [DesignTransferView_1.0]" : "ViewDefinition [CoordinationView_V2.0]";
+        string[] modelKeys = NwcElementGuid.ModelKeys(assembly.Models);
+        // NUL cannot occur in a source path, so the boundaries between model keys are unambiguous.
+        string modelIdentity = string.Join('\0', modelKeys);
         var w = new StepWriter(writer, fileName, schemaName, viewDef, options.Application, options.Organization, options.Author);
+        string RootGuid(string key) => IfcGuid.FromKey($"{modelIdentity}:{key}");
 
         // 1. Project infrastructure & Owner History
         int personId = w.Add("IFCPERSON", $"$,{StepWriter.Str(options.Author)},$,$,$,$,$,$");
@@ -331,20 +337,20 @@ internal static class IfcExporter
         string buildingName = options.BuildingName ?? assembly.Name;
 
         int projectId = w.Add("IFCPROJECT",
-            $"{StepWriter.Str(IfcGuid.FromKey("ifc:project"))},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(projectName)},$,$,$,$,({StepWriter.Ref(mainContextId)}),{StepWriter.Ref(unitAssignmentId)}");
+            $"{StepWriter.Str(RootGuid("ifc:project"))},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(projectName)},$,$,$,$,({StepWriter.Ref(mainContextId)}),{StepWriter.Ref(unitAssignmentId)}");
 
         int sitePlacementId = w.Add("IFCLOCALPLACEMENT", $"$,{StepWriter.Ref(worldPlacement3dId)}");
         int siteId = w.Add("IFCSITE",
-            $"{StepWriter.Str(IfcGuid.FromKey("ifc:site"))},{StepWriter.Ref(ownerHistoryId)},'Site',$,$,{StepWriter.Ref(sitePlacementId)},$,$,.ELEMENT.,$,$,$,$,$");
+            $"{StepWriter.Str(RootGuid("ifc:site"))},{StepWriter.Ref(ownerHistoryId)},'Site',$,$,{StepWriter.Ref(sitePlacementId)},$,$,.ELEMENT.,$,$,$,$,$");
 
         int buildingPlacementId = w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(sitePlacementId)},{StepWriter.Ref(worldPlacement3dId)}");
         int buildingId = w.Add("IFCBUILDING",
-            $"{StepWriter.Str(IfcGuid.FromKey("ifc:building"))},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(buildingName)},$,$,{StepWriter.Ref(buildingPlacementId)},$,$,.ELEMENT.,$,$,$");
+            $"{StepWriter.Str(RootGuid("ifc:building"))},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(buildingName)},$,$,{StepWriter.Ref(buildingPlacementId)},$,$,.ELEMENT.,$,$,$");
 
         w.Add("IFCRELAGGREGATES",
-            $"{StepWriter.Str(IfcGuid.FromKey("ifc:rel:project-site"))},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(projectId)},({StepWriter.Ref(siteId)})");
+            $"{StepWriter.Str(RootGuid("ifc:rel:project-site"))},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(projectId)},({StepWriter.Ref(siteId)})");
         w.Add("IFCRELAGGREGATES",
-            $"{StepWriter.Str(IfcGuid.FromKey("ifc:rel:site-building"))},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(siteId)},({StepWriter.Ref(buildingId)})");
+            $"{StepWriter.Str(RootGuid("ifc:rel:site-building"))},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(siteId)},({StepWriter.Ref(buildingId)})");
 
         // 4. Materials Cache
         var styleCache = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -360,8 +366,6 @@ internal static class IfcExporter
         bool useTessellation = isIfc4 && options.UseTessellationInIfc4;
 
         var storeyIds = new List<int>();
-        var modelKeys = NwcElementGuid.ModelKeys(assembly.Models);
-
         var typeMap = new Dictionary<string, (int TypeId, List<int> ElementIds)>(StringComparer.OrdinalIgnoreCase);
 
         for (int modelIdx = 0; modelIdx < assembly.Models.Count; modelIdx++)
@@ -375,7 +379,7 @@ internal static class IfcExporter
 
             int storeyPlacementId = w.Add("IFCLOCALPLACEMENT", $"{StepWriter.Ref(buildingPlacementId)},{StepWriter.Ref(worldPlacement3dId)}");
             int storeyId = w.Add("IFCBUILDINGSTOREY",
-                $"{StepWriter.Str(IfcGuid.FromKey($"ifc:storey:{modelIdx.ToString(CultureInfo.InvariantCulture)}"))},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(subStoreyName)},$,$,{StepWriter.Ref(storeyPlacementId)},$,$,.ELEMENT.,{StepWriter.Real(0)}");
+                $"{StepWriter.Str(RootGuid($"ifc:storey:{modelIdx.ToString(CultureInfo.InvariantCulture)}"))},{StepWriter.Ref(ownerHistoryId)},{StepWriter.Str(subStoreyName)},$,$,{StepWriter.Ref(storeyPlacementId)},$,$,.ELEMENT.,{StepWriter.Real(0)}");
             storeyIds.Add(storeyId);
 
             var modelElementIds = new List<int>(model.Meshes.Count);
@@ -471,7 +475,7 @@ internal static class IfcExporter
             if (modelElementIds.Count > 0)
             {
                 w.Add("IFCRELCONTAINEDINSPATIALSTRUCTURE",
-                    $"{StepWriter.Str(IfcGuid.FromKey($"ifc:rel:contained:{modelIdx.ToString(CultureInfo.InvariantCulture)}"))},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.List(modelElementIds.Select(StepWriter.Ref))},{StepWriter.Ref(storeyId)}");
+                    $"{StepWriter.Str(RootGuid($"ifc:rel:contained:{modelIdx.ToString(CultureInfo.InvariantCulture)}"))},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.List(modelElementIds.Select(StepWriter.Ref))},{StepWriter.Ref(storeyId)}");
             }
         }
 
@@ -490,7 +494,7 @@ internal static class IfcExporter
         if (storeyIds.Count > 0)
         {
             w.Add("IFCRELAGGREGATES",
-                $"{StepWriter.Str(IfcGuid.FromKey("ifc:rel:building-storeys"))},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(buildingId)},{StepWriter.List(storeyIds.Select(StepWriter.Ref))}");
+                $"{StepWriter.Str(RootGuid("ifc:rel:building-storeys"))},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.Ref(buildingId)},{StepWriter.List(storeyIds.Select(StepWriter.Ref))}");
         }
 
         w.Complete();
