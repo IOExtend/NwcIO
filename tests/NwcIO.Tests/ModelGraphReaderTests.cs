@@ -302,6 +302,121 @@ public class ModelGraphReaderTests
         }
     }
 
+    [Fact]
+    public void Open_PointCloudVoxelReferences_LeaveTheModelAndAreReported()
+    {
+        var doc = NwcDocument.Open(new MemoryStream(PointCloudReferenceFile()));
+
+        // Fragments 0, 2 and 4 stay; the references at fragments 1 and 3 (records 2 and 3) leave the model without renumbering the others.
+        Assert.Equal([0, 2, 4], doc.Meshes.Select(m => m.Id));
+        Assert.Equal(["Mesh_0", "Mesh_2", "Mesh_4"], doc.Meshes.Select(m => m.Name));
+        Assert.Equal([0, 2, 4], doc.Transforms.Select(t => t.Id));
+        for (int k = 0; k < 3; k++) { Assert.Same(doc.Transforms[k], doc.Meshes[k].Transform); }
+        Assert.Equal([2, 7, 7], doc.Meshes.Select(m => m.Node!.Id));
+        Assert.Equal([0, 3, 0], doc.Meshes.Select(m => m.GeometryIndex));
+        Assert.Equal([new Vector3d(0, 0, 5), new(1, 0, 5), new(0, 1, 5), new(1, 1, 5)], doc.Meshes[1].GetWorldVertices());
+        Assert.Equal([new Vector3d(0, 0, 9), new(1, 0, 9), new(0, 1, 9), new(1, 1, 9)], doc.Meshes[2].GetWorldVertices());
+        Assert.Equal([0, 1, 2, 2, 1, 3], doc.Meshes[2].Indices);
+        Assert.Equal(3, Preorder(doc.RootNode!).Sum(n => n.Meshes.Count));
+
+        // The two meshes of leaf 7 keep one element key although a skipped fragment sits between them; leaf 2 has its own.
+        Assert.Same(doc.Meshes[1].ElementKey, doc.Meshes[2].ElementKey);
+        Assert.NotSame(doc.Meshes[0].ElementKey, doc.Meshes[1].ElementKey);
+
+        var diagnostic = Assert.Single(doc.Diagnostics, d => d.Code == "pointcloud-reference-skipped");
+        Assert.Equal(NwcDiagnosticSeverity.Warning, diagnostic.Severity);
+        Assert.Contains("2 fragments were skipped", diagnostic.Message, StringComparison.Ordinal);
+        Assert.Contains("class 181", diagnostic.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Open_OnePointCloudVoxelReference_IsReportedInTheSingular()
+    {
+        byte[] block = [.. FormatVectors.R1, .. PointCloudReference()];
+        byte[] fragments = SyntheticFragments.Build(
+            new(2, new(10, 0, 0), 1, 2, 4, Rec: 1),
+            new(7, Vector3d.Zero, 1, 9, 27, Rec: 2));
+
+        var doc = NwcDocument.Open(new MemoryStream(SyntheticNwcFile.Build(FormatVectors.H1, fragments, [block], [120, 24])));
+
+        Assert.Equal(0, Assert.Single(doc.Meshes).Id);
+        Assert.Contains("1 fragment was skipped", Assert.Single(doc.Diagnostics, d => d.Code == "pointcloud-reference-skipped").Message,
+            StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public void Open_PointCloudVoxelReferences_AreReportedWhenGeometryIsRead(bool meshes, bool transforms)
+    {
+        var doc = NwcDocument.Open(new MemoryStream(PointCloudReferenceFile()),
+            new NwcReaderOptions { ReadMeshes = meshes, ReadTransforms = transforms });
+
+        Assert.Equal(meshes ? 3 : 0, doc.Meshes.Count);
+        Assert.Equal(transforms ? 3 : 0, doc.Transforms.Count);
+        Assert.Equal(meshes || transforms ? 1 : 0, doc.Diagnostics.Count(d => d.Code == "pointcloud-reference-skipped"));
+    }
+
+    // The reference fragment comes first, so the bad fragment after it proves the checks go on past a reference.
+    [Fact]
+    public void Open_PointCloudVoxelReferenceBeforeABadFragment_StillChecksTheOtherLinks()
+    {
+        byte[] block = [.. FormatVectors.R1, .. PointCloudReference()];
+        byte[] fragments = SyntheticFragments.Build(
+            new(2, Vector3d.Zero, 1, 9, 27, Rec: 2),
+            new(7, new(10, 0, 0), 1, 2, 4, Rec: 1, MaxZ: 2));
+
+        var ex = Assert.Throws<InvalidDataException>(
+            () => NwcDocument.Open(new MemoryStream(SyntheticNwcFile.Build(FormatVectors.H1, fragments, [block], [120, 24]))));
+
+        Assert.Equal("LcOpNwdFragments fragment 1: bounding box differs from the record's", ex.Message);
+    }
+
+    // Node 4 of H1 is a group, not a class-22 leaf.
+    [Fact]
+    public void Open_PointCloudVoxelReferenceOnAGroup_StillThrows()
+    {
+        byte[] block = [.. FormatVectors.R1, .. PointCloudReference()];
+        byte[] fragments = SyntheticFragments.Build(new Frag(4, Vector3d.Zero, 1, 9, 27, Rec: 2));
+
+        var ex = Assert.Throws<InvalidDataException>(
+            () => NwcDocument.Open(new MemoryStream(SyntheticNwcFile.Build(FormatVectors.H1, fragments, [block], [120, 24]))));
+
+        Assert.Equal("LcOpNwdFragments fragment 0: seq does not name a class-22 leaf", ex.Message);
+    }
+
+    [Fact]
+    public void Open_FragmentPastTheLastRecordOfAFileWithReferences_Throws()
+    {
+        byte[] block = [.. FormatVectors.R1, .. PointCloudReference()];
+        byte[] fragments = SyntheticFragments.Build(new Frag(2, new(10, 0, 0), 1, 2, 4, Rec: 3));
+
+        var ex = Assert.Throws<InvalidDataException>(
+            () => NwcDocument.Open(new MemoryStream(SyntheticNwcFile.Build(FormatVectors.H1, fragments, [block], [120, 24]))));
+
+        Assert.Equal("LcOpNwdFragments fragment 0: record 3 is outside 1..2", ex.Message);
+    }
+
+    // A class-181 record: the head [100][181] and a body of filler the reader leaves unread, 24 bytes in all.
+    private static byte[] PointCloudReference() => [100, 0, 0, 0, 181, 0, 0, 0, .. Enumerable.Repeat((byte)0xA5, 16)];
+
+    // Records: R1, two class-181 records, R1. Fragments: R1 (record 1) on leaf 2; a reference (record 2) on leaf 7; R1 (record 4)
+    // on leaf 7; a reference (record 3) on leaf 7; R1 (record 1) on leaf 7. Both references sit between kept fragments, and the
+    // two on leaf 7 have bounds and counts that no class-181 record could confirm.
+    private static byte[] PointCloudReferenceFile()
+    {
+        byte[] block = [.. FormatVectors.R1, .. PointCloudReference(), .. PointCloudReference(), .. FormatVectors.R1];
+        byte[] fragments = SyntheticFragments.Build(
+            new(2, new(10, 0, 0), 1, 2, 4, Rec: 1),
+            new(7, new(0, 0, 3), 1, 9, 27, Rec: 2, MaxZ: 3),
+            new(7, new(0, 0, 5), 1, 2, 4, Rec: 4),
+            new(7, new(0, 0, 8), 1, 9, 27, Rec: 3, MaxZ: 3),
+            new(7, new(0, 0, 9), 1, 2, 4, Rec: 1));
+        return SyntheticNwcFile.Build(FormatVectors.H1, fragments, [block], [120, 24, 24, 120]);
+    }
+
     [Theory]
     [InlineData(-5, false)]
     [InlineData(-4, true)]
