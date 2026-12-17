@@ -192,7 +192,7 @@ public sealed class NwcMesh
     /// </summary>
     public IReadOnlyList<Vector3d> GetWorldVertices() => TransformVertices(default);
 
-    internal IReadOnlyList<Vector3d> TransformVertices(CancellationToken cancellationToken)
+    internal IReadOnlyList<Vector3d> TransformVertices(CancellationToken cancellationToken, bool requireFinite = false)
     {
         var vertices = Vertices;
         if (Transform is null)
@@ -207,6 +207,11 @@ public sealed class NwcMesh
             if ((i & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
             if (!TryTransform(vertices[i], m, out world[i]))
             {
+                if (requireFinite)
+                {
+                    throw new InvalidDataException($"Source mesh {Id} has a non-finite world transform.");
+                }
+
                 return vertices;
             }
         }
