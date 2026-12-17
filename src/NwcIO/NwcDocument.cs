@@ -265,6 +265,16 @@ public sealed partial class NwcDocument
             meshes.AddRange(graph.Meshes);
             materials.AddRange(graph.Materials);
             rootNode = graph.Root;
+            if (graph.PointCloudReferences > 0)
+            {
+                string skipped = graph.PointCloudReferences == 1 ? "1 fragment was" : $"{graph.PointCloudReferences} fragments were";
+                diagnostics.Add(new NwcDiagnostic(
+                    NwcDiagnosticSeverity.Warning,
+                    "pointcloud-reference-skipped",
+                    $"{skipped} skipped: their geometry records have class 181, reported as point-cloud voxel references. " +
+                    "The records are not read."));
+            }
+
             if (options.ReadGuids)
             {
                 guids.AddRange(graph.Guids);

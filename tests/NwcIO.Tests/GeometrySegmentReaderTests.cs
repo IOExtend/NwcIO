@@ -130,6 +130,17 @@ public class GeometrySegmentReaderTests
         Assert.Equal(0.707107, r[1].Normals![0].X, 6);
     }
 
+    // A class-181 record parses under every width, so it must not decide between them: the record after it still selects B = 8.
+    [Fact]
+    public void Read_PointCloudReferenceBesideAnEightBitPaletteRecord_SelectsEightBits()
+    {
+        byte[] reference = [100, 0, 0, 0, 181, 0, 0, 0, .. Enumerable.Repeat((byte)0xA5, 16)];
+        var r = GeometrySegmentReader.Read([Chunk([.. reference, .. FormatVectors.R5], 1)], Toc(2, [1], [24, 128], padTo8: true));
+        Assert.True(r[0].IsPointCloudReference);
+        Assert.False(r[1].IsPointCloudReference);
+        Assert.Equal(0.707107, r[1].Normals![0].X, 6);
+    }
+
     [Fact]
     public void Read_RecordsNeedingDifferentWidths_ThrowsLaterError()
     {

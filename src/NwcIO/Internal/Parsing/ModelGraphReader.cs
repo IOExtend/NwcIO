@@ -25,13 +25,16 @@ internal sealed record ModelSegments(
 /// <summary>
 /// The strictly read model: the tree root (null without a scene tree), one mesh and transform per fragment, the GUID table (empty when
 /// not read), and the materials of the meshes in order of first use (empty without meshes, the tree or <c>ReadMaterials</c>).
+/// PointCloudReferences counts the fragments left out because their geometry record has class 181; the Id of each other mesh and
+/// transform is still its fragment's index in the file.
 /// </summary>
 internal sealed record ModelGraph(
     NwcNode? Root,
     IReadOnlyList<NwcMesh> Meshes,
     IReadOnlyList<NwcTransform> Transforms,
     IReadOnlyList<Guid> Guids,
-    IReadOnlyList<NwcMaterial> Materials);
+    IReadOnlyList<NwcMaterial> Materials,
+    int PointCloudReferences = 0);
 
 /// <summary>
 /// Reads a Navisworks model file through its DbCache directory (docs/format-notes.md §2.7): the hierarchy, geometry and fragments
@@ -190,6 +193,7 @@ internal static class ModelGraphReader
         var materials = new List<NwcMaterial>();
         var materialsByKey = new Dictionary<(string, byte, byte, byte, byte, NwcXRef?, bool), NwcMaterial>();
         var references = MaterialTextureParser.Index(xRefs);
+        int pointCloudReferences = 0;
         if (readGeometry)
         {
             if (segments.Toc is null)
@@ -204,11 +208,21 @@ internal static class ModelGraphReader
                 sharedNodes, readTextures, compact, segments.FormatVersion);
             CheckLinks(fragments, records, compact ? null : preorder, compact);
             object? elementKey = null;
+            int? keptSeq = null;
             for (int k = 0; k < fragments.Length; k++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var fragment = fragments[k];
                 var record = records[fragment.Record - 1];
+
+                // A class-181 record has no mesh or placement to read, so its fragment leaves the model. Ids stay the fragment
+                // indices and GeometryIndex stays the record index, so the others keep them whether or not a reference sits between.
+                if (record.IsPointCloudReference)
+                {
+                    pointCloudReferences++;
+                    continue;
+                }
+
                 // Keep the source envelope and include vertices beyond its rounded float endpoints.
                 var parametricBounds = record.Parametric is null ? (BoundingBox3d?)null : fragment.Bounds.Union(record.Bounds);
                 NwcTransform? transform = null;
@@ -230,8 +244,9 @@ internal static class ModelGraphReader
                 {
                     // Meshes of one record share its arrays: it is decoded once.
                     var leaf = compact ? null : preorder?[fragment.Seq];
-                    // Seq never decreases, so the fragments of one leaf are consecutive; a new object keeps keys apart across documents.
-                    elementKey = k > 0 && fragment.Seq == fragments[k - 1].Seq ? elementKey : new object();
+                    // Seq never decreases, so the fragments of one leaf are consecutive among the kept ones; a new object keeps keys apart across documents.
+                    elementKey = fragment.Seq == keptSeq ? elementKey : new object();
+                    keptSeq = fragment.Seq;
                     var mesh = new NwcMesh
                     {
                         Id = k,
@@ -267,7 +282,7 @@ internal static class ModelGraphReader
             }
         }
 
-        return new ModelGraph(preorder?[0], meshes, transforms, guids, materials);
+        return new ModelGraph(preorder?[0], meshes, transforms, guids, materials, pointCloudReferences);
     }
 
     // One material per distinct (name, RGBA bytes, texture, inferred), its id the order of first use. Shininess has no defined
@@ -573,6 +588,13 @@ internal static class ModelGraphReader
             }
 
             var record = records[fragment.Record - 1];
+
+            // A point-cloud voxel reference stores no bounds or primitives to compare with the fragment.
+            if (record.IsPointCloudReference)
+            {
+                continue;
+            }
+
             if (fragment.Bounds != record.Bounds)
             {
                 bool matches = record.Parametric is { } parametric

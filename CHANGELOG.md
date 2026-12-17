@@ -6,10 +6,12 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 
 ### Changed
 
-- A rejected NWD geometry record is reported with its length from the table of contents, and a rejected corner count with both numbers, for example `corner count 4 is not above p1 4` (#310).
+- A rejected NWD geometry record is reported with its length from the table of contents, and a rejected corner count with both numbers, for example `corner count 3 is below p1 4` (#310).
 
 ### Fixed
 
+- Read triangle records whose corner count equals the render vertex count, as some `.nwd` files write them, instead of rejecting them as `corner count 4 is not above p1 4` (#310).
+- Skip class-181 geometry records, which are reported to be point-cloud voxel references, instead of failing the whole file with `class 181 is not 94, 95, 96, 103, 104 or 105`. Fragments that refer to them leave `Meshes` and `Transforms`, and the ids of the others stay their fragment indices. The new `pointcloud-reference-skipped` warning in `NwcDocument.Diagnostics` counts the fragments left out. The records are not read, so no point data is (#310).
 - Read the progress column of TimeLiner CSV, both from `NwcTimeLinerCsvSerializer` and from legacy CSV schedules embedded in `.nwc` files, instead of leaving every task at 0 %.
 - Read TimeLiner CSV fields that `NwcTimeLinerCsvSerializer` writes: quoted text keeps its commas, quotes, line breaks and surrounding spaces instead of splitting the task across rows. A quoted field that is never closed no longer swallows the rows after it, and the reader warns about it.
 - Write characters outside the Basic Multilingual Plane (emoji, rare CJK ideographs) in IFC strings as `\X4\` codes instead of splitting their surrogate pairs into two `\X2\` codes that readers decode as broken text.

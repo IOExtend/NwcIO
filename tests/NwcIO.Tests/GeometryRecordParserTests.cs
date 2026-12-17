@@ -278,14 +278,12 @@ public class GeometryRecordParserTests
         AssertR1(GeometryRecordParser.Parse(record, 16));
     }
 
-    // Triangles with S > p1 (docs/format-notes.md §2.6): R1 with S = 4 at +116, token 03 (-> [0,1,2,3]) and 7 zero pad bytes (128 bytes)
-    [Theory]
-    [InlineData(4)]
-    [InlineData(3)]
-    public void Parse_CornerCountNotAboveP1_Throws(byte cornerCount)
+    // Triangles with 0 < S < p1 (docs/format-notes.md §2.6): R1 with S = 3 at +116 names both numbers. S = p1 = 4 is the accepted case.
+    [Fact]
+    public void Parse_CornerCountBelowP1_ThrowsWithBothNumbers()
     {
-        var ex = Assert.Throws<InvalidDataException>(() => GeometryRecordParser.Parse([.. FormatVectors.R1[..116], cornerCount, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0], 16));
-        Assert.Equal($"corner count {cornerCount} is not above p1 4 at +116", ex.Message);
+        var ex = Assert.Throws<InvalidDataException>(() => GeometryRecordParser.Parse([.. FormatVectors.R1[..116], 3, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0], 16));
+        Assert.Equal("corner count 3 is below p1 4 at +116", ex.Message);
     }
 
     [Fact]
@@ -301,13 +299,54 @@ public class GeometryRecordParserTests
         Assert.Throws<InvalidDataException>(() => GeometryRecordParser.Parse(FormatVectors.R5, 16));
     }
 
+    // A class-181 record: the head [100][181] and a body the reader must leave unread, so its bytes are filler.
+    private static byte[] PointCloudReference(int length = 24) => [.. Words([100, 181]), .. Enumerable.Repeat((byte)0xA5, length - 8)];
+
+    // R1 with S = p1 = 4: R1[0..116) + S 4 + token run of four fresh values (03) padded to 4 + pad to 8 (128 bytes)
+    private static byte[] BuildR1WithExplicitIdentityCorners(params byte[] tokens) =>
+        [.. FormatVectors.R1[..116], .. Words([4]), .. tokens, .. new byte[128 - 120 - tokens.Length]];
+
+    [Theory]
+    [InlineData(16)]
+    [InlineData(8)]
+    public void Parse_PointCloudVoxelReference_ReturnsAnEmptyPlaceholderWithoutReadingItsBody(int bits)
+    {
+        var record = GeometryRecordParser.Parse(PointCloudReference(), bits);
+
+        Assert.True(record.IsPointCloudReference);
+        Assert.Empty(record.Vertices);
+        Assert.Empty(record.Indices);
+        Assert.Empty(record.LineIndices);
+        Assert.Null(record.Normals);
+        Assert.Equal(0, record.PrimitiveCount);
+        Assert.False(GeometryRecordParser.Parse(FormatVectors.R1, bits).IsPointCloudReference);
+    }
+
+    [Fact]
+    public void Parse_PointCloudVoxelReference_IsNotACompactRecord()
+    {
+        var ex = Assert.Throws<InvalidDataException>(() => GeometryRecordParser.Parse(PointCloudReference(), 16, compact: true));
+        Assert.StartsWith("compact geometry must be a triangle record at +", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(16)]
+    [InlineData(8)]
+    public void Parse_CornerCountEqualToP1_DecodesTheIdentityCorners(int bits)
+        => AssertR1(GeometryRecordParser.Parse(BuildR1WithExplicitIdentityCorners(0x03), bits));
+
+    // S = p1 still needs tokens that introduce every render vertex once, in order: a run of two, a copy, a run of one is not that.
+    [Fact]
+    public void Parse_CornerCountEqualToP1_RejectsTokensThatAreNotTheIdentity()
+        => AssertRule("tokens do not introduce exactly the fresh values", BuildR1WithExplicitIdentityCorners(0x01, 0x41, 0x00, 0x00));
+
     // Mutation table: (vector, byte offset, new little-endian bytes as hex)
     [Theory]
     [InlineData("R1", 92, "D6", "lead byte is undefined")]                              // axis lead past D5
     [InlineData("R1", 92, "C0", "lead byte is undefined")]                              // undefined NTOK lead
     [InlineData("R1", 112, "01000040", "unused packed bit is set")]                     // unused packed bit
     [InlineData("R1", 76, "67000000", "slot id is out of order")]                       // N id 103: id order
-    [InlineData("R1", 4, "61000000", "class 97 is not 94, 95, 96, 103, 104 or 105")]          // unknown class 97
+    [InlineData("R1", 4, "61000000", "class 97 is not 94, 95, 96, 103, 104, 105 or 181")]  // unknown class 97
     [InlineData("R1", -1, "0000000000000000", "record does not end at its TOC length")] // -1 = append: end != TOC length
     [InlineData("R2", 122, "01", "pad byte is not zero")]                               // non-zero pad4
     [InlineData("R2", 84, "D5", "lead byte is undefined")]                              // axis code outside N

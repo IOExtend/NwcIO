@@ -12,6 +12,10 @@ internal sealed class GeometryRecord
 {
     public required bool IsLines { get; init; }
     public bool IsPoints { get; init; }
+
+    /// <summary>A class-181 record, reported as a point-cloud voxel reference: the reader leaves its body unread and gives it no geometry.</summary>
+    public bool IsPointCloudReference { get; init; }
+
     public ParametricFragment? Parametric { get; init; }
     public string? Text { get; init; }
     public int? TextStyleIndex { get; init; }
@@ -100,9 +104,25 @@ internal static class GeometryRecordParser
             return ReadParametric(record, pos, hasSide: cls == 105);
         }
 
+        // Class 181 is reported to refer to external point-cloud voxels instead of holding mesh data (docs/format-notes.md §2.6).
+        // Only the class is checked: the body is left unread.
+        if (cls == 181)
+        {
+            return new GeometryRecord
+            {
+                IsLines = false,
+                IsPointCloudReference = true,
+                Vertices = [],
+                Indices = [],
+                LineIndices = [],
+                Normals = null,
+                Bounds = BoundingBox3d.Empty,
+            };
+        }
+
         if (cls is not (94 or 95 or 96))
         {
-            throw Fail($"class {cls} is not 94, 95, 96, 103, 104 or 105", at);
+            throw Fail($"class {cls} is not 94, 95, 96, 103, 104, 105 or 181", at);
         }
 
         if (layout == GeometryLayout.Raw)
@@ -331,9 +351,10 @@ internal static class GeometryRecordParser
                 throw Fail("corner count is negative", at);
             }
 
-            if (!compact && s > 0 && s <= p1)
+            // S = p1 spells out the identity corners that S = 0 implies: its tokens must introduce every render vertex once, in order.
+            if (!compact && s > 0 && s < p1)
             {
-                throw Fail($"corner count {s} is not above p1 {p1}", at);
+                throw Fail($"corner count {s} is below p1 {p1}", at);
             }
 
             int cornerCount = s == 0 ? p1 : s;
