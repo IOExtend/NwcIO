@@ -6,6 +6,7 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 
 ### Changed
 
+- **Breaking:** IFC spatial objects, types and their aggregation, containment and type relationships now use the source model key (the ordered model keys for an assembly) in their GlobalIds. This prevents unrelated exports with different source keys from sharing these ids. These ids change once when re-exporting older files; mesh product ids are unchanged (#353).
 - A rejected NWD geometry record is reported with its length from the table of contents, and a rejected corner count with both numbers, for example `corner count 3 is below p1 4` (#310).
 
 ### Fixed

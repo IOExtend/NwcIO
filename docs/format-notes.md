@@ -301,7 +301,9 @@ PAD8      := one zero int32 if the cursor (from stream start) is 4 mod 8, else n
   - Shading styles serialized via `IfcSurfaceStyle`, `IfcSurfaceStyleShading`, and `IfcColourRgb`, assigned to geometry via `IfcStyledItem`.
   - Element metadata and dimensional bounding parameters exported as `IfcPropertySet` containing `IfcPropertySingleValue` linked to elements via `IfcRelDefinesByProperties`.
 - **Global Identifiers**:
-  - Deterministic 22-character buildingSMART base64 GUIDs generated via UUID/SHA-256 namespace hashing (`IfcGuid`). Element ids hash the model source path, the authoring element id (`NwcNode.IfcGlobalId`, else `NwcNode.ElementGuid`) when the mesh has one, and the mesh id, so equal mesh ids in different models stay distinct; spatial, relationship, property-set and type ids hash fixed role keys. The same input produces the same GlobalIds on repeated exports, and clash/BCF component ids use the same derivation as IFC.
+  - `IfcGuid` produces deterministic 22-character buildingSMART base64 GUIDs via UUID/SHA-256 namespace hashing. Repeated exports of the same input produce the same GlobalIds.
+  - A model key is its source path, or `Model` when absent. In an assembly, repeated keys include the model position. Element ids hash the model key, the authoring element id (`NwcNode.IfcGlobalId`, else `NwcNode.ElementGuid`) when present, and the mesh id. Clash and BCF component ids use the same derivation. Property sets and their assignments use the element id.
+  - The project, site, building, storeys, aggregation and containment relationships, type objects and type assignments use the source model key for a document or the ordered sequence of model keys for an assembly. Their keys also identify the role, storey position or type as appropriate. Equal types still share one type object within an export. Unrelated exports with identical model keys cannot be distinguished by source.
 
 ### 2.12 BIM Collaboration Format (BCF 2.1) & Interactive Clash Reports
 - **BCF 2.1 Container Specification**:
