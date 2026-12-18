@@ -215,7 +215,7 @@ internal static class IfcExporter
                 string typeKey = $"{ifcType}::{typeName}";
                 if (!typeMap.TryGetValue(typeKey, out var entry))
                 {
-                    string typeGuid = IfcGuid.FromKey($"ifc:type:{ifcType}:{typeName}");
+                    string typeGuid = RootGuid($"ifc:type:{ifcType}:{typeName}");
                     int typeId = AddIfcTypeProduct(w, ifcType, typeGuid, ownerHistoryId, typeName, isIfc4);
                     entry = (typeId, new List<int>());
                     typeMap[typeKey] = entry;
@@ -238,7 +238,7 @@ internal static class IfcExporter
                 if (elemIds.Count > 0)
                 {
                     w.Add("IFCRELDEFINESBYTYPE",
-                        $"{StepWriter.Str(IfcGuid.FromKey($"ifc:rel:type:{typeKey}"))},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.List(elemIds.Select(StepWriter.Ref))},{StepWriter.Ref(typeId)}");
+                        $"{StepWriter.Str(RootGuid($"ifc:rel:type:{typeKey}"))},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.List(elemIds.Select(StepWriter.Ref))},{StepWriter.Ref(typeId)}");
                 }
             }
         }
@@ -458,7 +458,7 @@ internal static class IfcExporter
                     string typeKey = $"{ifcType}::{typeName}";
                     if (!typeMap.TryGetValue(typeKey, out var entry))
                     {
-                        string typeGuid = IfcGuid.FromKey($"ifc:type:{ifcType}:{typeName}");
+                        string typeGuid = RootGuid($"ifc:type:{ifcType}:{typeName}");
                         int typeId = AddIfcTypeProduct(w, ifcType, typeGuid, ownerHistoryId, typeName, isIfc4);
                         entry = (typeId, new List<int>());
                         typeMap[typeKey] = entry;
@@ -486,7 +486,7 @@ internal static class IfcExporter
                 if (elemIds.Count > 0)
                 {
                     w.Add("IFCRELDEFINESBYTYPE",
-                        $"{StepWriter.Str(IfcGuid.FromKey($"ifc:rel:type:{typeKey}"))},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.List(elemIds.Select(StepWriter.Ref))},{StepWriter.Ref(typeId)}");
+                        $"{StepWriter.Str(RootGuid($"ifc:rel:type:{typeKey}"))},{StepWriter.Ref(ownerHistoryId)},$,$,{StepWriter.List(elemIds.Select(StepWriter.Ref))},{StepWriter.Ref(typeId)}");
                 }
             }
         }
