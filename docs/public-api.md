@@ -144,6 +144,7 @@ region before testing for intersection. Proximity grouping finds nearby clashes 
 | Type | Description |
 |---|---|
 | `NwcDocument.SaveIfc` / `NwcAssembly.SaveIfc` | ISO 10303-21 STEP export supporting IFC2x3 Coordination View and modern IFC4 mesh tessellation (`IfcTriangulatedFaceSet`), configured via `NwcIfcExportOptions` (`NwcIfcSchemaVersion`, `NwcIfcLengthUnit`). Frozen: bug fixes only. |
+| `NwcIfcExportOptions.WorldCoordinates` | With `true` (the default), both document and assembly exports bake mesh placements into the vertices and throw `InvalidDataException` if a transformed vertex is not finite. Set to `false` to export local vertices without applying placements. |
 | `NwcDocument.SaveGlb` / `SaveObj`, `NwcAssembly.SaveGlb` / `SaveObj` | Binary glTF 2.0 and Wavefront OBJ geometry export entry points. `NwcGlbExportOptions` configures GLB path and stream exports, including `NwcDocument.SaveGlbAsync`. |
 | `NwcDocument.SaveHtmlViewer` / `NwcAssembly.SaveHtmlViewer` | Interactive single-file 3D WebGL viewer exporter with 4D schedule playback (`NwcHtmlViewerExporter`, `NwcHtmlViewerOptions`). Frozen: bug fixes only. |
 | `NwcJsonExportOptions` | Indentation and content toggles for JSON export (`NwcDocument` and the CLI). For linked meshes, `meshes[].nodeId` matches the owning node in the scene tree of the same document. Follow the tree nesting to inspect that node and its ancestors. Unlinked meshes omit `nodeId`. Mesh IDs are preserved. |

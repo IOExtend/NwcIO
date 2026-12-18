@@ -155,7 +155,7 @@ internal static class IfcExporter
                 mesh = NwcMeshClipper.Clip(mesh, activePlanes);
             }
 
-            var vertices = options.WorldCoordinates ? mesh.GetWorldVertices() : mesh.Vertices;
+            var vertices = options.WorldCoordinates ? mesh.TransformVertices(cancellationToken, requireFinite: true) : mesh.Vertices;
             var indices = options.WorldCoordinates ? mesh.GetWorldIndices() : mesh.Indices;
             if (vertices.Count < 3 || !HasValidTriangle(indices, vertices.Count))
             {
@@ -398,7 +398,7 @@ internal static class IfcExporter
                     mesh = NwcMeshClipper.Clip(mesh, activePlanes);
                 }
 
-                var vertices = options.WorldCoordinates ? mesh.GetWorldVertices() : mesh.Vertices;
+                var vertices = options.WorldCoordinates ? mesh.TransformVertices(default, requireFinite: true) : mesh.Vertices;
                 var indices = options.WorldCoordinates ? mesh.GetWorldIndices() : mesh.Indices;
                 if (vertices.Count < 3 || !HasValidTriangle(indices, vertices.Count))
                 {

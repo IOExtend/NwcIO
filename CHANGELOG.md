@@ -10,6 +10,7 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 
 ### Fixed
 
+- IFC export of a document or assembly now throws `InvalidDataException` if applying a mesh placement produces a non-finite vertex. With `WorldCoordinates` enabled (the default), earlier versions silently wrote local vertices at the wrong location. Local-coordinate export is unchanged (#352).
 - Read triangle records whose corner count equals the render vertex count, as some `.nwd` files write them, instead of rejecting them as `corner count 4 is not above p1 4` (#310).
 - Skip class-181 geometry records, which are reported to be point-cloud voxel references, instead of failing the whole file with `class 181 is not 94, 95, 96, 103, 104 or 105`. Fragments that refer to them leave `Meshes` and `Transforms`, and the ids of the others stay their fragment indices. The new `pointcloud-reference-skipped` warning in `NwcDocument.Diagnostics` counts the fragments left out. The records are not read, so no point data is (#310).
 - Read the progress column of TimeLiner CSV, both from `NwcTimeLinerCsvSerializer` and from legacy CSV schedules embedded in `.nwc` files, instead of leaving every task at 0 %.
