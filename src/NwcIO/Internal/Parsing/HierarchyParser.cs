@@ -650,12 +650,14 @@ internal static class HierarchyParser
             }
 
             string? name = _reader.ReadString();
-            var username = ReadUsername(classId switch
-            {
-                32 => "class-32 node username",
-                53 => "class-53 node username",
-                _ => "class-22 node username",
-            });
+            // A named group can omit its class-52 label. Preserve the explicit name and leave the class empty.
+            var username = (Username?)_reader.ReadPointer(UsernameClasses, _readBody,
+                allowNull: classId == 53 && !string.IsNullOrEmpty(name), slot: classId switch
+                {
+                    32 => "class-32 node username",
+                    53 => "class-53 node username",
+                    _ => "class-22 node username",
+                });
             bool hidden = (_reader.ReadInt32() & 1) != 0;
             int x = _reader.ReadInt32();
             if (x < 0 || x > _guidCount)
@@ -705,7 +707,7 @@ internal static class HierarchyParser
 
             var (size, propertyReferences, height) = Measure(children, ownProperties);
             var sourceIfcGlobalId = FindSourceIfcGlobalId(tabs);
-            return new Node(classId, name ?? username.Display ?? "", username.Internal ?? "", x, hidden, materialName, transform, sourceIfcGlobalId, tabs, hyperlinks, ownProperties, children, size, propertyReferences, height);
+            return new Node(classId, name ?? username?.Display ?? "", username?.Internal ?? "", x, hidden, materialName, transform, sourceIfcGlobalId, tabs, hyperlinks, ownProperties, children, size, propertyReferences, height);
         }
 
         // The NODE32 trailer starts with its light objects, then holds the source file metadata (docs/format-notes.md §2.2).
