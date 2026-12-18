@@ -637,12 +637,50 @@ public class HierarchyParserTests
     }
 
     [Fact]
-    public void Read_NullNodeUsername_IdentifiesRequiredSlot()
+    public void Read_NamedGroupWithoutUsername_KeepsNameAndChildMaterial()
     {
         var w = Begin();
         w.New(53);
-        w.Str("G").Null().Int(0).Int(0).Int(0).Int(0);
-        AssertRule("null pointer in class-53 node username", End(w));
+        w.Str("G").Null().Int(0).Int(0).Int(0).Int(1);
+        Leaf(w, 1, leaf =>
+        {
+            leaf.New(31);
+            leaf.Str("Blue");
+            Doubles(leaf, 15);
+        });
+
+        var nodes = HierarchyParser.Read(End(w), "Model");
+
+        Assert.Equal(["Model", "G", "L"], nodes.Select(n => n.Name));
+        Assert.Equal("", nodes[1].Class);
+        Assert.Same(nodes[1], nodes[2].Parent);
+        Assert.Equal("LcTestLeaf", nodes[2].Class);
+        Assert.Equal("Blue", nodes[2].MaterialName);
+    }
+
+    [Theory]
+    [InlineData(53, null)]
+    [InlineData(53, "")]
+    [InlineData(22, "L")]
+    [InlineData(32, "P")]
+    public void Read_NullNodeUsername_IdentifiesRequiredSlot(int classId, string? name)
+    {
+        var w = Begin();
+        if (classId == 22) Group(w, 1);
+        w.New(classId);
+        if (classId == 32) w.Str("");
+        w.Str(name).Null().Int(0).Int(0).Int(0).Int(0);
+        AssertRule($"null pointer in class-{classId} node username", End(w));
+    }
+
+    [Fact]
+    public void Read_NamedGroupWithInvalidUsername_RejectsWrongClass()
+    {
+        var w = Begin();
+        w.New(53);
+        w.Str("G");
+        w.New(22);
+        AssertRule("class 22, which this slot does not allow", End(w));
     }
 
     [Theory]
