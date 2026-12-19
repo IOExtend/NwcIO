@@ -4,6 +4,8 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-19
+
 ### Changed
 
 - **Breaking:** IFC spatial objects, types and their aggregation, containment and type relationships now use the source model key (the ordered model keys for an assembly) in their GlobalIds. This prevents unrelated exports with different source keys from sharing these ids. These ids change once when re-exporting older files; mesh product ids are unchanged (#353).
