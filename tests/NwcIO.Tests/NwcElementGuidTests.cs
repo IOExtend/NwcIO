@@ -1,3 +1,6 @@
+using System.IO.Compression;
+using System.Text.RegularExpressions;
+using System.Xml.Linq;
 using NwcIO.Internal;
 using NwcIO.Internal.Export;
 using NwcIO.Model;
@@ -51,6 +54,60 @@ public class NwcElementGuidTests
         var clash = Assert.Single(NwcAssembly.Create("fed", first, second).FindClashes());
 
         Assert.NotEqual(clash.IfcGuidA, clash.IfcGuidB);
+    }
+
+    [Theory]
+    [InlineData(NwcIfcSchemaVersion.Ifc2x3)]
+    [InlineData(NwcIfcSchemaVersion.Ifc4)]
+    public void Assembly_LiteralSourceKeyDoesNotCollideWithGeneratedIfcAndBcfIdentity(NwcIfcSchemaVersion schema)
+    {
+        static NwcDocument Model(string source, string name, double x) => NwcDocument.Create(
+            fileInfo: new NwcFileInfo { SourcePath = source },
+            meshes:
+            [
+                new NwcMesh
+                {
+                    Id = 1,
+                    Name = name,
+                    Vertices = [new(x, 0, 0), new(x + 1, 0, 0), new(x, 1, 0)],
+                    Indices = [0, 1, 2],
+                },
+            ]);
+
+        var assembly = NwcAssembly.Create("Federation",
+            Model("tower.rvt", "Isolated", 10), Model("tower.rvt", "Duplicate", 0),
+            Model("tower.rvt#1", "Literal", 0.5));
+        using var writer = new StringWriter();
+        assembly.SaveIfc(writer, new NwcIfcExportOptions { SchemaVersion = schema });
+        using var bcf = new MemoryStream();
+        var clash = Assert.Single(assembly.FindClashes());
+        assembly.SaveBcf(bcf, [clash]);
+
+        var products = Regex.Matches(writer.ToString(),
+                @"=IFCBUILDINGELEMENTPROXY\('([^']+)',#[0-9]+,'(Isolated|Duplicate|Literal)'")
+            .ToDictionary(match => match.Groups[2].Value, match => match.Groups[1].Value);
+        Assert.Equal(3, products.Count);
+        Assert.Distinct(products.Values);
+        Assert.Equal(IfcGuid.FromKey("tower.rvt#0:mesh:1"), products["Isolated"]);
+        Assert.Equal(IfcGuid.FromKey("tower.rvt#1:mesh:1"), products["Literal"]);
+
+        bcf.Position = 0;
+        using var zip = new ZipArchive(bcf, ZipArchiveMode.Read);
+        var viewpoint = Assert.Single(zip.Entries, entry => entry.Name == "viewpoint.bcfv");
+        using var stream = viewpoint.Open();
+        var selection = Assert.Single(XDocument.Load(stream).Descendants("Selection"));
+        Assert.Equal(new[] { products["Duplicate"], products["Literal"] }.Order(StringComparer.Ordinal),
+            selection.Elements("Component").Select(element => (string?)element.Attribute("IfcGuid")).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void ModelKeys_SkipsReservedFallbacksWithoutRenamingOtherModels()
+    {
+        static NwcDocument Model(string source) => NwcDocument.Create(fileInfo: new NwcFileInfo { SourcePath = source });
+
+        var keys = NwcElementGuid.ModelKeys(
+            [Model("tower.rvt"), Model("tower.rvt"), Model("tower.rvt#1"), Model("tower.rvt#1#1")]);
+        Assert.Equal(["tower.rvt#0", "tower.rvt#1#2", "tower.rvt#1", "tower.rvt#1#1"], keys);
     }
 
     [Fact]
