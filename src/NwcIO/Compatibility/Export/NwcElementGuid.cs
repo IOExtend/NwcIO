@@ -15,7 +15,7 @@ internal static class NwcElementGuid
 
     /// <summary>
     /// One model key per assembly model. A source path is unique on its own; when several models share one
-    /// (or all use the fallback), the model position disambiguates them.
+    /// (or all use the fallback), the model position disambiguates them without shadowing unique source paths.
     /// </summary>
     public static string[] ModelKeys(IReadOnlyList<NwcDocument> models)
     {
@@ -33,6 +33,34 @@ internal static class NwcElementGuid
             result[i] = counts[baseKeys[i]] > 1
                 ? $"{baseKeys[i]}#{i.ToString(System.Globalization.CultureInfo.InvariantCulture)}"
                 : baseKeys[i];
+        }
+
+        HashSet<string>? reserved = null;
+        for (int i = 0; i < result.Length; i++)
+        {
+            if (counts[baseKeys[i]] == 1 || counts.GetValueOrDefault(result[i]) != 1)
+            {
+                continue;
+            }
+
+            // Preserve literal keys and every nonconflicting legacy result. Reserve both sets
+            // before allocating an alternate so a fix at one position cannot rename a later model.
+            if (reserved is null)
+            {
+                reserved = new HashSet<string>(counts.Keys, StringComparer.Ordinal);
+                reserved.UnionWith(result);
+            }
+
+            string original = result[i];
+            string replacement;
+            int suffix = 0;
+            do
+            {
+                replacement = FormattableString.Invariant($"{original}#{++suffix}");
+            }
+            while (!reserved.Add(replacement));
+
+            result[i] = replacement;
         }
 
         return result;
