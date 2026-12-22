@@ -896,7 +896,7 @@ internal static class GeometryRecordParser
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
-    private const int MaxSubdivision = 4;
+    private const int MaxSubdivision = 5;
 
     private static GeometryRecord ReadParametric(ReadOnlySpan<byte> record, int pos, bool hasSide, bool retainNormals)
     {
@@ -939,7 +939,7 @@ internal static class GeometryRecordParser
             throw Fail("parametric basis is not orthonormal", basisOffset);
         }
 
-        // Codes 3 and 4 both give 32 segments. The fragment's stored primitive count is checked against the result.
+        // Codes 3 to 5 all give 32 segments. The fragment's stored primitive count is checked against the result.
         int segments = 4 << Math.Min(subdivision, 3);
         var source = new NwcRoundGeometry(!hasSide, start, end, u, v, radius);
         if (hasSide && start == end)

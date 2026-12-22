@@ -639,9 +639,10 @@ internal static class ModelGraphReader
             }
 
             // Text records carry the annotation and its bounds. Their glyph triangles are not in the record.
-            if (!compact && record.Text is null && fragment.PrimitiveCount != (record.Parametric?.StoredPrimitiveCount ?? record.PrimitiveCount))
+            int recordPrimitives = record.Parametric?.StoredPrimitiveCount ?? record.PrimitiveCount;
+            if (!compact && record.Text is null && fragment.PrimitiveCount != recordPrimitives)
             {
-                throw Link(k, "primitive count differs from the record's");
+                throw Link(k, $"primitive count {fragment.PrimitiveCount} differs from the record's {recordPrimitives}");
             }
         }
     }

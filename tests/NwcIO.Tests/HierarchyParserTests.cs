@@ -245,7 +245,7 @@ public class HierarchyParserTests
             props.Int(0).Int(0).Int(0).Int(0);
         }).Properties);
 
-    // The name's length moves the aligned values, so both paddings are covered.
+    // The name's length moves the 16 bytes, which start at a multiple of 8 in one row and four bytes past it in the other.
     [Theory]
     [InlineData(null)]
     [InlineData("name")]
@@ -253,7 +253,7 @@ public class HierarchyParserTests
         => Assert.Empty(ReadWithRoot(props =>
         {
             props.New(180);
-            props.Str(name).Int(0).Int(0).Long(-1).Long(long.MaxValue);
+            props.Str(name).Int(0).Int(0).Int(1).Int(2).Int(3).Int(4);
         }).Properties);
 
     [Theory]
@@ -264,7 +264,7 @@ public class HierarchyParserTests
         var error = Assert.Throws<InvalidDataException>(() => ReadWithRoot(props =>
         {
             props.New(180);
-            props.Str(null).Int(first).Int(second).Long(0).Long(0);
+            props.Str(null).Int(first).Int(second).Int(0).Int(0).Int(0).Int(0);
         }));
         Assert.Contains("unsupported class-180 header", error.Message);
     }
@@ -906,8 +906,8 @@ public class HierarchyParserTests
     [Theory]
     [InlineData(28, 16)]
     [InlineData(28, 17)]
-    [InlineData(29, 18)]
-    [InlineData(29, 19)]
+    [InlineData(29, 21)]
+    [InlineData(29, 22)]
     public void Read_LongPartitionLights_EndAtTheNextLightOrMetadata(int lightClass, int tailDoubles)
     {
         var w = Begin(n: 2);
@@ -935,8 +935,10 @@ public class HierarchyParserTests
     }
 
     [Theory]
-    [InlineData(28, 15, 1, "class-28 light does not end after 16 to 19 values")]
-    [InlineData(29, 20, 1, "class-29 light does not end after 16 to 19 values")]
+    [InlineData(28, 15, 1, "class-28 light does not end after 16 or 17 values")]
+    [InlineData(28, 18, 1, "class-28 light does not end after 16 or 17 values")]
+    [InlineData(29, 20, 1, "class-29 light does not end after 21 or 22 values")]
+    [InlineData(29, 23, 1, "class-29 light does not end after 21 or 22 values")]
     [InlineData(28, 16, 2, "class-28 light marker is not 0 or 1")]
     public void Read_InvalidLongPartitionLight_Throws(int lightClass, int tailDoubles, int marker, string rule)
     {
@@ -964,7 +966,7 @@ public class HierarchyParserTests
                 p.New(lightClass);
                 index = p.Next;
                 p.Int(marker).Int(index).Double(BitConverter.Int64BitsToDouble(182));
-                Doubles(p, 15);
+                Doubles(p, lightClass == 28 ? 15 : 20);
             },
         ], loader: "lcodpdbx0");
         var table = new LcGraphWriter().Int(index + 1);

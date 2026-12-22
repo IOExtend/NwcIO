@@ -938,11 +938,12 @@ internal static class HierarchyParser
             return Dropped;
         }
 
-        // Classes 28 and 29: [i32 0 or 1][asset], then 16 to 19 doubles. The record does not store their count, so the
-        // light must end exactly where the next light or the partition metadata starts.
+        // Classes 28 and 29: [i32 0 or 1][asset], then 16 or 17 doubles for class 28 and 21 or 22 for class 29. The record does
+        // not store their count, so the light must end exactly where the next light or the partition metadata starts.
         private object ReadLongPartitionLight(int classId, bool useShared, bool hasFollowingLight)
         {
-            const int minValues = 16, maxValues = 19;
+            int minValues = classId == 28 ? 16 : 21;
+            int maxValues = minValues + 1;
             int id = _reader.Next - 1;
             if (_reader.ReadInt32() is not (0 or 1))
             {
@@ -962,7 +963,7 @@ internal static class HierarchyParser
             {
                 if (count == maxValues)
                 {
-                    throw _reader.Fail($"class-{classId} light does not end after {minValues} to {maxValues} values");
+                    throw _reader.Fail($"class-{classId} light does not end after {minValues} or {maxValues} values");
                 }
 
                 _reader.ReadDouble();
@@ -1145,7 +1146,7 @@ internal static class HierarchyParser
             return Dropped;
         }
 
-        // Class 180: [str name][i32 0][i32 0] PAD8 [16 bytes]. The values have no known meaning, so they are dropped.
+        // Class 180: [str name][i32 0][i32 0][16 bytes], without alignment. The bytes have no known meaning, so they are dropped.
         private object ReadClass180()
         {
             _reader.SkipString();
@@ -1154,8 +1155,11 @@ internal static class HierarchyParser
                 throw _reader.Fail("unsupported class-180 header");
             }
 
-            _reader.ReadInt64();
-            _reader.ReadInt64();
+            for (int i = 0; i < 4; i++)
+            {
+                _reader.ReadInt32();
+            }
+
             return Dropped;
         }
 

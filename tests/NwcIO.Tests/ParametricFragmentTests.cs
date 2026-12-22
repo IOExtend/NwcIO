@@ -57,6 +57,7 @@ public class ParametricFragmentTests
     [InlineData(2, 16)]
     [InlineData(3, 32)]
     [InlineData(4, 32)]
+    [InlineData(5, 32)]
     public void SubdivisionCodeSetsTheSegmentCount(int code, int segments)
     {
         var disk = Open(Record(false, code, 1), segments, new BoundingBox3d(new(-1, -1, 0), new(1, 1, 0)));
@@ -68,19 +69,20 @@ public class ParametricFragmentTests
         var side = Open(record, 2 * segments, box);
         Assert.Equal(2 * segments, side.TriangleCount);
         Assert.Equal(2 * segments, side.Vertices.Count);
-        Assert.Contains("primitive count", Assert.Throws<InvalidDataException>(() => Open(record, 2 * segments + 2, box)).Message);
+        Assert.Contains($"primitive count {2 * segments + 2} differs from the record's {2 * segments}",
+            Assert.Throws<InvalidDataException>(() => Open(record, 2 * segments + 2, box)).Message);
 
         var point = new BoundingBox3d(Vector3d.Zero, Vector3d.Zero);
         Assert.Empty(Open(Record(true, code << 16 | code, 1), 2 * segments, point).Indices);
     }
 
     [Theory]
-    [InlineData(false, 5)]
+    [InlineData(false, 6)]
     [InlineData(false, -1)]
     [InlineData(false, 0x00030003)]
     [InlineData(true, 3)]
     [InlineData(true, 0x00020003)]
-    [InlineData(true, 0x00050005)]
+    [InlineData(true, 0x00060006)]
     public void OtherSubdivisionFlagsAreRejected(bool side, int flags)
     {
         var error = Assert.Throws<InvalidDataException>(() => GeometryRecordParser.Parse(Record(side, flags, 1, endZ: side ? 1 : 0), 8));
