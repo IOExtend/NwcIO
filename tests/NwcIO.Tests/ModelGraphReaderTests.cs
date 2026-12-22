@@ -510,7 +510,7 @@ public class ModelGraphReaderTests
     [InlineData("seqOnGroup", "fragment 1: seq does not name a class-22 leaf")]            // F1 int@284 = 4 (node B)
     [InlineData("recOutOfRange", "fragment 0: record 2 is outside 1..1")]                  // F1 int@248 = 2 with N = 1
     [InlineData("bboxChanged", "fragment 0: bounding box differs from the record's")]      // F1 f32@200 = 2.0
-    [InlineData("countChanged", "fragment 0: primitive count differs from the record's")]  // F1 int@24 = 3
+    [InlineData("countChanged", "fragment 0: primitive count 3 differs from the record's 2")]  // F1 int@24 = 3
     public void Open_LinkDefect_Throws(string defect, string rule)
     { Assert.Equal("LcOpNwdFragments " + rule, Assert.Throws<InvalidDataException>(() => Open(defect)).Message); }
 
