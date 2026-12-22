@@ -260,7 +260,7 @@ public sealed partial class NwcDocument
         cancellationToken.ThrowIfCancellationRequested();
         if (segments is not null)
         {
-            var graph = await ModelGraphReader.ReadAsync(segments, options, rootName, xRefs, cancellationToken).ConfigureAwait(false);
+            var graph = await ModelGraphReader.ReadAsync(segments, options, rootName, xRefs, fileInfo.LengthUnit, cancellationToken).ConfigureAwait(false);
             transforms.AddRange(graph.Transforms);
             meshes.AddRange(graph.Meshes);
             materials.AddRange(graph.Materials);

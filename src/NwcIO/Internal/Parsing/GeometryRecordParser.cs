@@ -72,8 +72,9 @@ internal static class GeometryRecordParser
     /// <param name="compact">Read the geometry-only encoding with literal corner indices and no per-vertex attributes.</param>
     /// <param name="layout">The store's layout of triangle, line and point records.</param>
     /// <param name="formatVersion">The container's format version; it selects the raw array widths. Null reads them as in current files.</param>
+    /// <param name="retainNormals">False validates normal slots without keeping a per-vertex normal array.</param>
     public static GeometryRecord Parse(ReadOnlySpan<byte> record, int normalBits, bool compact = false,
-        GeometryLayout layout = GeometryLayout.Packed, int? formatVersion = null)
+        GeometryLayout layout = GeometryLayout.Packed, int? formatVersion = null, bool retainNormals = true)
     {
         if (normalBits is not (8 or 16))
         {
@@ -101,7 +102,7 @@ internal static class GeometryRecordParser
 
         if (cls is 104 or 105)
         {
-            return ReadParametric(record, pos, hasSide: cls == 105);
+            return ReadParametric(record, pos, hasSide: cls == 105, retainNormals);
         }
 
         // Class 181 is reported to refer to external point-cloud voxels instead of holding mesh data (docs/format-notes.md §2.6).
@@ -127,7 +128,7 @@ internal static class GeometryRecordParser
 
         if (layout == GeometryLayout.Raw)
         {
-            return ParseRaw(record, pos, cls, formatVersion ?? int.MaxValue);
+            return ParseRaw(record, pos, cls, formatVersion ?? int.MaxValue, retainNormals);
         }
 
         bool lines = cls == 95;
@@ -225,7 +226,8 @@ internal static class GeometryRecordParser
         Vector3d[]? normals = null;
         at = pos;
         id = ReadInt32(record, ref pos);
-        if (id != 0)
+        bool hasNormals = id != 0;
+        if (hasNormals)
         {
             ExpectId(id, ref nextId, at);
             Expect(record, ref pos, 100, "normal class is not 100");
@@ -237,16 +239,25 @@ internal static class GeometryRecordParser
                 throw Fail("normal palette size is out of range", at);
             }
 
-            int[] raw = DecodePacked(record, ref pos, 3 * pal, normalBits);
-            var palette = new Vector3d[pal];
-            for (int k = 0; k < pal; k++)
+            if (retainNormals)
             {
-                palette[k] = DecodePaletteEntry(raw[3 * k], raw[(3 * k) + 1], raw[(3 * k) + 2], normalBits);
-            }
+                int[] raw = DecodePacked(record, ref pos, 3 * pal, normalBits);
+                var palette = new Vector3d[pal];
+                for (int k = 0; k < pal; k++)
+                {
+                    palette[k] = DecodePaletteEntry(raw[3 * k], raw[(3 * k) + 1], raw[(3 * k) + 2], normalBits);
+                }
 
-            normals = pal == p1
-                ? palette
-                : Array.ConvertAll(Tokens(record, ref pos, p1, pal, true), k => k >= 0 ? palette[k] : Axes[-k - 1]);
+                normals = pal == p1
+                    ? palette
+                    : Array.ConvertAll(Tokens(record, ref pos, p1, pal, true), k => k >= 0 ? palette[k] : Axes[-k - 1]);
+            }
+            else
+            {
+                SkipPacked(record, ref pos, 3 * pal, normalBits);
+                if (pal != p1)
+                    Tokens(record, ref pos, p1, pal, true);
+            }
         }
 
         at = pos;
@@ -285,9 +296,9 @@ internal static class GeometryRecordParser
 
         bool invalidSlots = cls switch
         {
-            94 => compact ? hasUv || normals is not null || hasColour : normals is null,
+            94 => compact ? hasUv || hasNormals || hasColour : !hasNormals,
             95 => hasUv,
-            _ => hasUv || normals is not null,
+            _ => hasUv || hasNormals,
         };
         if (invalidSlots)
         {
@@ -610,7 +621,7 @@ internal static class GeometryRecordParser
     /// The raw layout of classes 94, 95 and 96 (docs/format-notes.md §2.6): plain positions, one attribute entry per vertex, and plain
     /// primitive length and corner arrays whose entries are 16-bit from format version 75 and 32-bit before.
     /// </summary>
-    private static GeometryRecord ParseRaw(ReadOnlySpan<byte> record, int pos, int cls, int version)
+    private static GeometryRecord ParseRaw(ReadOnlySpan<byte> record, int pos, int cls, int version, bool retainNormals)
     {
         bool lines = cls == 95;
         Expect(record, ref pos, 101, "position object id is not 101");
@@ -651,8 +662,9 @@ internal static class GeometryRecordParser
 
         at = pos;
         id = ReadInt32(record, ref pos);
+        bool hasNormals = id != 0;
         Vector3d[]? normals = null;
-        if (id != 0)
+        if (hasNormals)
         {
             ExpectId(id, ref nextId, at);
             at = pos;
@@ -666,14 +678,22 @@ internal static class GeometryRecordParser
             int entries = pos;
             int size = kind == 100 ? 6 : 12;
             Skip(record, ref pos, (long)size * n, "normals pass the end");
-            normals = new Vector3d[n];
-            for (int i = 0; i < n; i++)
+            if (retainNormals)
             {
-                var entry = record[(entries + size * i)..];
-                normals[i] = kind == 100
-                    ? new Vector3d(BinaryPrimitives.ReadInt16LittleEndian(entry), BinaryPrimitives.ReadInt16LittleEndian(entry[2..]),
-                        BinaryPrimitives.ReadInt16LittleEndian(entry[4..])).Normalize()
-                    : ReadFloatNormal(entry, entries + size * i);
+                normals = new Vector3d[n];
+                for (int i = 0; i < n; i++)
+                {
+                    var entry = record[(entries + size * i)..];
+                    normals[i] = kind == 100
+                        ? new Vector3d(BinaryPrimitives.ReadInt16LittleEndian(entry), BinaryPrimitives.ReadInt16LittleEndian(entry[2..]),
+                            BinaryPrimitives.ReadInt16LittleEndian(entry[4..])).Normalize()
+                        : ReadFloatNormal(entry, entries + size * i);
+                }
+            }
+            else if (kind == 59)
+            {
+                for (int offset = entries; offset < pos; offset += size)
+                    ReadFloatNormal(record[offset..], offset);
             }
 
             Pad(record, ref pos, 4);
@@ -699,9 +719,9 @@ internal static class GeometryRecordParser
 
         bool invalidSlots = cls switch
         {
-            94 => normals is null,
+            94 => !hasNormals,
             95 => texCoords is not null,
-            _ => texCoords is not null || normals is not null,
+            _ => texCoords is not null || hasNormals,
         };
         if (invalidSlots)
         {
@@ -876,7 +896,7 @@ internal static class GeometryRecordParser
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
-    private static GeometryRecord ReadParametric(ReadOnlySpan<byte> record, int pos, bool hasSide)
+    private static GeometryRecord ReadParametric(ReadOnlySpan<byte> record, int pos, bool hasSide, bool retainNormals)
     {
         int flagsOffset = pos;
         int flags = ReadInt32(record, ref pos);
@@ -899,7 +919,7 @@ internal static class GeometryRecordParser
             }
 
             CheckEnd(record, ref pos);
-            return ParametricAnchor(start, hasSide ? 8 : 4, isDisk: !hasSide);
+            return ParametricAnchor(start, hasSide ? 8 : 4, isDisk: !hasSide, retainNormals);
         }
 
         if (radius <= 0)
@@ -920,7 +940,7 @@ internal static class GeometryRecordParser
         if (hasSide && start == end)
         {
             // The two rims coincide. The fragment still counts both triangles per segment.
-            return ParametricAnchor(start, 2 * segments, isDisk: false, source);
+            return ParametricAnchor(start, 2 * segments, isDisk: false, retainNormals, source);
         }
 
         var normal = Vector3d.Cross(u, v).Normalize();
@@ -940,7 +960,7 @@ internal static class GeometryRecordParser
         }
 
         var vertices = new Vector3d[segments + (hasSide ? segments : 1)];
-        var normals = new Vector3d[vertices.Length];
+        var normals = retainNormals ? new Vector3d[vertices.Length] : null;
         var indices = new int[segments * (hasSide ? 6 : 3)];
         for (int i = 0; i < segments; i++)
         {
@@ -952,7 +972,8 @@ internal static class GeometryRecordParser
             if (hasSide)
             {
                 vertices[i + segments] = end + offset;
-                normals[i] = normals[i + segments] = radial.Normalize();
+                if (normals is not null)
+                    normals[i] = normals[i + segments] = radial.Normalize();
                 int corner = 6 * i;
                 indices[corner] = i;
                 indices[corner + 1] = next;
@@ -963,7 +984,8 @@ internal static class GeometryRecordParser
             }
             else
             {
-                normals[i] = normal;
+                if (normals is not null)
+                    normals[i] = normal;
                 indices[3 * i] = segments;
                 indices[3 * i + 1] = i;
                 indices[3 * i + 2] = next;
@@ -973,7 +995,8 @@ internal static class GeometryRecordParser
         if (!hasSide)
         {
             vertices[segments] = start;
-            normals[segments] = normal;
+            if (normals is not null)
+                normals[segments] = normal;
         }
 
         var radiusBounds = radius * new Vector3d(Math.Sqrt(u.X * u.X + v.X * v.X), Math.Sqrt(u.Y * u.Y + v.Y * v.Y),
@@ -1003,7 +1026,7 @@ internal static class GeometryRecordParser
         };
     }
 
-    private static GeometryRecord ParametricAnchor(Vector3d center, int storedCount, bool isDisk, NwcRoundGeometry? source = null)
+    private static GeometryRecord ParametricAnchor(Vector3d center, int storedCount, bool isDisk, bool retainNormals, NwcRoundGeometry? source = null)
     {
         var point = new BoundingBox3d(center, center);
         return new GeometryRecord
@@ -1012,7 +1035,7 @@ internal static class GeometryRecordParser
             Vertices = [],
             Indices = [],
             LineIndices = [],
-            Normals = [],
+            Normals = retainNormals ? [] : null,
             Bounds = point,
             Parametric = new(storedCount, point, point, Vector3d.Zero, source?.Radius ?? 0, isDisk, source),
         };

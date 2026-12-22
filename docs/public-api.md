@@ -85,6 +85,51 @@ source record still share the geometry, even when the same document is added mor
 The copied tree keeps property tabs and element identities. Linked placements point to the element
 in their own copy of the tree, not to the source document or another copy.
 
+### Streaming mesh placements
+
+Set `NwcReaderOptions.OnMeshPlacement` to process geometry without keeping a mesh and transform
+for every placement. For example, count triangles by leaf and also handle files without an indexed tree:
+
+```csharp
+using NwcIO;
+
+var counts = new Dictionary<int, long>();
+var doc = NwcDocument.Open("model.nwd", new NwcReaderOptions
+{
+    KeepStreamCatalog = false,
+    RetainPlacementNormals = false,
+    OnMeshPlacement = (leafId, mesh, unit) =>
+        counts[leafId] = counts.GetValueOrDefault(leafId) + mesh.TriangleCount,
+});
+
+foreach (var mesh in doc.Meshes) // ordinary read; -1 groups meshes without an owner
+{
+    int id = mesh.Node?.Id ?? -1;
+    counts[id] = counts.GetValueOrDefault(id) + mesh.TriangleCount;
+}
+```
+
+`Open` and `OpenAsync` call the handler synchronously in fragment order on DbCache models
+with a hierarchy and fragments, when `ReadMeshes` and `BuildSceneTree` are both enabled.
+Otherwise the handler is not called and the usual document is returned. The default handler is null.
+
+The first argument is the leaf's preorder index (`NwcNode.Id`), not the fragment index (`mesh.Id`).
+Several fragments can share a leaf. `mesh.Node` is null; match the index to the returned tree for
+properties and element identity. The third argument is `doc.LengthUnit`, including any override.
+`ReadTransforms` and `ReadMaterials` still control `mesh.Transform` and `mesh.Material`, including
+inherited material names. Treat shared geometry and materials as read-only. `RetainPlacementNormals`
+defaults to true; false validates the normal data but leaves `mesh.Normals` null on streamed meshes only.
+
+The reader checks the hierarchy and all fragment links before the first callback. It keeps the
+fragment table and shared geometry records during delivery, then reads the hierarchy again to build
+the tree and properties without those records. Set `KeepStreamCatalog = false` to release stream
+payloads between phases. The document retains its materials but `Meshes`, `Transforms` and each
+node's `Meshes` are empty; operations that need stored geometry, including document bounds and
+mesh exports, require an ordinary open.
+
+Cancellation is checked between placements. A callback exception aborts the open and propagates
+to the caller. Discard partial results if opening fails or is cancelled, even after the last callback.
+
 ## Coordination & Clash Detection (`NwcIO.Model.Clash`)
 
 | Type | Description |

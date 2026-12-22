@@ -1,0 +1,176 @@
+using NwcIO.Model;
+using Xunit;
+
+namespace NwcIO.Tests;
+
+public class MeshPlacementTests
+{
+    [Theory]
+    [InlineData(true, null)]
+    [InlineData(false, NwcLengthUnit.Millimeters)]
+    public async Task OpenAsync_StreamsTheSamePlacementsAndReturnsTheUnlinkedTree(bool keepCatalog, NwcLengthUnit? unit)
+    {
+        var shared = new TreeNode("Block", "Solid", Slots: [new PId(42)]);
+        var (hierarchy, props) = SyntheticTree.Write(1,
+            new("A", "Group", Slots: [new HMat("Brick")], Children: [shared]),
+            new("B", "Group", Slots: [new HMat("Glass")], Children: [shared, new("C", "Solid", Slots: [new HMat(null)])]));
+        var first = new Frag(2, new(1, 2, 3), -1, 2, 4, Rec: 1, Look: new Look(1, 0, 0, 0, 0.25f));
+        byte[] fragments = SyntheticFragments.Build(first,
+            first with { T = Vector3d.Zero, SharesGeometryOf = 0, Look = null },
+            first with { Seq = 4, Look = new Look(0, 0, 0, 0, 0, Flags: 0x40, Overrides: [5]) },
+            first with { Seq = 5 });
+        byte[] header = SyntheticNwcFile.PartitionHeader("model.rvt", 0, "nwexportrevit");
+        byte[] bytes = SyntheticNwcFile.Build(hierarchy, fragments, [FormatVectors.R1], [120],
+            partitionProps: props, extraStreams: [("Header", header)]);
+        using var reference = new MemoryStream(bytes);
+        var expected = NwcDocument.Open(reference, new() { LengthUnit = unit });
+        using var input = new MemoryStream(bytes);
+        var placements = new List<(int Leaf, NwcMesh Mesh, NwcLengthUnit Unit)>();
+        var document = await NwcDocument.OpenAsync(input, new()
+        {
+            KeepStreamCatalog = keepCatalog,
+            LengthUnit = unit,
+            OnMeshPlacement = (id, mesh, effectiveUnit) => placements.Add((id, mesh, effectiveUnit)),
+        });
+
+        Assert.Equal(unit ?? NwcLengthUnit.Feet, document.LengthUnit);
+        Assert.Equal([2, 2, 4, 5], placements.Select(p => p.Leaf));
+        Assert.Equal(["Brick", "Brick", "Glass", "Default"], placements.Select(p => p.Mesh.Material!.Name));
+        Assert.True(placements[2].Mesh.Material!.IsInferred);
+        Assert.Same(placements[0].Mesh.Vertices, placements[1].Mesh.Vertices);
+        Assert.Equal(expected.Meshes.Count, placements.Count);
+        for (int i = 0; i < placements.Count; i++)
+        {
+            var (leaf, mesh, effectiveUnit) = placements[i];
+            var original = expected.Meshes[i];
+            Assert.Equal(expected.LengthUnit, effectiveUnit);
+            Assert.Equal(original.Node!.Id, leaf);
+            Assert.Null(mesh.Node);
+            Assert.Equal((original.Id, original.GeometryIndex), (mesh.Id, mesh.GeometryIndex));
+            Assert.Equal(original.Indices, mesh.Indices);
+            Assert.Equal(original.Normals, mesh.Normals);
+            Assert.Equal(original.Transform!.ToMatrix4x4(), mesh.Transform!.ToMatrix4x4());
+            Assert.Equal(original.GetWorldVertices(), mesh.GetWorldVertices());
+            Assert.Equal(original.Material!.Color, mesh.Material!.Color);
+            Assert.Same(document.Materials[original.Material.Id], mesh.Material);
+        }
+
+        Assert.Empty(document.Meshes);
+        Assert.Empty(document.Transforms);
+        var leaves = document.RootNode!.Children.SelectMany(group => group.Children).ToArray();
+        Assert.Equal([2, 4, 5], leaves.Select(n => n.Id));
+        Assert.All(leaves, leaf => { Assert.Empty(leaf.Meshes); Assert.Null(leaf.Mesh); });
+        Assert.All(leaves.Take(2), leaf => Assert.Equal("42", Assert.Single(leaf.Properties).Value));
+    }
+
+    [Fact]
+    public void Open_OmitsUnrequestedAttributesAndSkipsPointCloudReferencesWithoutRenumbering()
+    {
+        byte[] cloud = new LcGraphWriter().Int(100).Int(181).ToArray();
+        var first = new Frag(2, Vector3d.Zero, 1, 2, 4, Rec: 1);
+        byte[] fragments = SyntheticFragments.Build(first, first with { Rec = 2 });
+        byte[] quad = FormatVectors.R5;
+        using var input = new MemoryStream(SyntheticNwcFile.Build(FormatVectors.H1, fragments,
+            [[.. cloud, .. quad]], [cloud.Length, quad.Length]));
+        var placements = new List<NwcMesh>();
+        var document = NwcDocument.Open(input, new()
+        {
+            OnMeshPlacement = (_, mesh, _) => placements.Add(mesh),
+            RetainPlacementNormals = false,
+            ReadTransforms = false,
+            ReadMaterials = false,
+        });
+
+        var mesh = Assert.Single(placements);
+        Assert.Equal((1, 1, 2), (mesh.Id, mesh.GeometryIndex, mesh.TriangleCount));
+        Assert.Null(mesh.Normals);
+        Assert.Null(mesh.Material);
+        Assert.Null(mesh.Transform);
+        Assert.Contains(document.Diagnostics, d => d.Code == "pointcloud-reference-skipped");
+    }
+
+    [Theory]
+    [InlineData(2, 4, 1)] // non-leaf
+    [InlineData(2, 8, 1)] // outside the preorder
+    [InlineData(3, 2, 1)] // decreasing preorder
+    [InlineData(2, 2, 2)] // missing geometry
+    public void Open_ValidatesEveryLinkBeforeTheFirstCallback(int first, int second, int record)
+    {
+        byte[] fragments = SyntheticFragments.Build(new Frag(first, Vector3d.Zero, 1, 2, 4, Rec: 1),
+            new Frag(second, Vector3d.Zero, 1, 2, 4, Rec: record));
+        byte[] bytes = SyntheticNwcFile.Build(FormatVectors.H1, fragments, [FormatVectors.R1], [120]);
+        using var reference = new MemoryStream(bytes);
+        var expected = Assert.Throws<InvalidDataException>(() => NwcDocument.Open(reference));
+        using var input = new MemoryStream(bytes);
+        int calls = 0;
+        var error = Assert.Throws<InvalidDataException>(() => NwcDocument.Open(input, new() { OnMeshPlacement = (_, _, _) => calls++ }));
+
+        Assert.Equal(0, calls);
+        Assert.Contains("fragment 1", error.Message);
+        Assert.Equal(expected.Message, error.Message);
+    }
+
+    [Fact]
+    public void Open_OmittingNormalsStillValidatesTheirTokens()
+    {
+        byte[] quad = FormatVectors.R1;
+        quad[Array.IndexOf(quad, (byte)0xD4)] = 0xFF; // undefined lead instead of the first axis normal
+        using var input = new MemoryStream(SyntheticNwcFile.Build(FormatVectors.H1, FormatVectors.F1, [quad], [quad.Length]));
+        var error = Assert.Throws<InvalidDataException>(() => NwcDocument.Open(input, new()
+        {
+            RetainPlacementNormals = false,
+            OnMeshPlacement = (_, _, _) => Assert.Fail("Invalid geometry was emitted"),
+        }));
+        Assert.Contains("lead byte is undefined", error.Message);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task OpenAsync_CancellationFromACallbackAbortsTheOpen(int cancelAt)
+    {
+        using var input = new MemoryStream(SyntheticNwcFile.Build(FormatVectors.H1, FormatVectors.F1, [FormatVectors.R1], [120]));
+        using var source = new CancellationTokenSource();
+        int calls = 0;
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => NwcDocument.OpenAsync(input, new()
+        {
+            KeepStreamCatalog = false,
+            OnMeshPlacement = (_, _, _) => { if (++calls == cancelAt) source.Cancel(); },
+        }, cancellationToken: source.Token));
+        Assert.Equal(source.Token, error.CancellationToken);
+        Assert.Equal(cancelAt, calls);
+        Assert.True(input.CanRead);
+    }
+
+    [Fact]
+    public void Open_PropagatesConsumerFailures()
+    {
+        using var input = new MemoryStream(SyntheticNwcFile.PointSet());
+        var failure = new InvalidOperationException("Consumer failed");
+        var error = Assert.Throws<InvalidOperationException>(() => NwcDocument.Open(input,
+            new() { OnMeshPlacement = (_, _, _) => throw failure }));
+        Assert.Same(failure, error);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Open_WithoutAnIndexedTreeRetainsOrdinaryMeshes(bool writerFile)
+    {
+        byte[] bytes = writerFile
+            ? NwcDocument.Create(meshes: [new NwcMesh
+            {
+                Id = 1, Name = "Triangle", Vertices = [Vector3d.Zero, new(1, 0, 0), new(0, 1, 0)], Indices = [0, 1, 2],
+                Transform = new() { Id = 1, Translation = new(1, 2, 3) },
+            }]).ToByteArray()
+            : SyntheticNwcFile.Build(FormatVectors.H1, FormatVectors.F1, [FormatVectors.R1], [120]);
+        using var input = new MemoryStream(bytes);
+        var document = NwcDocument.Open(input, new()
+        {
+            BuildSceneTree = writerFile,
+            OnMeshPlacement = (_, _, _) => Assert.Fail("No indexed tree is available"),
+        });
+        Assert.Equal(writerFile ? 1 : 2, document.Meshes.Count);
+        Assert.All(document.Meshes, mesh => Assert.NotNull(mesh.Transform));
+    }
+}

@@ -309,6 +309,40 @@ internal static class HierarchyParser
         SharedNodeTable? sharedNodes = null)
     {
         guids ??= [];
+        var (top, total) = ReadStored(data, guids.Count, partitionProps, maxExpandedPropertyReferences, sharedNodes);
+        return Expand(top, rootName, total, includeProperties, guids);
+    }
+
+    // Streaming needs only the expanded leaf ids and inherited names. Do not copy properties or retain the stored DAG.
+    // Null marks a non-leaf (including the synthetic root); an unnamed leaf has the empty string.
+    internal static string?[] ReadLeafMaterials(byte[] data, int guidCount, Func<IReadOnlyList<byte[]>?> partitionProps,
+        int maxExpandedPropertyReferences, SharedNodeTable? sharedNodes, CancellationToken cancellationToken)
+    {
+        var (top, total) = ReadStored(data, guidCount, partitionProps, maxExpandedPropertyReferences, sharedNodes);
+        var leaves = new string?[total];
+        int id = 0;
+        Visit(top, "");
+        return leaves;
+
+        // Measure has already bounded the expanded height and node count.
+        void Visit(Node[] children, string inherited)
+        {
+            foreach (var node in children)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                id++;
+                string name = node.MaterialName ?? inherited;
+                if (node.Tag == 22)
+                    leaves[id] = name;
+                else
+                    Visit(node.Children, name);
+            }
+        }
+    }
+
+    private static (Node[] Top, long Total) ReadStored(byte[] data, int guidCount, Func<IReadOnlyList<byte[]>?>? partitionProps,
+        int maxExpandedPropertyReferences, SharedNodeTable? sharedNodes)
+    {
         bool withoutPropertyCounts = false;
         if (data.Length >= 4 * sizeof(int)
             && BinaryPrimitives.ReadInt32LittleEndian(data) == 100
@@ -323,9 +357,8 @@ internal static class HierarchyParser
             partitionProps = () => roots;
         }
 
-        var (top, total) = new Parser(new LcObjectReader(data, Segment), guids.Count, partitionProps ?? (() => null),
+        return new Parser(new LcObjectReader(data, Segment), guidCount, partitionProps ?? (() => null),
             maxExpandedPropertyReferences, sharedNodes).ReadStream(withoutPropertyCounts);
-        return Expand(top, rootName, total, includeProperties, guids);
     }
 
     /// <summary>Reads a class-185 body (material JSON with embedded files, docs/format-notes.md §2.2), which the fragments stream holds too.</summary>
