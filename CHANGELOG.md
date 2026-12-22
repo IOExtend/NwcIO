@@ -8,6 +8,10 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 
 - `NwcReaderOptions.OnMeshPlacement` streams placed meshes with their leaf ids and document unit on DbCache models with a hierarchy and fragments. The returned document keeps the tree and properties without storing the placements. Set `RetainPlacementNormals = false` to omit normals on streamed meshes.
 
+### Fixed
+
+- Read `.nwc` files whose fragment appearances or class-200 materials use shared material index 1, instead of rejecting the index as `back-reference to unknown id`.
+
 ## [0.22.0] - 2026-12-19
 
 ### Changed

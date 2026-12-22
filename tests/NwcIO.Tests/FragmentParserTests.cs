@@ -142,6 +142,75 @@ public class FragmentParserTests
         Assert.Throws<InvalidDataException>(() => FragmentParser.Read(BuildF1(variant, 0x21, overrides: [2]), table));
     }
 
+    // A slot word of 1 is shared index 1 unless the next word is a finished asset's id. A new geometry, a geometry
+    // back-reference or an override word follows it here.
+    [Theory]
+    [InlineData(0x21, false)]
+    [InlineData(0x21, true)]
+    [InlineData(0x61, false)]
+    [InlineData(0x61, true)]
+    public void Read_SharedAssetIndexOne_ReadsLikeF1(int flags, bool geometryBackReference)
+    {
+        int[] overrides = (flags & 64) != 0 ? [7] : [];
+
+        Assert.Equal(FragmentParser.Read(FormatVectors.F1), FragmentParser.Read(
+            BuildF1("sharedAssetOne", flags, newSecondAppearance: geometryBackReference, overrides: overrides), SharedAssets(2)));
+    }
+
+    // Without an entry 1 the same word can only start a back-reference, so the strict pointer rule still applies.
+    [Theory]
+    [InlineData(null)]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void Read_SharedAssetIndexOneOutsideTheTable_Throws(int? entries)
+    {
+        var ex = Assert.Throws<InvalidDataException>(() => FragmentParser.Read(
+            BuildF1("sharedAssetOne", 0x21, overrides: []), entries is int count ? SharedAssets(count) : null));
+        Assert.EndsWith("back-reference to unknown id 104", ex.Message);
+    }
+
+    // [1][id] of a finished asset stays a back-reference when the table also has an entry 1.
+    [Theory]
+    [InlineData("extra185")]
+    [InlineData("extra182")]
+    public void Read_AssetBackReference_TakesPrecedenceOverSharedIndexOne(string variant)
+        => Assert.Equal(FragmentParser.Read(FormatVectors.F1), FragmentParser.Read(BuildF1(variant, assetBackReference: true), SharedAssets(2)));
+
+    [Fact]
+    public void Read_SharedAssetIndexOne_TakesTheTextureOfEntryOne()
+    {
+        var shared = new LcGraphWriter().Int(3);
+        foreach (string path in (string[])["zero.png", "one.png", "two.png"])
+        {
+            shared.New(185);
+            shared.Str(MaterialJson(path)).Str(null).Int(0);
+        }
+
+        var fragments = FragmentParser.Read(BuildF1("sharedAssetOne", 0x21, overrides: []),
+            new SharedNodeTable(shared.ToArray(), readTextures: true), readTextures: true);
+
+        Assert.All(fragments, f => Assert.Equal("one.png", f.Look.DiffuseTexturePath));
+    }
+
+    private static string MaterialJson(string path) => """
+        {"userassets":["surface"],"materials":{
+          "surface":{"definition":"Generic","properties":{"colors":{"generic_diffuse":{
+            "IsConnectionEnabled":true,"connections":["bitmap"]}}}},
+          "bitmap":{"definition":"UnifiedBitmap","properties":{"uris":{"unifiedbitmap_Bitmap":{"values":["PATH"]}}}}}}
+        """.Replace("PATH", path, StringComparison.Ordinal);
+
+    private static SharedNodeTable SharedAssets(int count)
+    {
+        var shared = new LcGraphWriter().Int(count);
+        for (int i = 0; i < count; i++)
+        {
+            shared.New(185);
+            shared.Str(null).Str(null).Int(0);
+        }
+
+        return new SharedNodeTable(shared.ToArray(), readTextures: false);
+    }
+
     // One override word for each of the bits 64, 2 and 4, and one more for bit 8 from format version 405 (for bit 2 before).
     [Theory]
     [InlineData(0x21, null, 0)]
@@ -263,7 +332,8 @@ public class FragmentParserTests
 
     // The F1 layout documented in FormatVectors; a variant changes the shared class 55 or fragment 1 as its row says.
     private static byte[] BuildF1(string? variant = null, int? appearanceFlags = null, int? appearanceTrailer = 0,
-        bool inlineGeometryMarker = false, bool newSecondAppearance = false, int[]? overrides = null)
+        bool inlineGeometryMarker = false, bool newSecondAppearance = false, int[]? overrides = null,
+        bool assetBackReference = false)
     {
         bool nanBox = variant?.EndsWith("nanBox", StringComparison.Ordinal) == true;
         if (nanBox)
@@ -280,6 +350,7 @@ public class FragmentParserTests
         w.Double(10).Double(0).Double(0);
         w.Double(0).Double(0).Double(0).Double(1);
         int appearance = w.New(55);
+        int asset = w.Next + 1; // after the class-54 object
         if (newSecondAppearance)
         {
             Appearance(w, null, null, null);
@@ -320,6 +391,18 @@ public class FragmentParserTests
         {
             w.Null();
         }
+        else if (assetBackReference)
+        {
+            w.New(55);
+            w.Int(33);
+            w.New(54);
+            for (int i = 0; i < 14; i++)
+            {
+                w.Int(0);
+            }
+
+            w.Ref(asset);
+        }
         else if (newSecondAppearance)
         {
             w.New(55);
@@ -358,6 +441,10 @@ public class FragmentParserTests
         if (variant == "sharedAsset")
         {
             w.Int(2);
+        }
+        else if (variant == "sharedAssetOne")
+        {
+            w.Int(1);
         }
         else if (variant == "extra185")
         {
