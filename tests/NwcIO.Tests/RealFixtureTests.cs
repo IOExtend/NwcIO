@@ -255,22 +255,35 @@ public class RealFixtureTests
     public void Export_Obj_WritesVerticesAndFacesOfEveryTriangleMesh(int index)
     {
         var doc = OpenFixture(PathOf(index));
-        using var writer = new StringWriter();
-
-        doc.SaveObj(writer, worldCoordinates: true);
-
-        string obj = writer.ToString();
-        Assert.Contains("# Wavefront OBJ", obj);
         var named = doc.Meshes.FirstOrDefault(m => m.TriangleCount > 0 && m.Name.Length > 0);
-        if (doc.Meshes.Any(m => m.TriangleCount > 0))
+        const string header = "# Wavefront OBJ";
+        const string vertex = "\nv ";
+        const string face = "\nf ";
+        var markers = new List<string> { header };
+        bool hasTriangles = doc.Meshes.Any(m => m.TriangleCount > 0);
+        if (hasTriangles)
         {
-            Assert.Contains("\nv ", obj);
-            Assert.Contains("\nf ", obj);
+            markers.Add(vertex);
+            markers.Add(face);
         }
 
-        if (named is not null)
+        string? namedMarker = named is null ? null : $"\no {named.Name}{Environment.NewLine}";
+        if (namedMarker is not null)
         {
-            Assert.True(obj.Contains($"\no {named.Name}{Environment.NewLine}", StringComparison.Ordinal), "named mesh missing from OBJ");
+            markers.Add(namedMarker);
+        }
+
+        var obj = TextExportProbe.Capture(writer => doc.SaveObj(writer, worldCoordinates: true), markers);
+        Assert.True(obj.Contains(header), "OBJ header missing");
+        if (hasTriangles)
+        {
+            Assert.True(obj.Contains(vertex), "OBJ vertex missing");
+            Assert.True(obj.Contains(face), "OBJ face missing");
+        }
+
+        if (namedMarker is not null)
+        {
+            Assert.True(obj.Contains(namedMarker), "named mesh missing from OBJ");
         }
     }
 
@@ -420,19 +433,19 @@ public class RealFixtureTests
     {
         var expectations = FixtureExpectations.Load(PathOf(index));
         var doc = OpenFixture(PathOf(index));
-        using var writer = new StringWriter();
+        string[] markers = ["ISO-10303-21;", "FILE_SCHEMA(('IFC2X3'));", "IFCPROJECT(", "END-ISO-10303-21;"];
+        var ifc = TextExportProbe.Capture(
+            writer => doc.SaveIfc(writer, new NwcIfcExportOptions { SchemaVersion = NwcIfcSchemaVersion.Ifc2x3 }),
+            markers);
 
-        doc.SaveIfc(writer, new NwcIfcExportOptions { SchemaVersion = NwcIfcSchemaVersion.Ifc2x3 });
+        foreach (string marker in markers)
+        {
+            Assert.True(ifc.Contains(marker), $"IFC2x3 marker missing: {marker}");
+        }
 
-        string ifc = writer.ToString();
-        Assert.Contains("ISO-10303-21;", ifc);
-        Assert.Contains("FILE_SCHEMA(('IFC2X3'));", ifc);
-        Assert.Contains("IFCPROJECT(", ifc);
-        Assert.Contains("END-ISO-10303-21;", ifc);
         if (expectations?.MinIfc2x3Bytes is { } minBytes)
         {
-            long bytes = System.Text.Encoding.UTF8.GetByteCount(ifc);
-            Assert.True(bytes >= minBytes, $"Expected IFC2x3 of at least {minBytes} bytes, got {bytes}");
+            Assert.True(ifc.ByteCount >= minBytes, $"Expected IFC2x3 of at least {minBytes} bytes, got {ifc.ByteCount}");
         }
     }
 
@@ -442,30 +455,28 @@ public class RealFixtureTests
     {
         var expectations = FixtureExpectations.Load(PathOf(index));
         var doc = OpenFixture(PathOf(index));
-        using var writer = new StringWriter();
+        var markers = new List<string> { "FILE_SCHEMA(('IFC4'));", "DesignTransferView", "IFCPROJECT(", "END-ISO-10303-21;" };
+        if (doc.Meshes.Any(m => m.Vertices.Count >= 3 && m.Indices.Count >= 3))
+        {
+            markers.Add("IFCCARTESIANPOINTLIST3D(");
+            markers.Add("IFCTRIANGULATEDFACESET(");
+        }
 
-        doc.SaveIfc(writer, new NwcIfcExportOptions
+        var ifc = TextExportProbe.Capture(writer => doc.SaveIfc(writer, new NwcIfcExportOptions
         {
             SchemaVersion = NwcIfcSchemaVersion.Ifc4,
             ExportTypeObjects = true,
             UseTessellationInIfc4 = true,
-        });
+        }), markers);
 
-        string ifc = writer.ToString();
-        Assert.Contains("FILE_SCHEMA(('IFC4'));", ifc);
-        Assert.Contains("DesignTransferView", ifc);
-        Assert.Contains("IFCPROJECT(", ifc);
-        if (doc.Meshes.Any(m => m.Vertices.Count >= 3 && m.Indices.Count >= 3))
+        foreach (string marker in markers)
         {
-            Assert.Contains("IFCCARTESIANPOINTLIST3D(", ifc);
-            Assert.Contains("IFCTRIANGULATEDFACESET(", ifc);
+            Assert.True(ifc.Contains(marker), $"IFC4 marker missing: {marker}");
         }
 
-        Assert.Contains("END-ISO-10303-21;", ifc);
         if (expectations?.MinIfc4Bytes is { } minBytes)
         {
-            long bytes = System.Text.Encoding.UTF8.GetByteCount(ifc);
-            Assert.True(bytes >= minBytes, $"Expected IFC4 of at least {minBytes} bytes, got {bytes}");
+            Assert.True(ifc.ByteCount >= minBytes, $"Expected IFC4 of at least {minBytes} bytes, got {ifc.ByteCount}");
         }
     }
 
