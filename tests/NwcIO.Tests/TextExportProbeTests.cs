@@ -100,8 +100,11 @@ public class TextExportProbeTests
             Indices = [0, 1, 2],
         };
         var doc = NwcDocument.Create(meshes: [mesh]);
-        string[] objMarkers = ["# Wavefront OBJ", "\\nv ", "\\nf ", $"\\no {mesh.Name}{Environment.NewLine}", "missing"];
-        Compare(w => doc.SaveObj(w), objMarkers);
+        string[] objMarkers = ["# Wavefront OBJ", "\nv ", "\nf ", $"\no {mesh.Name}{Environment.NewLine}", "missing"];
+        var obj = Compare(w => doc.SaveObj(w), objMarkers);
+        Assert.True(obj.Contains("\nv "), "OBJ vertex missing");
+        Assert.True(obj.Contains("\nf "), "OBJ face missing");
+        Assert.True(obj.Contains($"\no {mesh.Name}{Environment.NewLine}"), "named mesh missing from OBJ");
         string[] ifcMarkers = ["ISO-10303-21;", "FILE_SCHEMA(('IFC2X3'));", "FILE_SCHEMA(('IFC4'));",
             "IFCPROJECT(", "DesignTransferView", "IFCCARTESIANPOINTLIST3D(", "IFCTRIANGULATEDFACESET(", "END-ISO-10303-21;"];
         Compare(w => doc.SaveIfc(w, new NwcIfcExportOptions
@@ -112,7 +115,7 @@ public class TextExportProbeTests
         }), ifcMarkers);
     }
 
-    private static void Compare(Action<TextWriter> export, string[] markers)
+    private static TextExportProbe Compare(Action<TextWriter> export, string[] markers)
     {
         using var writer = new StringWriter();
         export(writer);
@@ -124,5 +127,6 @@ public class TextExportProbeTests
         }
 
         Assert.Equal(Encoding.UTF8.GetByteCount(text), probe.ByteCount);
+        return probe;
     }
 }
