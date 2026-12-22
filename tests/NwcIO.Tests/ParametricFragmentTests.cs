@@ -53,6 +53,38 @@ public class ParametricFragmentTests
     }
 
     [Fact]
+    public void CoincidentCylinderEndsKeepTheOwnerAndRoundParametersWithoutTriangles()
+    {
+        var side = Record(true, 0x00030003, 2, centerX: 3);
+        var center = new Vector3d(3, 0, 0);
+        var point = new BoundingBox3d(center, center);
+        var mesh = Open(side, 64, point);
+
+        Assert.NotNull(mesh.Node);
+        Assert.Empty(mesh.Vertices);
+        Assert.Empty(mesh.Indices);
+        Assert.Equal(point, mesh.BoundingBox);
+        Assert.Equal(point, mesh.GetWorldBoundingBox());
+        var source = Assert.IsType<NwcRoundGeometry>(mesh.RoundGeometry);
+        Assert.False(source.IsDisk);
+        Assert.Equal(center, source.Start);
+        Assert.Equal(center, source.End);
+        Assert.Equal(2, source.Radius);
+        Assert.Contains("primitive count", Assert.Throws<InvalidDataException>(() => Open(side, 0, point)).Message);
+        var wrongBox = new BoundingBox3d(new(1, -2, 0), new(5, 2, 0));
+        Assert.Contains("bounding box", Assert.Throws<InvalidDataException>(() => Open(side, 64, wrongBox)).Message);
+    }
+
+    [Fact]
+    public void ShortCylinderStillHasASide()
+    {
+        const float height = 1e-12f;
+        var side = Record(true, 0x00030003, 1, endZ: height);
+        var box = new BoundingBox3d(new(-1, -1, 0), new(1, 1, height));
+        Assert.Equal(64, Open(side, 64, box).TriangleCount);
+    }
+
+    [Fact]
     public void TrianglesHaveNoRoundParameters()
     {
         var mesh = Open(FormatVectors.R1, 2, new BoundingBox3d(Vector3d.Zero, new(1, 1, 0)));

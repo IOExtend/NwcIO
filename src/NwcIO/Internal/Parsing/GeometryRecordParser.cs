@@ -899,17 +899,7 @@ internal static class GeometryRecordParser
             }
 
             CheckEnd(record, ref pos);
-            var point = new BoundingBox3d(start, start);
-            return new GeometryRecord
-            {
-                IsLines = false,
-                Vertices = [],
-                Indices = [],
-                LineIndices = [],
-                Normals = [],
-                Bounds = point,
-                Parametric = new(hasSide ? 8 : 4, point, point, Vector3d.Zero, 0, IsDisk: !hasSide),
-            };
+            return ParametricAnchor(start, hasSide ? 8 : 4, isDisk: !hasSide);
         }
 
         if (radius <= 0)
@@ -925,7 +915,14 @@ internal static class GeometryRecordParser
             throw Fail("parametric basis is not orthonormal", basisOffset);
         }
 
+        const int segments = 32;
         var source = new NwcRoundGeometry(!hasSide, start, end, u, v, radius);
+        if (hasSide && start == end)
+        {
+            // The two rims coincide. The fragment still counts both triangles per segment.
+            return ParametricAnchor(start, 2 * segments, isDisk: false, source);
+        }
+
         var normal = Vector3d.Cross(u, v).Normalize();
         if (hasSide)
         {
@@ -942,8 +939,6 @@ internal static class GeometryRecordParser
             }
         }
 
-        // The fragment counts for these records are 32 triangles for a disk and 64 for a cylinder side.
-        const int segments = 32;
         var vertices = new Vector3d[segments + (hasSide ? segments : 1)];
         var normals = new Vector3d[vertices.Length];
         var indices = new int[segments * (hasSide ? 6 : 3)];
@@ -1005,6 +1000,21 @@ internal static class GeometryRecordParser
             Indices = indices,
             LineIndices = [],
             Bounds = bounds,
+        };
+    }
+
+    private static GeometryRecord ParametricAnchor(Vector3d center, int storedCount, bool isDisk, NwcRoundGeometry? source = null)
+    {
+        var point = new BoundingBox3d(center, center);
+        return new GeometryRecord
+        {
+            IsLines = false,
+            Vertices = [],
+            Indices = [],
+            LineIndices = [],
+            Normals = [],
+            Bounds = point,
+            Parametric = new(storedCount, point, point, Vector3d.Zero, source?.Radius ?? 0, isDisk, source),
         };
     }
 
