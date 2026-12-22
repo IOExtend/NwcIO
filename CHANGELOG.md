@@ -19,6 +19,7 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 - Read partition lights of classes 28 and 29 in NWD hierarchies (#310).
 - Keep 64-bit MicroStation element ids, including negative ones, instead of rejecting them as `class-66 value ... is outside 1..2147483647` (#310).
 - Read class-97 appearance attributes and class-180 attributes in NWD partition property streams. Neither adds node properties (#310).
+- Read `.nwc` files whose fragment appearances or class-200 materials use shared material index 1, instead of rejecting the index as `back-reference to unknown id`.
 
 ## [0.22.0] - 2026-12-19
 

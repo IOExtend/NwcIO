@@ -15,13 +15,14 @@ internal sealed class SharedNodeTable(byte[] data, bool readTextures)
     {
         texture = null;
         int index = reader.PeekInt32();
-        if (index < 2 || reader.NextIsPointer(185))
+        if (index < 1 || reader.NextIsPointer(185))
         {
             return false;
         }
 
-        // Small leads are reserved for shared indices. Larger ones can also be new object IDs.
-        if (index >= 100 && !HasIndex(index))
+        // 2 to 99 can only be shared indices. 1 also starts a back-reference, which the caller (class 182) and the check above
+        // (class 185) take first when its id is a finished asset; 100 and up can also be new object IDs.
+        if ((index is 1 or >= 100) && !HasIndex(index))
         {
             return false;
         }

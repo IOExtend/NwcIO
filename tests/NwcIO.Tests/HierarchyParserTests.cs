@@ -370,6 +370,61 @@ public class HierarchyParserTests
         Assert.Single(nodes[2].Properties);
     }
 
+    // Index 1 directly before a new object: only the shared table tells it from a back-reference.
+    [Fact]
+    public void Read_ExtraWithSharedIndexOne_KeepsFollowingProperty()
+    {
+        var shared = new LcGraphWriter().Int(2).Null();
+        shared.New(185);
+        shared.Str(null).Str(null).Int(0);
+        byte[] hierarchy = GroupWithLeaf(2, w =>
+        {
+            w.New(200);
+            w.Str("Finish").Int(0).Int(0).Int(1);
+            PropertyTab(w, 1);
+        });
+        var table = new SharedNodeTable(shared.ToArray(), readTextures: false);
+
+        var nodes = HierarchyParser.Read(hierarchy, "Model", sharedNodes: table);
+
+        Assert.Single(nodes[2].Properties);
+        AssertRule("back-reference to unknown id 106", hierarchy);
+    }
+
+    [Theory]
+    [InlineData(182)]
+    [InlineData(185)]
+    public void Read_ExtraWithAssetBackReference_TakesPrecedenceOverSharedIndexOne(int assetClass)
+    {
+        var shared = new LcGraphWriter().Int(2).Null();
+        shared.New(185);
+        shared.Str(null).Str(null).Int(0);
+        byte[] hierarchy = GroupWithLeaf(3, w =>
+        {
+            w.New(200);
+            w.Str("First").Int(0).Int(0);
+            int asset = w.New(assetClass);
+            w.Str("Library").Str("Asset").Int(0);
+            if (assetClass == 182)
+            {
+                w.New(183);
+                w.Str("Schema").Str("Asset").Str("<AssetSchema/>").Null();
+                w.Int(0).Int(0).Int(0).Int(0); // GUID
+                w.Int(0).Int(0).Int(0);        // three empty string lists
+                w.Str("Identifier").Str("Swatch").Str("Description");
+            }
+
+            w.New(200);
+            w.Str("Second").Int(0).Int(0).Ref(asset);
+            PropertyTab(w, 1);
+        });
+        var table = new SharedNodeTable(shared.ToArray(), readTextures: false);
+
+        var nodes = HierarchyParser.Read(hierarchy, "Model", sharedNodes: table);
+
+        Assert.Single(nodes[2].Properties);
+    }
+
     [Fact]
     public void Read_ByLayerWithoutMaterialAsset_KeepsFollowingProperty()
     {
