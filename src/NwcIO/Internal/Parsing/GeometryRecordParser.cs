@@ -896,7 +896,7 @@ internal static class GeometryRecordParser
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
-    private const int MaxSubdivision = 5;
+    private const int MaxSubdivision = 7;
 
     private static GeometryRecord ReadParametric(ReadOnlySpan<byte> record, int pos, bool hasSide, bool retainNormals)
     {
@@ -915,7 +915,9 @@ internal static class GeometryRecordParser
         Vector3d v = ReadParametricVector(record, ref pos);
         int radiusOffset = pos;
         double radius = ReadFiniteSingle(record, ref pos, "parametric radius is not finite");
-        if (flags == 0)
+        // A disk with code 1 can have an all-zero basis and radius. It then stores four primitives, like code 0.
+        bool emptyDisk = !hasSide && flags == 1 && radius == 0 && u == Vector3d.Zero && v == Vector3d.Zero;
+        if (flags == 0 || emptyDisk)
         {
             if (radius != 0 || start != end)
             {
@@ -939,8 +941,9 @@ internal static class GeometryRecordParser
             throw Fail("parametric basis is not orthonormal", basisOffset);
         }
 
-        // Codes 3 to 5 all give 32 segments. The fragment's stored primitive count is checked against the result.
-        int segments = 4 << Math.Min(subdivision, 3);
+        // Codes 1 to 3 give 8, 16 and 32 segments, and codes 4 to 7 give 32, 64, 128 and 256. The fragment's stored primitive
+        // count is checked against the result.
+        int segments = (subdivision < 4 ? 4 : 2) << subdivision;
         var source = new NwcRoundGeometry(!hasSide, start, end, u, v, radius);
         if (hasSide && start == end)
         {
@@ -1016,8 +1019,22 @@ internal static class GeometryRecordParser
 
         // Disk fragment boxes can project the frame-aligned square. A cylinder's section
         // square can be rotated about its axis; its projection is bounded by sqrt(2) radii.
-        var outerRadius = hasSide ? Math.Sqrt(2) * radiusBounds : radius * new Vector3d(
-            Math.Abs(u.X) + Math.Abs(v.X), Math.Abs(u.Y) + Math.Abs(v.Y), Math.Abs(u.Z) + Math.Abs(v.Z));
+        Vector3d outerRadius;
+        if (hasSide)
+        {
+            // The float32 centers can tilt the axis slightly against the stored basis, and the fragment box can follow either.
+            var axis = (end - start).Normalize();
+            var axisBounds = radius * new Vector3d(Math.Sqrt(axis.Y * axis.Y + axis.Z * axis.Z),
+                Math.Sqrt(axis.X * axis.X + axis.Z * axis.Z), Math.Sqrt(axis.X * axis.X + axis.Y * axis.Y));
+            outerRadius = Math.Sqrt(2) * new Vector3d(Math.Max(radiusBounds.X, axisBounds.X),
+                Math.Max(radiusBounds.Y, axisBounds.Y), Math.Max(radiusBounds.Z, axisBounds.Z));
+        }
+        else
+        {
+            outerRadius = radius * new Vector3d(
+                Math.Abs(u.X) + Math.Abs(v.X), Math.Abs(u.Y) + Math.Abs(v.Y), Math.Abs(u.Z) + Math.Abs(v.Z));
+        }
+
         var outer = new BoundingBox3d(centers.Min - outerRadius, centers.Max + outerRadius);
         return new GeometryRecord
         {

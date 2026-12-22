@@ -7,10 +7,11 @@ namespace NwcIO.Tests;
 
 public class ParametricFragmentTests
 {
-    private static byte[] Record(bool side, int flags, float radius, float endZ = 0, bool rotated = false, float centerX = 0, float tilt = 0)
+    private static byte[] Record(bool side, int flags, float radius, float endZ = 0, bool rotated = false, float centerX = 0, float tilt = 0,
+        float endShift = 0)
     {
         var w = new LcGraphWriter().Int(100).Int(side ? 105 : 104).Int(flags).Float(centerX).Float(0).Float(0);
-        if (side) w.Float(centerX).Float(0).Float(endZ);
+        if (side) w.Float(centerX + endShift).Float(0).Float(endZ);
         float u = rotated ? 0.6f : 1, v = rotated ? 0.8f : 0;
         return w.Float(u).Float(v).Float(0).Float(-v).Float(u).Float(tilt).Float(radius).ToArray();
     }
@@ -57,7 +58,9 @@ public class ParametricFragmentTests
     [InlineData(2, 16)]
     [InlineData(3, 32)]
     [InlineData(4, 32)]
-    [InlineData(5, 32)]
+    [InlineData(5, 64)]
+    [InlineData(6, 128)]
+    [InlineData(7, 256)]
     public void SubdivisionCodeSetsTheSegmentCount(int code, int segments)
     {
         var disk = Open(Record(false, code, 1), segments, new BoundingBox3d(new(-1, -1, 0), new(1, 1, 0)));
@@ -77,12 +80,12 @@ public class ParametricFragmentTests
     }
 
     [Theory]
-    [InlineData(false, 6)]
+    [InlineData(false, 8)]
     [InlineData(false, -1)]
     [InlineData(false, 0x00030003)]
     [InlineData(true, 3)]
     [InlineData(true, 0x00020003)]
-    [InlineData(true, 0x00060006)]
+    [InlineData(true, 0x00080008)]
     public void OtherSubdivisionFlagsAreRejected(bool side, int flags)
     {
         var error = Assert.Throws<InvalidDataException>(() => GeometryRecordParser.Parse(Record(side, flags, 1, endZ: side ? 1 : 0), 8));
@@ -112,6 +115,73 @@ public class ParametricFragmentTests
         Assert.Equal(!side, Assert.IsType<NwcRoundGeometry>(mesh.RoundGeometry).IsDisk);
     }
 
+    // Code 1 with an all-zero basis and radius stores four primitives, like code 0.
+    [Fact]
+    public void EmptyDiskWithCodeOneIsAnAnchor()
+    {
+        byte[] Empty(int code, float basis) => new LcGraphWriter().Int(100).Int(104).Int(code).Float(3).Float(0).Float(0)
+            .Float(basis).Float(0).Float(0).Float(0).Float(0).Float(0).Float(0).ToArray();
+        var point = new BoundingBox3d(new(3, 0, 0), new(3, 0, 0));
+
+        var mesh = Open(Empty(1, 0), 4, point);
+
+        Assert.NotNull(mesh.Node);
+        Assert.Null(mesh.RoundGeometry);
+        Assert.Empty(mesh.Indices);
+        Assert.Contains("primitive count", Assert.Throws<InvalidDataException>(() => Open(Empty(1, 0), 8, point)).Message);
+        Assert.Contains("radius is not positive", Assert.Throws<InvalidDataException>(() => Open(Empty(1, 1), 4, point)).Message);
+        Assert.Contains("radius is not positive", Assert.Throws<InvalidDataException>(() => Open(Empty(2, 0), 4, point)).Message);
+    }
+
+    // The ends are shifted by 2^-10 over a length of 64, so a section of radius 2 across the axis extends 2^-15 past each end,
+    // or up to sqrt(2) times that for its square. The stored basis is still exactly perpendicular to Z.
+    [Theory]
+    [InlineData(0.0009765625f, 1, true)]
+    [InlineData(0.0009765625f, 1.4, true)]
+    [InlineData(0.0009765625f, 2, false)]
+    [InlineData(0, 1, false)]
+    public void CylinderBoundsCanFollowTheAxisOfItsCenters(float shift, double extents, bool accepted)
+    {
+        var side = Record(true, 0x00040004, 2, endZ: 64, endShift: shift);
+        var box = new BoundingBox3d(new(-2, -2, -extents / 32768), new(2 + shift, 2, 64));
+        if (accepted)
+        {
+            Assert.Equal(64, Open(side, 64, box).TriangleCount);
+        }
+        else
+        {
+            Assert.Contains("bounding box", Assert.Throws<InvalidDataException>(() => Open(side, 64, box)).Message);
+        }
+    }
+
+    // The same cylinder along each axis, with its end shifted along either of the other two.
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(0, 2)]
+    [InlineData(1, 0)]
+    [InlineData(1, 2)]
+    [InlineData(2, 0)]
+    [InlineData(2, 1)]
+    public void CylinderBoundsFollowTheCentersAlongEveryAxis(int axis, int shifted)
+    {
+        const float shift = 0.0009765625f;
+        const double extent = 1.0 / 32768;
+        int u = (axis + 1) % 3, v = (axis + 2) % 3;
+        var w = new LcGraphWriter().Int(100).Int(105).Int(0x00040004).Float(0).Float(0).Float(0);
+        for (int i = 0; i < 3; i++) w.Float(i == axis ? 64 : i == shifted ? shift : 0);
+        for (int i = 0; i < 3; i++) w.Float(i == u ? 1 : 0);
+        for (int i = 0; i < 3; i++) w.Float(i == v ? 1 : 0);
+        byte[] record = w.Float(2).ToArray();
+        BoundingBox3d Box(double past)
+        {
+            double Min(int i) => i == axis ? -past : -2;
+            double Max(int i) => i == axis ? 64 : i == shifted ? 2 + shift : 2;
+            return new(new(Min(0), Min(1), Min(2)), new(Max(0), Max(1), Max(2)));
+        }
+
+        Assert.Equal(64, Open(record, 64, Box(extent)).TriangleCount);
+        Assert.Contains("bounding box", Assert.Throws<InvalidDataException>(() => Open(record, 64, Box(2 * extent))).Message);
+    }
     [Fact]
     public void CoincidentCylinderEndsKeepTheOwnerAndRoundParametersWithoutTriangles()
     {
