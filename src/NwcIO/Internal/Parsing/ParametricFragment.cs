@@ -38,6 +38,13 @@ internal sealed record ParametricFragment(int StoredPrimitiveCount, BoundingBox3
         // projection. Bound that allowance by both the projection on this axis and
         // one float32 rounding unit of a unit direction scaled by the source radius.
         double frameTolerance = Math.Min(projectedRadius, Math.ScaleB(Radius, -24));
+        if (!IsDisk)
+        {
+            // A nearly axial cylinder can have a rounded end near zero on an axis
+            // where the projected radius is itself too small to cover the roundoff.
+            frameTolerance = Math.Max(frameTolerance, Math.ScaleB(Radius, -42));
+        }
+
         double Tolerance(double bound) => Math.Max(frameTolerance, Math.Max(8.0 * float.Epsilon,
             Math.ScaleB(Math.Max(Math.Abs(bound), projectedRadius), -20)));
 
