@@ -896,13 +896,17 @@ internal static class GeometryRecordParser
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
+    private const int MaxSubdivision = 5;
+
     private static GeometryRecord ReadParametric(ReadOnlySpan<byte> record, int pos, bool hasSide, bool retainNormals)
     {
         int flagsOffset = pos;
         int flags = ReadInt32(record, ref pos);
-        if (flags != 0 && flags != (hasSide ? 0x00030003 : 3))
+        // A side repeats the subdivision code of its rims in both halves.
+        int subdivision = flags & 0xFFFF;
+        if (subdivision > MaxSubdivision || flags != (hasSide ? subdivision << 16 | subdivision : subdivision))
         {
-            throw Fail("unsupported parametric geometry flags", flagsOffset);
+            throw Fail($"unsupported parametric geometry flags {flags:X8}", flagsOffset);
         }
         Vector3d start = ReadParametricVector(record, ref pos);
         Vector3d end = hasSide ? ReadParametricVector(record, ref pos) : start;
@@ -935,7 +939,8 @@ internal static class GeometryRecordParser
             throw Fail("parametric basis is not orthonormal", basisOffset);
         }
 
-        const int segments = 32;
+        // Codes 3 to 5 all give 32 segments. The fragment's stored primitive count is checked against the result.
+        int segments = 4 << Math.Min(subdivision, 3);
         var source = new NwcRoundGeometry(!hasSide, start, end, u, v, radius);
         if (hasSide && start == end)
         {

@@ -53,6 +53,43 @@ public class ParametricFragmentTests
     }
 
     [Theory]
+    [InlineData(1, 8)]
+    [InlineData(2, 16)]
+    [InlineData(3, 32)]
+    [InlineData(4, 32)]
+    [InlineData(5, 32)]
+    public void SubdivisionCodeSetsTheSegmentCount(int code, int segments)
+    {
+        var disk = Open(Record(false, code, 1), segments, new BoundingBox3d(new(-1, -1, 0), new(1, 1, 0)));
+        Assert.Equal(segments, disk.TriangleCount);
+        Assert.Equal(segments + 1, disk.Vertices.Count);
+
+        var record = Record(true, code << 16 | code, 1, endZ: 1);
+        var box = new BoundingBox3d(new(-1, -1, 0), new(1, 1, 1));
+        var side = Open(record, 2 * segments, box);
+        Assert.Equal(2 * segments, side.TriangleCount);
+        Assert.Equal(2 * segments, side.Vertices.Count);
+        Assert.Contains($"primitive count {2 * segments + 2} differs from the record's {2 * segments}",
+            Assert.Throws<InvalidDataException>(() => Open(record, 2 * segments + 2, box)).Message);
+
+        var point = new BoundingBox3d(Vector3d.Zero, Vector3d.Zero);
+        Assert.Empty(Open(Record(true, code << 16 | code, 1), 2 * segments, point).Indices);
+    }
+
+    [Theory]
+    [InlineData(false, 6)]
+    [InlineData(false, -1)]
+    [InlineData(false, 0x00030003)]
+    [InlineData(true, 3)]
+    [InlineData(true, 0x00020003)]
+    [InlineData(true, 0x00060006)]
+    public void OtherSubdivisionFlagsAreRejected(bool side, int flags)
+    {
+        var error = Assert.Throws<InvalidDataException>(() => GeometryRecordParser.Parse(Record(side, flags, 1, endZ: side ? 1 : 0), 8));
+        Assert.Equal($"unsupported parametric geometry flags {flags:X8} at +8", error.Message);
+    }
+
+    [Theory]
     [InlineData(false, 32)]
     [InlineData(true, 64)]
     public void StreamingWithoutNormalsKeepsDiskAndCylinderGeometry(bool side, int triangles)
