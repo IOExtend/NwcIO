@@ -183,7 +183,7 @@ The cache stores local positions in float32 and translations in float64, in feet
 
 `NwcWriter.Write` and `NwcDocument.Save` produce NwcIO's original `#LcUStream` layout.
 
-- A zero-subdivision disk or cylinder side has no vertices. The same applies to a cylinder side with coincident centers. If a model contains one of these fragments, `NwcWriter.Write`, `NwcDocument.Save`, and CLI `.nwc` export reject the entire model, even when other meshes contain triangles.
+- A zero-subdivision disk or cylinder side has no vertices. The same applies to a disk stored with a zero basis and radius, and to a cylinder side with coincident centers. If a model contains one of these fragments, `NwcWriter.Write`, `NwcDocument.Save`, and CLI `.nwc` export reject the entire model, even when other meshes contain triangles.
 - Geometry is written as one float32 vertex buffer per mesh in a single TOC chunk, with triangle indices, mesh id and name in a writer-specific trailer; normals, UVs and colors are not stored.
 - `Materials`, `XRefs`, `DbCache`, `AppearanceProfiler`, `ClashTests` and `GridSystem` are not written, so they are empty or heuristic after reopening; `NwcNode.Hyperlinks` and `PropertyTabs` are not written either. Scene-tree and viewpoint details are covered by the `.nwc` writer item in the list above.
 - The partition header preserves `FileInfo.SourceByteSize`, distinguishing an unknown size from a recorded zero. A missing source path becomes `Model.rvt` and a missing loader plugin becomes `LcOpRevitExport`. The container header defaults to `navisworks:448 lizlib` unless a header is passed to `NwcWriter`.
