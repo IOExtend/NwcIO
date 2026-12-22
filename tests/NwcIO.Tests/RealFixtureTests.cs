@@ -225,8 +225,23 @@ public class RealFixtureTests
 
         foreach (var mesh in doc.Meshes)
         {
-            Assert.True(mesh.Vertices.Count >= 2, "mesh with fewer than two vertices");
             Assert.NotNull(mesh.BoundingBox);
+            if (mesh.IsParametricAnchor)
+            {
+                Assert.Empty(mesh.Indices);
+                var box = mesh.BoundingBox.Value;
+                Assert.False(box.IsEmpty);
+                Assert.Equal(box.Min, box.Max);
+                if (mesh.RoundGeometry is { } side)
+                {
+                    Assert.False(side.IsDisk);
+                    Assert.Equal(side.Start, side.End);
+                    Assert.Equal(side.Start, box.Min);
+                }
+                continue;
+            }
+
+            Assert.True(mesh.Vertices.Count >= 2, "mesh with fewer than two vertices");
             if (mesh.TriangleCount > 0)
             {
                 Assert.True(mesh.Vertices.Count >= 3, "triangle mesh with fewer than three vertices");

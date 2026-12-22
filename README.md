@@ -170,7 +170,7 @@ Reads binary Navisworks Cache (`.nwc`), Navisworks Document (`.nwd`), and Navisw
 - The container reader scans seekable inputs in blocks with 64-bit offsets. Non-seekable inputs are spooled to a temporary file. Set `NwcReaderOptions.KeepStreamCatalog = false` to inflate payloads on demand during parsing and release them as the parsers finish with them. Both geometry readers decode records directly from the current chunk, copying only records that cross a chunk boundary.
 - Writing native `.nwd` files is not supported (export targets `.nwc`, open standards: IFC, GLB, OBJ, JSON, HTML, BCF, and Navisworks XML exchange).
 
-For a non-empty disk or open cylinder side, `NwcMesh.RoundGeometry` exposes the source centers, radial basis vectors and radius in mesh-local coordinates alongside the triangles. Instances sharing a geometry record share these parameters. Use each mesh's `Transform` for world placement.
+For a disk or open cylinder side with a positive radius, `NwcMesh.RoundGeometry` exposes the source centers, radial basis vectors and radius in mesh-local coordinates. When the two cylinder centers coincide, the mesh keeps these parameters and its owner, with point bounds at the common center and no triangles. Instances sharing a geometry record share these parameters. Use each mesh's `Transform` for world placement.
 
 ### Writer limitations
 
@@ -182,7 +182,7 @@ The cache stores local positions in float32 and translations in float64, in feet
 
 `NwcWriter.Write` and `NwcDocument.Save` produce NwcIO's original `#LcUStream` layout.
 
-- A zero-subdivision disk or cylinder side has no vertices. If a model contains one of these fragments, `NwcWriter.Write`, `NwcDocument.Save`, and CLI `.nwc` export reject the entire model, even when other meshes contain triangles.
+- A zero-subdivision disk or cylinder side has no vertices. The same applies to a cylinder side with coincident centers. If a model contains one of these fragments, `NwcWriter.Write`, `NwcDocument.Save`, and CLI `.nwc` export reject the entire model, even when other meshes contain triangles.
 - Geometry is written as one float32 vertex buffer per mesh in a single TOC chunk, with triangle indices, mesh id and name in a writer-specific trailer; normals, UVs and colors are not stored.
 - `Materials`, `XRefs`, `DbCache`, `AppearanceProfiler`, `ClashTests` and `GridSystem` are not written, so they are empty or heuristic after reopening; `NwcNode.Hyperlinks` and `PropertyTabs` are not written either. Scene-tree and viewpoint details are covered by the `.nwc` writer item in the list above.
 - The partition header preserves `FileInfo.SourceByteSize`, distinguishing an unknown size from a recorded zero. A missing source path becomes `Model.rvt` and a missing loader plugin becomes `LcOpRevitExport`. The container header defaults to `navisworks:448 lizlib` unless a header is passed to `NwcWriter`.
