@@ -34,6 +34,9 @@ public sealed class NwcReaderOptions
     /// and <see cref="ReadMeshes"/> are enabled. Otherwise the reader keeps its ordinary behaviour without calling this.
     /// </summary>
     /// <remarks>
+    /// Open one document at a time. Leaf IDs are local to each document and the callback does not identify the file.
+    /// Do not pass this handler to assembly loaders such as <c>NwcAssembly.LoadFromDirectory</c> or
+    /// <c>NwcAssembly.OpenNwf</c>; open each model separately instead.
     /// The reader validates links before calling this and builds the scene tree after the callbacks. Treat shared
     /// geometry and materials as read-only. Callback exceptions abort the open; discard results if opening fails.
     /// Set <see cref="KeepStreamCatalog"/> to false to release stream payloads between phases.

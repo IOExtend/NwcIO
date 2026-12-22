@@ -108,6 +108,32 @@ public class RawGeometryRecordTests
     }
 
     [Theory]
+    [InlineData(float.NaN)]
+    [InlineData(float.PositiveInfinity)]
+    public void Open_OmittingRawNormalsStillRejectsANonFiniteComponent(float invalid)
+    {
+        // A valid raw record first makes the reader report the raw error rather than a packed-layout error.
+        byte[] first = RawQuad(version: 448);
+        var b = RawHead(94, Quad).I32(0).I32(102).I32(59).I32(Quad.Length);
+        for (int i = 0; i < Quad.Length; i++)
+        {
+            b.F32(0).F32(0).F32(i == Quad.Length - 1 ? invalid : 1);
+        }
+
+        byte[] second = b.I32(0).I32(1).Plain(448, 4).I32(0).ToRecord();
+        var fragment = new Frag(2, Vector3d.Zero, 1, 2, 4, Rec: 1);
+        byte[] fragments = SyntheticFragments.Build(fragment, fragment with { Rec = 2 });
+        using var file = new MemoryStream(SyntheticNwcFile.Build(FormatVectors.H1, fragments,
+            [[.. first, .. second]], [first.Length, second.Length]));
+        var error = Assert.Throws<InvalidDataException>(() => NwcDocument.Open(file, new()
+        {
+            RetainPlacementNormals = false,
+            OnMeshPlacement = (_, _, _) => Assert.Fail("Invalid geometry store was emitted"),
+        }));
+        Assert.Contains("normal is not finite", error.Message);
+    }
+
+    [Theory]
     [InlineData(448, true)]
     [InlineData(13, false)]
     public void ParseRaw_Points_ReadTheFlagFromVersion14(int version, bool flag)

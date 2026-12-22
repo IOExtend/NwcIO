@@ -113,6 +113,11 @@ foreach (var mesh in doc.Meshes) // ordinary read; -1 groups meshes without an o
 with a hierarchy and fragments, when `ReadMeshes` and `BuildSceneTree` are both enabled.
 Otherwise the handler is not called and the usual document is returned. The default handler is null.
 
+Open each model separately when streaming placements. Do not pass the handler to assembly loaders
+such as `NwcAssembly.LoadFromDirectory` or `NwcAssembly.OpenNwf`, including their async variants.
+They reuse the same options for every model, but the callback does not identify the file and leaf IDs
+can repeat across documents. `ToDocument()` cannot recover meshes that were streamed rather than stored.
+
 The first argument is the leaf's preorder index (`NwcNode.Id`), not the fragment index (`mesh.Id`).
 Several fragments can share a leaf. `mesh.Node` is null; match the index to the returned tree for
 properties and element identity. The third argument is `doc.LengthUnit`, including any override.

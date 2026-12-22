@@ -52,6 +52,29 @@ public class ParametricFragmentTests
         Assert.Equal(2, geometry.Radius);
     }
 
+    [Theory]
+    [InlineData(false, 32)]
+    [InlineData(true, 64)]
+    public void StreamingWithoutNormalsKeepsDiskAndCylinderGeometry(bool side, int triangles)
+    {
+        float endZ = side ? 2 : 0;
+        var record = Record(side, side ? 0x00030003 : 3, 1, endZ);
+        var fragment = new Frag(2, Vector3d.Zero, 1, triangles, 4, Rec: 1, Min: new(-1, -1, 0), MaxZ: endZ);
+        using var file = new MemoryStream(SyntheticNwcFile.Build(FormatVectors.H1, SyntheticFragments.Build(fragment),
+            [record], [record.Length]));
+        var placements = new List<NwcMesh>();
+        NwcDocument.Open(file, new()
+        {
+            RetainPlacementNormals = false,
+            OnMeshPlacement = (_, mesh, _) => placements.Add(mesh),
+        });
+
+        var mesh = Assert.Single(placements);
+        Assert.Null(mesh.Normals);
+        Assert.Equal(triangles, mesh.TriangleCount);
+        Assert.Equal(!side, Assert.IsType<NwcRoundGeometry>(mesh.RoundGeometry).IsDisk);
+    }
+
     [Fact]
     public void CoincidentCylinderEndsKeepTheOwnerAndRoundParametersWithoutTriangles()
     {
