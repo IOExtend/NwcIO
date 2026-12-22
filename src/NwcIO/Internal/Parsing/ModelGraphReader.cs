@@ -165,10 +165,10 @@ internal static class ModelGraphReader
         }
     }
 
-    /// <summary>The tree first, so a tree that cannot be read fails before any geometry work; then geometry, fragments and links.</summary>
+    /// <summary>Check the hierarchy before geometry. When streaming, defer tree expansion until after the placements.</summary>
     /// <exception cref="InvalidDataException">A segment breaks its grammar or a fragment breaks a link rule.</exception>
     public static async ValueTask<ModelGraph> ReadAsync(ModelSegments segments, NwcReaderOptions options, string rootName,
-        NwcXRefTable? xRefs, CancellationToken cancellationToken)
+        NwcXRefTable? xRefs, NwcLengthUnit unit, CancellationToken cancellationToken)
     {
         // The tree needs the table for element GUIDs whatever ReadGuids says.
         Guid[] guids = segments.GuidStore is not null && (options.ReadGuids || (options.BuildSceneTree && segments.Hierarchy is not null))
@@ -179,34 +179,60 @@ internal static class ModelGraphReader
         var sharedNodes = segments.SharedNodes is not null && ((options.BuildSceneTree && segments.Hierarchy is not null) || readGeometry)
             ? new SharedNodeTable(await segments.SharedNodes.GetDataAsync().ConfigureAwait(false), readTextures)
             : null;
+        var emit = options.BuildSceneTree && options.ReadMeshes && segments.Hierarchy is not null && segments.Fragments is not null
+            ? options.OnMeshPlacement : null;
         IReadOnlyList<NwcNode>? preorder = null;
-        if (options.BuildSceneTree)
+        if (options.BuildSceneTree && emit is null)
         {
             preorder = segments.Hierarchy is null
                 ? [new NwcNode { Id = 0, Name = rootName, Class = "Model", Tag = 0 }]
-                : await ReadHierarchy(segments.Hierarchy, rootName, options.ReadPropertyRecords, guids, segments.PartitionProps,
-                    options.MaxExpandedPropertyReferences, sharedNodes).ConfigureAwait(false);
+                : await ReadTree().ConfigureAwait(false);
         }
 
         var meshes = new List<NwcMesh>();
         var transforms = new List<NwcTransform>();
         var materials = new List<NwcMaterial>();
-        var materialsByKey = new Dictionary<(string, byte, byte, byte, byte, NwcXRef?, bool), NwcMaterial>();
-        var references = MaterialTextureParser.Index(xRefs);
         int pointCloudReferences = 0;
         if (readGeometry)
         {
+            await ReadPlacements().ConfigureAwait(false);
+        }
+
+        if (emit is not null)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            preorder = await ReadTree().ConfigureAwait(false);
+        }
+
+        return new ModelGraph(preorder?[0], meshes, transforms, guids, materials, pointCloudReferences);
+
+        ValueTask<IReadOnlyList<NwcNode>> ReadTree() => ReadHierarchy(segments.Hierarchy!, segments.PartitionProps,
+            (data, props) => HierarchyParser.Read(data, rootName, options.ReadPropertyRecords, guids, props,
+                options.MaxExpandedPropertyReferences, sharedNodes));
+
+        // Keep the decoded records and fragment table in a separate frame, released before the full tree is built.
+        async ValueTask ReadPlacements()
+        {
+            var leafMaterials = emit is null ? null : await ReadHierarchy(segments.Hierarchy!, segments.PartitionProps,
+                (data, props) => HierarchyParser.ReadLeafMaterials(data, guids.Length, props,
+                    options.MaxExpandedPropertyReferences, sharedNodes, cancellationToken)).ConfigureAwait(false);
             if (segments.Toc is null)
             {
                 throw new InvalidDataException($"{FragmentsSegment}: fragments without geometry");
             }
 
+            // With a hierarchy the layout cannot be compact. Release the fragment reader's temporary objects before decoding vertices.
+            Fragment[]? fragments = emit is null ? null : FragmentParser.Read(await segments.Fragments!.GetDataAsync().ConfigureAwait(false),
+                sharedNodes, readTextures, false, segments.FormatVersion);
             // Some geometry-only caches have a packed TOC, four-byte-aligned records and literal triangle indices.
             var (records, compact) = await GeometrySegmentReader.ReadAsync(segments.GeometryChunks, segments.Toc, cancellationToken,
-                allowCompact: segments.Hierarchy is null && segments.Fragments is not null, segments.FormatVersion).ConfigureAwait(false);
-            Fragment[] fragments = segments.Fragments is null ? [] : FragmentParser.Read(await segments.Fragments.GetDataAsync().ConfigureAwait(false),
+                allowCompact: segments.Hierarchy is null && segments.Fragments is not null, segments.FormatVersion,
+                retainNormals: emit is null || options.RetainPlacementNormals).ConfigureAwait(false);
+            fragments ??= segments.Fragments is null ? [] : FragmentParser.Read(await segments.Fragments.GetDataAsync().ConfigureAwait(false),
                 sharedNodes, readTextures, compact, segments.FormatVersion);
-            CheckLinks(fragments, records, compact ? null : preorder, compact);
+            CheckLinks(fragments, records, compact ? null : preorder, leafMaterials, compact, cancellationToken);
+            var materialsByKey = new Dictionary<(string, byte, byte, byte, byte, NwcXRef?, bool), NwcMaterial>();
+            var references = MaterialTextureParser.Index(xRefs);
             object? elementKey = null;
             int? keptSeq = null;
             for (int k = 0; k < fragments.Length; k++)
@@ -237,7 +263,8 @@ internal static class ModelGraphReader
                         Matrix = fragment.Matrix,
                         BoundingBox = parametricBounds ?? fragment.Bounds,
                     };
-                    transforms.Add(transform);
+                    if (emit is null)
+                        transforms.Add(transform);
                 }
 
                 if (options.ReadMeshes)
@@ -268,10 +295,16 @@ internal static class ModelGraphReader
                         Node = leaf,
                         ElementKey = elementKey,
 
-                        Material = options.ReadMaterials && (compact || leaf is not null || fragment.Look.NoMaterial
-                            || fragment.Look.DiffuseTexturePath is not null)
-                            ? MaterialOf(leaf?.MaterialName, fragment.Look, references, materialsByKey, materials) : null,
+                        Material = options.ReadMaterials && (compact || leaf is not null || leafMaterials is not null
+                            || fragment.Look.NoMaterial || fragment.Look.DiffuseTexturePath is not null)
+                            ? MaterialOf(leaf?.MaterialName ?? leafMaterials?[fragment.Seq], fragment.Look, references, materialsByKey, materials) : null,
                     };
+                    if (emit is not null)
+                    {
+                        emit(fragment.Seq, mesh, unit);
+                        continue;
+                    }
+
                     meshes.Add(mesh);
                     if (leaf is not null)
                     {
@@ -281,8 +314,6 @@ internal static class ModelGraphReader
                 }
             }
         }
-
-        return new ModelGraph(preorder?[0], meshes, transforms, guids, materials, pointCloudReferences);
     }
 
     // One material per distinct (name, RGBA bytes, texture, inferred), its id the order of first use. Shininess has no defined
@@ -353,15 +384,13 @@ internal static class ModelGraphReader
         return guids;
     }
 
-    private static async ValueTask<IReadOnlyList<NwcNode>> ReadHierarchy(
-        LcRawStream hierarchy, string rootName, bool includeProperties, Guid[] guids,
-        Func<ValueTask<IReadOnlyList<byte[]>?>> partitionProps, int maxExpandedPropertyReferences, SharedNodeTable? sharedNodes)
+    private static async ValueTask<T> ReadHierarchy<T>(LcRawStream hierarchy, Func<ValueTask<IReadOnlyList<byte[]>?>> partitionProps,
+        Func<byte[], Func<IReadOnlyList<byte[]>?>, T> parse)
     {
         byte[] data = await hierarchy.GetDataAsync().ConfigureAwait(false);
         if (!hierarchy.RequiresAsyncRead)
         {
-            return HierarchyParser.Read(data, rootName, includeProperties, guids,
-                () => partitionProps().GetSynchronousResult(), maxExpandedPropertyReferences, sharedNodes);
+            return parse(data, () => partitionProps().GetSynchronousResult());
         }
 
         // The hierarchy always checks the roots on a successful parse. Defer validation failures to that same point.
@@ -376,11 +405,11 @@ internal static class ModelGraphReader
             failure = ExceptionDispatchInfo.Capture(ex);
         }
 
-        return HierarchyParser.Read(data, rootName, includeProperties, guids, () =>
+        return parse(data, () =>
         {
             failure?.Throw();
             return roots;
-        }, maxExpandedPropertyReferences, sharedNodes);
+        });
     }
 
     // The LcOaPartitionProps root streams, once the last stream, the table of contents [i32 k][k x i32 compressed length] zero-padded
@@ -549,15 +578,18 @@ internal static class ModelGraphReader
     private static long EndOf(LcRawStream stream) => stream.FileOffset + stream.CompressedLength;
 
     // The links of docs/format-notes.md §2.2, §2.4 and §2.5, all checked before any mesh or transform is built.
-    private static void CheckLinks(Fragment[] fragments, GeometryRecord[] records, IReadOnlyList<NwcNode>? preorder, bool compact)
+    private static void CheckLinks(Fragment[] fragments, GeometryRecord[] records, IReadOnlyList<NwcNode>? preorder,
+        string?[]? leafMaterials, bool compact, CancellationToken cancellationToken)
     {
         if (compact && fragments.Length != records.Length)
         {
             throw new InvalidDataException($"{FragmentsSegment}: compact fragment count differs from the geometry record count");
         }
 
+        int? nodeCount = preorder?.Count ?? leafMaterials?.Length;
         for (int k = 0; k < fragments.Length; k++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var fragment = fragments[k];
             if (compact && (fragment.Seq != k || fragment.Record != k + 1 || fragment.PrimitiveCount != 0))
             {
@@ -569,14 +601,14 @@ internal static class ModelGraphReader
                 throw Link(k, "seq is less than the previous fragment's");
             }
 
-            if (preorder is not null)
+            if (nodeCount is int count)
             {
-                if ((uint)fragment.Seq >= (uint)preorder.Count)
+                if ((uint)fragment.Seq >= (uint)count)
                 {
                     throw Link(k, "seq is outside the hierarchy preorder");
                 }
 
-                if (preorder[fragment.Seq].Tag != 22)
+                if (preorder is null ? leafMaterials![fragment.Seq] is null : preorder[fragment.Seq].Tag != 22)
                 {
                     throw Link(k, "seq does not name a class-22 leaf");
                 }

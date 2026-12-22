@@ -27,6 +27,26 @@ public sealed class NwcReaderOptions
     /// <summary>Parse 3D meshes from geometry streams (default: true).</summary>
     public bool ReadMeshes { get; set; } = true;
 
+    /// <summary>
+    /// Receive each placed mesh synchronously in fragment order instead of storing meshes and their transforms.
+    /// The arguments are the leaf's preorder <see cref="Model.NwcNode.Id"/>, the mesh (without a node), and the
+    /// document length unit. Applies to DbCache models with a hierarchy and fragments when <see cref="BuildSceneTree"/>
+    /// and <see cref="ReadMeshes"/> are enabled. Otherwise the reader keeps its ordinary behaviour without calling this.
+    /// </summary>
+    /// <remarks>
+    /// Open one document at a time. Leaf IDs are local to each document and the callback does not identify the file.
+    /// Do not pass this handler to assembly loaders such as <c>NwcAssembly.LoadFromDirectory</c> or
+    /// <c>NwcAssembly.OpenNwf</c>; open each model separately instead.
+    /// The reader validates links before calling this and builds the scene tree after the callbacks. Treat shared
+    /// geometry and materials as read-only. Callback exceptions abort the open; discard results if opening fails.
+    /// Set <see cref="KeepStreamCatalog"/> to false to release stream payloads between phases.
+    /// </remarks>
+    public Action<int, Model.NwcMesh, NwcLengthUnit>? OnMeshPlacement { get; set; }
+
+    /// <summary>Keep vertex normals on meshes delivered to <see cref="OnMeshPlacement"/> (default: true).
+    /// False still validates the normal data but leaves <see cref="Model.NwcMesh.Normals"/> null.</summary>
+    public bool RetainPlacementNormals { get; set; } = true;
+
     /// <summary>Extract materials, RGBA colors, and surface parameters (default: true).</summary>
     public bool ReadMaterials { get; set; } = true;
 
