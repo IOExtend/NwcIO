@@ -216,6 +216,83 @@ public class HierarchyParserTests
     }
 
     [Theory]
+    [InlineData("LcDgnElementId", 1L << 40, 15)]
+    [InlineData("LcDgnDMRSAttribute", long.MinValue, 15)]
+    [InlineData("LcDgnElementId", 0L, 15)]
+    [InlineData("LcDgnElementId", 47L, 2)]
+    public void Read_DgnElementId_KeepsThe64BitValue(string key, long value, int valueType)
+    {
+        var record = Assert.Single(ReadWithRoot(props => ElementId(props, key, value)).Properties);
+
+        Assert.Equal((valueType, value.ToString(System.Globalization.CultureInfo.InvariantCulture), valueType == 15 ? (long?)value : null),
+            (record.ValueType, record.Value, record.IntValue));
+    }
+
+    [Fact]
+    public void Read_WideElementIdOfAnotherKey_Throws()
+    {
+        var error = Assert.Throws<InvalidDataException>(() => ReadWithRoot(props => ElementId(props, "LcRevitId", 1L << 40)));
+        Assert.Contains("class-66 value 1099511627776 is outside", error.Message);
+    }
+
+    [Fact]
+    public void Read_LegacyAppearanceRoot_FillsItsSlot()
+        => Assert.Empty(ReadWithRoot(props =>
+        {
+            props.New(97);
+            props.Str("Legacy appearance").Int(0).Int(0);
+            props.Int(1).Str("plastic").Int(1).Str("roughness").Int(3).Double(0.5);
+            props.Int(0).Int(0).Int(0).Int(0);
+        }).Properties);
+
+    // The name's length moves the aligned values, so both paddings are covered.
+    [Theory]
+    [InlineData(null)]
+    [InlineData("name")]
+    public void Read_Class180Root_FillsItsSlot(string? name)
+        => Assert.Empty(ReadWithRoot(props =>
+        {
+            props.New(180);
+            props.Str(name).Int(0).Int(0).Long(-1).Long(long.MaxValue);
+        }).Properties);
+
+    [Theory]
+    [InlineData(1, 0)]
+    [InlineData(0, 1)]
+    public void Read_Class180RootWithAnotherHeader_Throws(int first, int second)
+    {
+        var error = Assert.Throws<InvalidDataException>(() => ReadWithRoot(props =>
+        {
+            props.New(180);
+            props.Str(null).Int(first).Int(second).Long(0).Long(0);
+        }));
+        Assert.Contains("unsupported class-180 header", error.Message);
+    }
+
+    // A leaf whose two null slots take the given root and then a one-item class-86 tab, which must still be found. Returns the
+    // leaf's tabs without that last one.
+    private static (IReadOnlyList<NwcPropertyRecord> Properties, int Tabs) ReadWithRoot(Action<LcGraphWriter> root)
+    {
+        var hierarchy = Begin(roots: [2]);
+        Group(hierarchy, 1);
+        Leaf(hierarchy, 2, w => w.Null().Null());
+        var props = new LcGraphWriter();
+        root(props);
+        PropertyTab(props, 1);
+        var leaf = HierarchyParser.Read(End(hierarchy), "Model", partitionProps: () => [props.ToArray()])[2];
+        Assert.Equal("K", leaf.Properties[^1].Name);
+        return ([.. leaf.Properties.SkipLast(1)], leaf.PropertyTabs.Count - 1);
+    }
+
+    private static void ElementId(LcGraphWriter w, string key, long value)
+    {
+        w.New(66);
+        w.Str(null);
+        Username(w, "Id", key);
+        w.Int(0x01000000).Long(value);
+    }
+
+    [Theory]
     [InlineData(0)]
     [InlineData(4)]
     public void Read_DwgMaterialUsernameBackReference_ConsumesMarkerAndKeepsNextAttribute(int markerOffset)
@@ -786,6 +863,133 @@ public class HierarchyParserTests
     }
 
     [Theory]
+    [InlineData("LcNwcLoaderPlugin:lcldstep", 185)]
+    [InlineData("LcNwcLoaderPlugin:nwexportustn", 185)]
+    [InlineData("nwexportustn", 185)]
+    [InlineData("lcodpdbx0", 185)]
+    [InlineData("LcNwcLoaderPlugin:lcldstep", null)]
+    public void Read_ShortFinalLight_EndsAtTheLoaderName(string loader, int? assetClass)
+    {
+        var w = Begin(n: 2);
+        Partition(w, "A", 0, _ => { }, lights: [p => PartitionLight(p, assetClass: assetClass, tailDoubles: 12)], loader: loader);
+        Partition(w, "B", 1, p => Leaf(p, 0, _ => { }));
+
+        var nodes = HierarchyParser.Read(End(w), "Model");
+
+        Assert.Equal(["Model", "A", "B", "L"], nodes.Select(n => n.Name));
+    }
+
+    [Theory]
+    [InlineData(12)]
+    [InlineData(13)]
+    public void Read_LightWithoutAssetBeforeAnotherLight_KeepsEitherLength(int tailDoubles)
+    {
+        var w = Begin(n: 2);
+        int firstLight = 0;
+        Partition(w, "A", 0, _ => { }, lights:
+        [
+            p =>
+            {
+                firstLight = p.Next;
+                PartitionLight(p, tailDoubles: tailDoubles);
+            },
+            p => PartitionLight(p, assetClass: 185, tailDoubles: tailDoubles),
+            p => p.Ref(firstLight),
+        ]);
+        Partition(w, "B", 0, _ => { });
+
+        var nodes = HierarchyParser.Read(End(w), "Model");
+
+        Assert.Equal(["Model", "A", "B"], nodes.Select(n => n.Name));
+    }
+
+    [Theory]
+    [InlineData(28, 16)]
+    [InlineData(28, 17)]
+    [InlineData(29, 18)]
+    [InlineData(29, 19)]
+    public void Read_LongPartitionLights_EndAtTheNextLightOrMetadata(int lightClass, int tailDoubles)
+    {
+        var w = Begin(n: 2);
+        int lightId = 0;
+        void Long(LcGraphWriter p, int marker)
+        {
+            lightId = p.Next;
+            PartitionLight(p, marker: marker, assetClass: 185, tailDoubles: tailDoubles, lightClass: lightClass);
+        }
+
+        Partition(w, "A", 1, p => Leaf(p, 0, _ => { }), lights:
+        [
+            p => PartitionLight(p, assetClass: 185, tailDoubles: 12),
+            p => Long(p, 0),
+            p => Long(p, 1),
+            p => p.Ref(lightId),
+            p => PartitionLight(p, tailDoubles: 12),
+            p => Long(p, 1),
+        ], loader: "LcNwcLoaderPlugin:lcldinv");
+        Partition(w, "B", 0, _ => { });
+
+        var nodes = HierarchyParser.Read(End(w), "Model");
+
+        Assert.Equal(["Model", "A", "L", "B"], nodes.Select(n => n.Name));
+    }
+
+    [Theory]
+    [InlineData(28, 15, 1, "class-28 light does not end after 16 to 19 values")]
+    [InlineData(29, 20, 1, "class-29 light does not end after 16 to 19 values")]
+    [InlineData(28, 16, 2, "class-28 light marker is not 0 or 1")]
+    public void Read_InvalidLongPartitionLight_Throws(int lightClass, int tailDoubles, int marker, string rule)
+    {
+        var w = Partition(Begin(), "P", 0, _ => { }, lights:
+        [
+            p => PartitionLight(p, marker: marker, assetClass: 185, tailDoubles: tailDoubles, lightClass: lightClass),
+            p => PartitionLight(p),
+        ]);
+        AssertRule(rule, End(w));
+    }
+
+    // The index and the first double look like a new class-182 asset, as in the class-27 case below.
+    [Theory]
+    [InlineData(28, 0)]
+    [InlineData(28, 1)]
+    [InlineData(29, 0)]
+    [InlineData(29, 1)]
+    public void Read_LongLightWithAmbiguousSharedAsset_ReadsTheSharedIndex(int lightClass, int marker)
+    {
+        int index = 0;
+        var w = Partition(Begin(), "A", 0, _ => { }, lights:
+        [
+            p =>
+            {
+                p.New(lightClass);
+                index = p.Next;
+                p.Int(marker).Int(index).Double(BitConverter.Int64BitsToDouble(182));
+                Doubles(p, 15);
+            },
+        ], loader: "lcodpdbx0");
+        var table = new LcGraphWriter().Int(index + 1);
+        for (int i = 0; i < index; i++) table.Null();
+        table.New(185);
+        table.Str("{}").Str(null).Int(0);
+
+        var nodes = HierarchyParser.Read(End(w), "Model", sharedNodes: new SharedNodeTable(table.ToArray(), readTextures: false));
+
+        Assert.Equal("A", Assert.Single(nodes[0].Children).Name);
+    }
+
+    [Fact]
+    public void Read_LastNestedChild_BeforeAParentTrailerWithALongLight()
+    {
+        var w = Begin();
+        Partition(w, "outer", 1, children => Partition(children, "inner", 0, _ => { }, shortTrailer: true),
+            lights: [p => PartitionLight(p, assetClass: 185, tailDoubles: 16, lightClass: 28)], loader: "lcodpdbx0");
+
+        var nodes = HierarchyParser.Read(End(w), "Model");
+
+        Assert.Equal(["Model", "outer", "inner"], nodes.Select(n => n.Name));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void Read_AmbiguousLightAsset_ConsumesExactlyTheDeclaredLights(bool inline)
@@ -1178,7 +1382,8 @@ public class HierarchyParserTests
     // A class-32 node named after its source file: an empty string, a class-53 body without attributes whose childCount children
     // the callback writes, then the trailer.
     internal static LcGraphWriter Partition(LcGraphWriter w, string name, int childCount, Action<LcGraphWriter> children,
-        int trailerTag = 2, Action<LcGraphWriter>[]? lights = null, bool shortTrailer = false, int trailerFlags = 1, int trailerWord = 0)
+        int trailerTag = 2, Action<LcGraphWriter>[]? lights = null, bool shortTrailer = false, int trailerFlags = 1, int trailerWord = 0,
+        string? loader = null)
     {
         w.New(32);
         w.Str("");
@@ -1194,7 +1399,7 @@ public class HierarchyParserTests
         }
 
         w.Double(0).Double(0).Double(0).Int(0);
-        w.Str(shortTrailer ? "lcodpdbx0" : "Loader").Int(448).Int(0).Int(1);
+        w.Str(loader ?? (shortTrailer ? "lcodpdbx0" : "Loader")).Int(448).Int(0).Int(1);
         w.Double(0).Double(0).Double(1).Double(0).Double(1).Double(0);
         w.Int(0).Str(null).Int(1).Str("dir/" + name);
         w.Double(0).Double(1).Double(double.Epsilon);
@@ -1202,9 +1407,10 @@ public class HierarchyParserTests
         return shortTrailer ? w.Int(0) : w.Int(trailerFlags).Int(trailerWord);
     }
 
-    private static void PartitionLight(LcGraphWriter w, int marker = 1, int selector = 0, int? assetClass = null, int tailDoubles = 13)
+    private static void PartitionLight(LcGraphWriter w, int marker = 1, int selector = 0, int? assetClass = null, int tailDoubles = 13,
+        int lightClass = 27)
     {
-        w.New(27);
+        w.New(lightClass);
         w.Int(marker);
         if (assetClass is int classId)
         {

@@ -8,6 +8,18 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 
 - `NwcReaderOptions.OnMeshPlacement` streams placed meshes with their leaf ids and document unit on DbCache models with a hierarchy and fragments. The returned document keeps the tree and properties without storing the placements. Set `RetainPlacementNormals = false` to omit normals on streamed meshes.
 
+### Changed
+
+- A rejected parametric geometry record is reported with its flags, for example `unsupported parametric geometry flags 00050005` (#310).
+
+### Fixed
+
+- Read parametric disks and cylinder sides with subdivision codes 1, 2 and 4 instead of only 3. Codes 1 and 2 give 8 and 16 segments (#310).
+- Read NWD partition lights that end one value early before any other light or before the source metadata of any loader, not only DWG, RVM and VUE (#310).
+- Read partition lights of classes 28 and 29 in NWD hierarchies (#310).
+- Keep 64-bit MicroStation element ids, including negative ones, instead of rejecting them as `class-66 value ... is outside 1..2147483647` (#310).
+- Read class-97 appearance attributes and class-180 attributes in NWD partition property streams. Neither adds node properties (#310).
+
 ## [0.22.0] - 2026-12-19
 
 ### Changed

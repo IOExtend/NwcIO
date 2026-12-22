@@ -36,9 +36,9 @@ internal static class HierarchyParser
     private static ReadOnlySpan<int> AttributeClasses => [86, 31, 40, 41, 39, 79, 200, 66, 97];
 
     private static ReadOnlySpan<int> NodeAssetClasses => [182, 185];
-    private static ReadOnlySpan<int> PartitionLightClasses => [27];
+    private static ReadOnlySpan<int> PartitionLightClasses => [27, 28, 29];
 
-    private static ReadOnlySpan<int> PartitionRootClasses => [86, 79, 66, 70, 76, 92, 98];
+    private static ReadOnlySpan<int> PartitionRootClasses => [86, 79, 66, 70, 76, 92, 97, 98, 180];
 
     private static ReadOnlySpan<int> KnownClasses => [53, 22, 32, 52, 86, 31, 40, 41, 39, 79, 200, 185];
 
@@ -222,7 +222,7 @@ internal static class HierarchyParser
             Func<int, object> readLight = ReadLight;
             for (; light < count; light++)
             {
-                reader.ReadPointer(PartitionLightClasses, readLight, allowNull: false);
+                reader.ReadPointer([27], readLight, allowNull: false);
             }
 
             return reader.Position == end || (reader.Position == end - 4 && reader.ReadInt32() == 0);
@@ -240,26 +240,44 @@ internal static class HierarchyParser
             || reader.NextWordsAre([next, 27, 1, next + 1, 185]);
     }
 
+    // The loaders whose standalone partition declares a trusted length unit.
     private static bool StartsWithPartitionLoader(ReadOnlySpan<byte> data)
     {
+        if (!TryReadLoaderName(data, out var name))
+        {
+            return false;
+        }
+
+        return name.SequenceEqual("LcNwcLoaderPlugin:lclddwg"u8) || name.SequenceEqual("LcNwcLoaderPlugin:lcldrvm"u8)
+            || name.SequenceEqual("LcNwcLoaderPlugin:lcldvue"u8) || IsNameWithPrefix(name, "lcodp"u8);
+    }
+
+    // Any loader name. This only tells where a partition's metadata starts; the string itself is not interpreted.
+    private static bool StartsWithLoaderName(ReadOnlySpan<byte> data) =>
+        TryReadLoaderName(data, out var name)
+        && (IsNameWithPrefix(name, "LcNwcLoaderPlugin:"u8) || IsNameWithPrefix(name, "lcodp"u8) || IsNameWithPrefix(name, "nwexport"u8));
+
+    private static bool TryReadLoaderName(ReadOnlySpan<byte> data, out ReadOnlySpan<byte> name)
+    {
+        name = default;
         if (!BinaryPrimitives.TryReadInt32LittleEndian(data, out int length)
             || length is < 6 or > 64 || length > data.Length - sizeof(int))
         {
             return false;
         }
 
-        var name = data.Slice(sizeof(int), length);
-        if (name.SequenceEqual("LcNwcLoaderPlugin:lclddwg"u8) || name.SequenceEqual("LcNwcLoaderPlugin:lcldrvm"u8)
-            || name.SequenceEqual("LcNwcLoaderPlugin:lcldvue"u8))
-        {
-            return true;
-        }
+        name = data.Slice(sizeof(int), length);
+        return true;
+    }
 
-        if (!name.StartsWith("lcodp"u8))
+    private static bool IsNameWithPrefix(ReadOnlySpan<byte> name, ReadOnlySpan<byte> prefix)
+    {
+        if (name.Length <= prefix.Length || !name.StartsWith(prefix))
         {
             return false;
         }
-        foreach (byte value in name[5..])
+
+        foreach (byte value in name[prefix.Length..])
         {
             if (!char.IsAsciiLetterOrDigit((char)value) && value != (byte)'_')
             {
@@ -648,6 +666,7 @@ internal static class HierarchyParser
             92 => ReadPublishAttribute(),
             97 => ReadLegacyAppearance(),
             98 => ReadPlaneProperty(),
+            180 => ReadClass180(),
             _ => throw new InvalidOperationException($"class {classId} has no body reader"),
         };
 
@@ -759,10 +778,11 @@ internal static class HierarchyParser
             bool retrying = false;
             bool useShared = false;
             int confirmed = 0;
-            Func<int, object> readLight = _ =>
+            Func<int, object> readLight = classId =>
             {
                 confirmed = light;
-                return ReadPartitionLight(useShared, light + 1 < lightCount);
+                bool hasFollowingLight = light + 1 < lightCount;
+                return classId == 27 ? ReadPartitionLight(useShared, hasFollowingLight) : ReadLongPartitionLight(classId, useShared, hasFollowingLight);
             };
 
             // A plausible inline asset can consume several light references and still leave a
@@ -789,9 +809,9 @@ internal static class HierarchyParser
                         _reader.ReadPointer(PartitionLightClasses, readLight, allowNull: false, slot: "class-32 light");
                         // A shared candidate can skip arbitrary asset bytes as doubles. Reject
                         // a missing next pointer here, before counting another light attempt.
-                        if (useShared && light + 1 < lightCount && !_reader.NextIsPointer(27))
+                        if (useShared && light + 1 < lightCount && !NextIsLight())
                         {
-                            throw _reader.Fail("expected another class-27 light after a shared material index");
+                            throw _reader.Fail("expected another partition light after a shared material index");
                         }
                         if (!useShared) confirmed = light + 1;
                     }
@@ -831,10 +851,13 @@ internal static class HierarchyParser
 
         private bool IsAmbiguousLight()
         {
-            // After [id, 27, 1, index] the first aligned double can start with the word 182.
+            // After [id, class, marker, index] the first aligned double can start with the word 182.
             int id = _reader.Next;
             return _sharedNodes is not null && _reader.Position % 8 == 0
-                && _reader.NextWordsAre([id, 27, 1, id + 1, 182]) && _sharedNodes.HasIndex(id + 1);
+                && (_reader.NextWordsAre([id, 27, 1, id + 1, 182])
+                    || _reader.NextWordsAre([id, 28, 0, id + 1, 182]) || _reader.NextWordsAre([id, 28, 1, id + 1, 182])
+                    || _reader.NextWordsAre([id, 29, 0, id + 1, 182]) || _reader.NextWordsAre([id, 29, 1, id + 1, 182]))
+                && _sharedNodes.HasIndex(id + 1);
         }
 
         private bool AtPartitionEnd(int partitionId)
@@ -849,14 +872,14 @@ internal static class HierarchyParser
             return false;
         }
 
-        // A trailer starts with 2, its light count and, for a positive count, a class-27 pointer. The second word of a
+        // A trailer starts with 2, its light count and, for a positive count, a light pointer. The second word of a
         // full child trailer can also be 2, so the whole header is checked before the child's trailer counts as short.
         private bool NextIsPartitionTrailer()
         {
             if (!_reader.NextWordsAre([2])) return false;
             var start = _reader.Save();
             _reader.ReadInt32();
-            bool trailer = _reader.ReadInt32() == 0 || _reader.NextIsPointer(27);
+            bool trailer = _reader.ReadInt32() == 0 || NextIsLight();
             _reader.Restore(start);
             return trailer;
         }
@@ -901,30 +924,65 @@ internal static class HierarchyParser
             }
             else if (legacyAsset || _sharedNodes?.TryReadMaterial(_reader, out _) != true)
             {
-                ReadLightAsset();
+                ReadLightAsset(27);
             }
 
-            ReadLightValues(hasAsset, legacyAsset, hasFollowingLight);
-            return Dropped;
-        }
-
-        private void ReadLightAsset() =>
-            _reader.ReadPointer(NodeAssetClasses, _readBody, allowNull: false, allowBackReference: false, slot: "class-27 asset");
-
-        private void ReadLightValues(bool hasAsset, bool legacyAsset, bool hasFollowingLight)
-        {
+            // The thirteenth value is absent when the next light or the partition metadata starts in its place. A reference to
+            // this same light is not taken as the next light here: its two words are read as the thirteenth value.
             SkipDoubles(12);
-            // A final legacy light can also be short. The partition trailer has three doubles
-            // and a word before its loader string. Check that exact boundary without consuming it.
-            const int loaderOffset = 3 * sizeof(double) + sizeof(int);
-            bool shortLight = hasFollowingLight
-                ? hasAsset && NextIsAssetLight(_reader)
-                : legacyAsset && _reader.Remaining.Length >= loaderOffset
-                    && StartsWithPartitionLoader(_reader.Remaining[loaderOffset..]);
-            if (!shortLight)
+            if (!(hasFollowingLight ? NextIsLight() : NextIsPartitionMetadata()))
             {
                 _reader.ReadDouble();
             }
+
+            return Dropped;
+        }
+
+        // Classes 28 and 29: [i32 0 or 1][asset], then 16 to 19 doubles. The record does not store their count, so the
+        // light must end exactly where the next light or the partition metadata starts.
+        private object ReadLongPartitionLight(int classId, bool useShared, bool hasFollowingLight)
+        {
+            const int minValues = 16, maxValues = 19;
+            int id = _reader.Next - 1;
+            if (_reader.ReadInt32() is not (0 or 1))
+            {
+                throw _reader.Fail($"class-{classId} light marker is not 0 or 1");
+            }
+
+            if ((!useShared && _reader.NextIsPointer(182)) || _sharedNodes?.TryReadMaterial(_reader, out _) != true)
+            {
+                ReadLightAsset(classId);
+            }
+
+            SkipDoubles(minValues);
+            // The next slot can refer to this light, which is not finished yet, so NextIsLight does not see that reference.
+            for (int count = minValues;
+                !(hasFollowingLight ? NextIsLight() || _reader.NextWordsAre([1, id]) : NextIsPartitionMetadata());
+                count++)
+            {
+                if (count == maxValues)
+                {
+                    throw _reader.Fail($"class-{classId} light does not end after {minValues} to {maxValues} values");
+                }
+
+                _reader.ReadDouble();
+            }
+
+            return Dropped;
+        }
+
+        private void ReadLightAsset(int classId) =>
+            _reader.ReadPointer(NodeAssetClasses, _readBody, allowNull: false, allowBackReference: false, slot: $"class-{classId} asset");
+
+        private bool NextIsLight() => _reader.NextIsPointer(27) || _reader.NextIsPointer(28) || _reader.NextIsPointer(29);
+
+
+        // The partition metadata has three doubles and a word before its loader string. Nothing is consumed.
+        private bool NextIsPartitionMetadata()
+        {
+            const int loaderOffset = 3 * sizeof(double) + sizeof(int);
+            var remaining = _reader.Remaining;
+            return remaining.Length >= loaderOffset && StartsWithLoaderName(remaining[loaderOffset..]);
         }
 
         private void SkipDoubles(int count)
@@ -1036,6 +1094,8 @@ internal static class HierarchyParser
             var key = ReadUsername("class-66 key");
             int flags = _reader.ReadInt32();
             bool dwgHandle = key.Internal == "LcOpDwgEntityAttrib";
+            // MicroStation element ids use all 64 bits, so they can also be negative.
+            bool wideKey = dwgHandle || key.Internal is "LcDgnElementId" or "LcDgnDMRSAttribute";
             bool legacyFlags = flags is 0x01000000 or 0x00020000;
             if (!legacyFlags && !(dwgHandle && flags is (0 or 0x02000000 or 0x03000000)))
             {
@@ -1044,13 +1104,13 @@ internal static class HierarchyParser
 
             long value = _reader.ReadInt64();
             bool fitsLegacyRange = value is >= 1 and <= int.MaxValue;
-            if (!dwgHandle && !fitsLegacyRange)
+            if (!wideKey && !fitsLegacyRange)
             {
                 throw _reader.Fail($"class-66 value {value} is outside 1..{int.MaxValue}");
             }
 
-            bool wideHandle = dwgHandle && !(legacyFlags && fitsLegacyRange);
-            return SingleProperty(key, wideHandle ? 15 : 2, value.ToString(CultureInfo.InvariantCulture), wideHandle ? value : null);
+            bool wide = !(legacyFlags && fitsLegacyRange);
+            return SingleProperty(key, wide ? 15 : 2, value.ToString(CultureInfo.InvariantCulture), wide ? value : null);
         }
 
         // Class 70 stores a string value in the name field, followed by its key and flags.
@@ -1082,6 +1142,20 @@ internal static class HierarchyParser
             _reader.ReadInt64();
             _reader.ReadInt64();
             for (int i = 0; i < 4; i++) _reader.SkipString();
+            return Dropped;
+        }
+
+        // Class 180: [str name][i32 0][i32 0] PAD8 [16 bytes]. The values have no known meaning, so they are dropped.
+        private object ReadClass180()
+        {
+            _reader.SkipString();
+            if (_reader.ReadInt32() != 0 || _reader.ReadInt32() != 0)
+            {
+                throw _reader.Fail("unsupported class-180 header");
+            }
+
+            _reader.ReadInt64();
+            _reader.ReadInt64();
             return Dropped;
         }
 
