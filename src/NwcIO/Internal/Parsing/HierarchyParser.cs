@@ -249,7 +249,8 @@ internal static class HierarchyParser
         }
 
         return name.SequenceEqual("LcNwcLoaderPlugin:lclddwg"u8) || name.SequenceEqual("LcNwcLoaderPlugin:lcldrvm"u8)
-            || name.SequenceEqual("LcNwcLoaderPlugin:lcldvue"u8) || IsNameWithPrefix(name, "lcodp"u8);
+            || name.SequenceEqual("LcNwcLoaderPlugin:lcldvue"u8) || name.SequenceEqual("LcNwcLoaderPlugin:lcldrevit"u8)
+            || IsNameWithPrefix(name, "lcodp"u8);
     }
 
     // Any loader name. This only tells where a partition's metadata starts; the string itself is not interpreted.
