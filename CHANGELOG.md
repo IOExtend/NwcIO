@@ -6,6 +6,7 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 
 ### Added
 
+- `NwcTransform.CopyMatrixTo(Span<double>)` writes the same affine matrix as `ToMatrix4x4()` into a caller-provided buffer without allocating an array.
 - `NwcReaderOptions.OnMeshPlacement` streams placed meshes with their leaf ids and document unit on DbCache models with a hierarchy and fragments. The returned document keeps the tree and properties without storing the placements. Set `RetainPlacementNormals = false` to omit normals on streamed meshes.
 - `NwcReaderOptions.PlacementScratchDirectory` lets `OnMeshPlacement` keep geometry records in a temporary file and decode them on demand instead of holding every decoded record in memory. `PlacementCacheBytes` sets the budget for reused records (default: 64 MiB). The default without a directory is unchanged (#368).
 

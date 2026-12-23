@@ -39,7 +39,7 @@ public sealed class NwcTransform
     public bool IsUniform => Matrix is null;
 
     /// <summary>
-    /// Computes or retrieves the 4x4 affine transformation matrix in row-major order. The upper 3x3 block is
+    /// Returns a new array containing the 4x4 affine transformation matrix in row-major order. The upper 3x3 block is
     /// <see cref="Scale"/>·R, where R is the rotation matrix of <see cref="Rotation"/> (entries shown as R),
     /// or <see cref="Matrix"/> if specified:
     /// <code>
@@ -51,9 +51,28 @@ public sealed class NwcTransform
     /// </summary>
     public double[] ToMatrix4x4()
     {
+        var result = new double[16];
+        CopyMatrixTo(result);
+        return result;
+    }
+
+    /// <summary>
+    /// Writes the same row-major affine transform as <see cref="ToMatrix4x4"/> to a caller-provided span.
+    /// Elements after the first 16 are left unchanged.
+    /// </summary>
+    /// <param name="destination">The span to write to, with room for at least 16 doubles.</param>
+    /// <exception cref="ArgumentException"><paramref name="destination"/> has fewer than 16 elements.</exception>
+    public void CopyMatrixTo(Span<double> destination)
+    {
+        if (destination.Length < 16)
+        {
+            throw new ArgumentException("The destination must hold at least 16 doubles.", nameof(destination));
+        }
+
         if (Matrix is { Length: 16 } m)
         {
-            return (double[])m.Clone();
+            m.AsSpan().CopyTo(destination);
+            return;
         }
 
         // The formulas below assume a unit quaternion; a non-unit Rotation must not
@@ -75,12 +94,21 @@ public sealed class NwcTransform
         double wz = w * z;
         double s = Scale;
 
-        return
-        [
-            s * (1.0 - 2.0 * (yy + zz)), s * (2.0 * (xy + wz)),       s * (2.0 * (xz - wy)),       0.0,
-            s * (2.0 * (xy - wz)),       s * (1.0 - 2.0 * (xx + zz)), s * (2.0 * (yz + wx)),       0.0,
-            s * (2.0 * (xz + wy)),       s * (2.0 * (yz - wx)),       s * (1.0 - 2.0 * (xx + yy)), 0.0,
-            Translation.X,         Translation.Y,         Translation.Z,         1.0,
-        ];
+        destination[0] = s * (1.0 - 2.0 * (yy + zz));
+        destination[1] = s * (2.0 * (xy + wz));
+        destination[2] = s * (2.0 * (xz - wy));
+        destination[3] = 0.0;
+        destination[4] = s * (2.0 * (xy - wz));
+        destination[5] = s * (1.0 - 2.0 * (xx + zz));
+        destination[6] = s * (2.0 * (yz + wx));
+        destination[7] = 0.0;
+        destination[8] = s * (2.0 * (xz + wy));
+        destination[9] = s * (2.0 * (yz - wx));
+        destination[10] = s * (1.0 - 2.0 * (xx + yy));
+        destination[11] = 0.0;
+        destination[12] = Translation.X;
+        destination[13] = Translation.Y;
+        destination[14] = Translation.Z;
+        destination[15] = 1.0;
     }
 }
