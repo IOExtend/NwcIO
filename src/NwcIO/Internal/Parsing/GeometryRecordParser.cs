@@ -239,7 +239,7 @@ internal static class GeometryRecordParser
                 throw Fail("normal palette size is out of range", at);
             }
 
-            if (retainNormals)
+            if (retainNormals && cls != 96)
             {
                 int[] raw = DecodePacked(record, ref pos, 3 * pal, normalBits);
                 var palette = new Vector3d[pal];
@@ -297,8 +297,7 @@ internal static class GeometryRecordParser
         bool invalidSlots = cls switch
         {
             94 => compact ? hasUv || hasNormals || hasColour : !hasNormals,
-            95 => hasUv,
-            _ => hasUv || hasNormals,
+            _ => hasUv, // Packed lines and points allow normals but no UVs.
         };
         if (invalidSlots)
         {

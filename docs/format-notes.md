@@ -149,7 +149,7 @@ In Revit NWC caches this is a single zlib stream holding a tree in preorder. Eac
 Each record is a strict grammar that ends exactly at its TOC length, except a class-181 record, whose body is not read (see below). `int` is a little-endian `int32`; every pad byte and unused packed bit is 0.
 
 ```text
-RECORD := [100][cls] V UVSLOT NSLOT CSLOT (P SFIELD? | [0] for points) pad8
+RECORD := [100][cls] V UVSLOT NSLOT CSLOT (P SFIELD? | [0 or 1] for points) pad8
 V      := [101][60][p1][p2][p2 x f32 xyz] VMAP?      (npos = p2/3; VMAP iff p1 != npos)
         | [101][60][-p1] QV                           (quantised positions)
 QV     := [f32 precision][3 x f32 min][3 x f32 max][3 x u8 widths] pad4 [m]
@@ -165,7 +165,7 @@ UVBODY := [p1][fc][fc x f32] TOKENS(p1, fc/2)?        (raw; tokens iff fc/2 != p
 ```
 
 - **Colour palette**: entries are `[A=0xFF][B][G][R]` (a little-endian `uint32` `0xRRGGBBAA`). Evidence: a level's line colour equals its type's colour parameter (a Revit colour int, red in the low byte) in 218 of 218 level lines that are not black; the 95 whose colour tells the orders apart all match this order. A line record can carry several colours, per vertex.
-- **Class**: `94` triangles, `95` lines, `96` points, `103` text, `104` disks, `105` cylinder sides, `181` point-cloud voxel reference (below). Class 94 requires normals and allows UVs. Class 95 allows normals. Class 96 requires both slots to be null. The colour slot is optional (`.nwd` files saved by Navisworks 2026 have triangle records with one and line records without one): a triangle record's colours are read for length and dropped, and a line record without colours falls back to its material colour. Object ids run 100, 101, then 102, 103 over the slots present.
+- **Class**: `94` triangles, `95` lines, `96` points, `103` text, `104` disks, `105` cylinder sides, `181` point-cloud voxel reference (below). Class 94 requires normals and allows UVs. Packed lines and points (classes 95 and 96) allow normals and require a null UV slot. The reader validates point normals and discards them. The colour slot is optional (`.nwd` files saved by Navisworks 2026 have triangle records with one and line records without one): a triangle record's colours are read for length and dropped, and a line record without colours falls back to its material colour. Object ids run 100, 101, then 102, 103 over the slots present.
 - **`p1` is the render-vertex count**, not the position count. `p2/3` positions are stored; `VMAP` maps each render vertex to a position and is the identity when absent.
 - **Quantised positions** (negative first count): `m` points follow as `PACKED` codes `[x bits][y bits][z bits]` per point, with widths of 0 to 32 bits per axis. For an axis with extent `e = max - min`, the step is `e / trunc(e / precision)`. With width 1 the step is `e`, and with width 0 every point takes the minimum. A code `q` decodes to `min + q × step` in single precision. For a nonzero extent, codes beyond the last step are invalid. A zero extent decodes to the minimum at any width. The packed codes and the precision are documented by an independent open-source reader; no Navisworks file that NwcIO was checked against stores them. The compact encoding (§2.5) never uses them.
 - **PACKED(count, w)**: bit `j` of the stream is bit `31 - j%32` of little-endian word `j/32`; value `k` occupies bits `k*w` to `k*w+w-1`, most significant first.
