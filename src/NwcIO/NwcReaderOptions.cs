@@ -4,6 +4,8 @@ namespace NwcIO;
 public sealed class NwcReaderOptions
 {
     private int _maxExpandedPropertyReferences = Internal.Parsing.HierarchyParser.DefaultMaxExpandedPropertyReferences;
+    private string? _placementScratchDirectory;
+    private long _placementCacheBytes = 64L * 1024 * 1024;
 
     public static NwcReaderOptions Default { get; } = new();
 
@@ -46,6 +48,49 @@ public sealed class NwcReaderOptions
     /// <summary>Keep vertex normals on meshes delivered to <see cref="OnMeshPlacement"/> (default: true).
     /// False still validates the normal data but leaves <see cref="Model.NwcMesh.Normals"/> null.</summary>
     public bool RetainPlacementNormals { get; set; } = true;
+
+    /// <summary>
+    /// An existing directory for a temporary copy of the geometry records while <see cref="OnMeshPlacement"/> streams them
+    /// (default: null, which keeps every decoded record in memory). Placements then decode their record from that file on demand.
+    /// Ignored when the reader does not call <see cref="OnMeshPlacement"/>.
+    /// </summary>
+    /// <remarks>
+    /// This trades disk I/O and repeated decoding for memory. The file holds unencrypted model geometry and can reach the inflated size
+    /// of the geometry records. It is deleted before the scene tree is built and when opening fails or is cancelled, but a process that
+    /// is killed can leave it behind on Unix. File errors such as a full disk are thrown as <see cref="IOException"/> or
+    /// <see cref="UnauthorizedAccessException"/>. The file is read and written synchronously, also by <c>OpenAsync</c>.
+    /// Meshes that share a record do not always share its arrays; compare <see cref="Model.NwcMesh.GeometryIndex"/> instead.
+    /// Combine this with <see cref="KeepStreamCatalog"/> set to false, or the stream payloads stay in memory.
+    /// </remarks>
+    /// <exception cref="ArgumentException">The assigned value is empty or white space.</exception>
+    public string? PlacementScratchDirectory
+    {
+        get => _placementScratchDirectory;
+        set
+        {
+            if (value is not null)
+            {
+                ArgumentException.ThrowIfNullOrWhiteSpace(value);
+            }
+
+            _placementScratchDirectory = value;
+        }
+    }
+
+    /// <summary>
+    /// Approximate budget for decoded records kept for reuse with <see cref="PlacementScratchDirectory"/> (default: 64 MiB).
+    /// The most recent record is kept even when it is larger, so zero keeps one record.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">The assigned value is negative.</exception>
+    public long PlacementCacheBytes
+    {
+        get => _placementCacheBytes;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            _placementCacheBytes = value;
+        }
+    }
 
     /// <summary>Extract materials, RGBA colors, and surface parameters (default: true).</summary>
     public bool ReadMaterials { get; set; } = true;

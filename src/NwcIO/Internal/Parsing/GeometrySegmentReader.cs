@@ -16,14 +16,15 @@ internal static class GeometrySegmentReader
         => ReadAsync(chunks, toc, default).GetSynchronousResult().Records;
 
     /// <param name="formatVersion">The container's format version, which selects raw array widths; null for current files.</param>
+    /// <param name="scratch">Receives the validated records instead of the result, which is then empty. Not for compact stores.</param>
     public static async ValueTask<(GeometryRecord[] Records, bool Compact)> ReadAsync(
         IReadOnlyList<LcRawStream> chunks, LcRawStream toc, CancellationToken cancellationToken, bool allowCompact = false,
-        int? formatVersion = null, bool retainNormals = true)
+        int? formatVersion = null, bool retainNormals = true, GeometryScratch? scratch = null)
     {
         var (lengths, compact, canBeCompact) = ReadToc(chunks, await toc.GetDataAsync().ConfigureAwait(false), allowCompact);
 
         // 16 wins when both widths parse: a file without palettes, or a palette valid under both (docs/format-notes.md §2.6).
-        var wide = await TryParseAll(chunks, lengths, 16, compact, GeometryLayout.Packed, formatVersion, retainNormals, cancellationToken)
+        var wide = await TryParseAll(chunks, lengths, 16, compact, GeometryLayout.Packed, formatVersion, retainNormals, scratch, cancellationToken)
             .ConfigureAwait(false);
         if (wide.Records is not null)
         {
@@ -35,7 +36,7 @@ internal static class GeometrySegmentReader
             throw Record(lengths, wide.FailedAt, wide.Error!);
         }
 
-        var narrow = await TryParseAll(chunks, lengths, 8, compact: false, GeometryLayout.Packed, formatVersion, retainNormals, cancellationToken)
+        var narrow = await TryParseAll(chunks, lengths, 8, compact: false, GeometryLayout.Packed, formatVersion, retainNormals, scratch, cancellationToken)
             .ConfigureAwait(false);
         if (narrow.Records is not null)
         {
@@ -46,7 +47,7 @@ internal static class GeometrySegmentReader
         // Prefer normal decoding when both layouts fit; only geometry-only caches may try the compact layout.
         if (canBeCompact)
         {
-            var fallback = await TryParseAll(chunks, lengths, 16, compact: true, GeometryLayout.Packed, formatVersion, retainNormals, cancellationToken)
+            var fallback = await TryParseAll(chunks, lengths, 16, compact: true, GeometryLayout.Packed, formatVersion, retainNormals, scratch, cancellationToken)
                 .ConfigureAwait(false);
             if (fallback.Records is not null)
             {
@@ -55,7 +56,7 @@ internal static class GeometrySegmentReader
         }
 
         // A store without compression writes plain arrays; it is tried last, so a store that parses packed stays packed.
-        var raw = await TryParseAll(chunks, lengths, 16, compact: false, GeometryLayout.Raw, formatVersion, retainNormals, cancellationToken)
+        var raw = await TryParseAll(chunks, lengths, 16, compact: false, GeometryLayout.Raw, formatVersion, retainNormals, scratch, cancellationToken)
             .ConfigureAwait(false);
         if (raw.Records is not null)
         {
@@ -147,23 +148,35 @@ internal static class GeometrySegmentReader
     // A record inside one chunk stays a slice of it; a crossing record is copied once. Stop at the first invalid record.
     private static async ValueTask<(GeometryRecord[]? Records, int FailedAt, InvalidDataException? Error)> TryParseAll(
         IReadOnlyList<LcRawStream> chunks, int[] lengths, int normalBits, bool compact, GeometryLayout layout, int? formatVersion,
-        bool retainNormals, CancellationToken cancellationToken)
+        bool retainNormals, GeometryScratch? scratch, CancellationToken cancellationToken)
     {
-        var result = new GeometryRecord[lengths.Length];
+        var result = scratch is null ? new GeometryRecord[lengths.Length] : [];
+        scratch?.Begin(normalBits, layout);
         var reader = new GeometryChunkReader(chunks);
         for (int k = 0; k < lengths.Length; k++)
         {
             var record = await reader.ReadAsync(lengths[k], cancellationToken).ConfigureAwait(false);
+            GeometryRecord decoded;
             try
             {
-                result[k] = GeometryRecordParser.Parse(record.AsSpan(), normalBits, compact, layout, formatVersion, retainNormals);
+                decoded = GeometryRecordParser.Parse(record.AsSpan(), normalBits, compact, layout, formatVersion, retainNormals);
             }
             catch (InvalidDataException ex)
             {
                 return (null, k, ex);
             }
+
+            if (scratch is null)
+            {
+                result[k] = decoded;
+            }
+            else
+            {
+                scratch.Write(decoded, record);
+            }
         }
 
+        scratch?.Flush();
         return (result, -1, null);
     }
 
