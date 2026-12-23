@@ -25,6 +25,10 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 - Read class-97 appearance attributes and class-180 attributes in NWD partition property streams. Neither adds node properties (#310).
 - Read `.nwc` files whose fragment appearances or class-200 materials use shared material index 1, instead of rejecting the index as `back-reference to unknown id`.
 
+### Performance
+
+- Avoid allocating unused child, property, hyperlink and mesh lists when reading large scene trees.
+
 ## [0.22.0] - 2026-12-19
 
 ### Changed
