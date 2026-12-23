@@ -202,10 +202,11 @@ public class PartitionPropsTests
             {
                 Data = null!,
                 DeferredLength = payload.Length,
-                ReadPayload = () =>
+                ReadPayload = destination =>
                 {
                     reads[index]++;
-                    return ValueTask.FromResult(payload);
+                    payload.AsMemory().CopyTo(destination);
+                    return ValueTask.CompletedTask;
                 },
             };
         }

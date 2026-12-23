@@ -325,7 +325,7 @@ internal static class NwcContainerReader
                 {
                     DeferredLength = length,
                     VerifiedPrefixKind = StreamClassifier.ClassifyPrefix(prefix.AsSpan(0, Math.Min(length, prefix.Length)), length),
-                    ReadPayload = () => ReadPayload(source, offset, compressedLength, length),
+                    ReadPayload = destination => ReadPayload(source, offset, compressedLength, destination),
                     RequiresAsyncRead = source.Asynchronous,
                 }
                 : stream with { Data = payload };
@@ -466,24 +466,22 @@ internal static class NwcContainerReader
         return Vector128.Sum(low + high);
     }
 
-    private static async ValueTask<byte[]> ReadPayload(BufferedInput source, long offset, long compressedLength, int length)
+    private static async ValueTask ReadPayload(BufferedInput source, long offset, long compressedLength, Memory<byte> payload)
     {
         var feed = new InflateFeed(source, offset, end: offset + compressedLength);
         using var zlib = new ZLibStream(feed, CompressionMode.Decompress);
-        var payload = GC.AllocateUninitializedArray<byte>(length);
         await ReadPayload(zlib, payload, source, offset).ConfigureAwait(false);
-        return payload;
     }
 
-    private static async ValueTask ReadPayload(ZLibStream zlib, byte[] payload, BufferedInput source, long offset)
+    private static async ValueTask ReadPayload(ZLibStream zlib, Memory<byte> payload, BufferedInput source, long offset)
     {
         for (int pos = 0; pos < payload.Length;)
         {
             source.CheckCancellation();
             int count = Math.Min(64 * 1024, payload.Length - pos);
             int read = source.Asynchronous
-                ? await zlib.ReadAtLeastAsync(payload.AsMemory(pos, count), count, throwOnEndOfStream: false, source.Token).ConfigureAwait(false)
-                : zlib.ReadAtLeast(payload.AsSpan(pos, count), count, throwOnEndOfStream: false);
+                ? await zlib.ReadAtLeastAsync(payload.Slice(pos, count), count, throwOnEndOfStream: false, source.Token).ConfigureAwait(false)
+                : zlib.ReadAtLeast(payload.Span.Slice(pos, count), count, throwOnEndOfStream: false);
             if (read != count)
             {
                 throw new InvalidDataException($"Zlib stream at offset {offset} changed after scanning.");
