@@ -57,10 +57,8 @@ internal static class FragmentParser
     public static bool Check(byte[] data, SharedNodeTable? sharedNodes, bool readTextures, int? formatVersion)
         => ReadWithFallback(data, RereadableClasses, sharedNodes, readTextures, formatVersion, (parser, legacyTrailers) =>
         {
-            foreach (var _ in parser.Enumerate(HasPaddedCount(data)))
-            {
-            }
-
+            // Counting reads the stream to its end.
+            _ = parser.Enumerate(HasPaddedCount(data)).Count();
             return legacyTrailers;
         });
 

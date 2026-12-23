@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using NwcIO.Internal.Parsing;
 using NwcIO.Model;
 using Xunit;
@@ -142,7 +141,7 @@ public class FragmentParserTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void ObjectReader_KeepsNoRereadableBodyAndEqualBodiesOnce(bool compact)
+    public void ObjectReader_ReadsRereadableBodiesAgainAndKeepsEqualBodiesOnce(bool compact)
     {
         var w = new LcGraphWriter();
         int first = w.New(14);
@@ -154,19 +153,15 @@ public class FragmentParserTests
         w.Ref(first).Ref(second).Ref(second + 1);
         var reader = new LcObjectReader(w.ToArray(), "Test", rereadableClasses: compact ? [14] : null);
 
-        var body = ReadWeak(reader);
-        object a = Next(reader)!, b = Next(reader)!;
-        GC.Collect();
+        object body = Next(reader)!, a = Next(reader)!, b = Next(reader)!;
+        object again = Next(reader)!;
 
-        Assert.Equal(!compact, body.IsAlive);
-        Assert.Equal("5", Next(reader));
+        Assert.Equal("5", again);
+        Assert.Equal(compact, !ReferenceEquals(body, again));
         Assert.Same(a, Next(reader));
         Assert.Same(compact ? a : b, Next(reader));
         reader.ReadEnd();
     }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static WeakReference ReadWeak(LcObjectReader reader) => new(Next(reader));
 
     private static object? Next(LcObjectReader reader) => reader.ReadPointer([14, 55], _ => new string((char)('0' + reader.ReadInt32()), 1));
 
