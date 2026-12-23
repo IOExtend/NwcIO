@@ -248,6 +248,12 @@ internal static class HierarchyParser
             return false;
         }
 
+        if (name.SequenceEqual("nwexportdbx"u8) || name.SequenceEqual("nwexportrevit"u8)
+            || name.SequenceEqual("LcNwcLoaderPlugin:lcldskp"u8))
+        {
+            return true;
+        }
+
         return name.SequenceEqual("LcNwcLoaderPlugin:lclddwg"u8) || name.SequenceEqual("LcNwcLoaderPlugin:lcldrvm"u8)
             || name.SequenceEqual("LcNwcLoaderPlugin:lcldvue"u8) || IsNameWithPrefix(name, "lcodp"u8);
     }
