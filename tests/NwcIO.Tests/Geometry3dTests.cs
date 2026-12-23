@@ -186,7 +186,37 @@ public class Geometry3dTests
         var t = new NwcTransform { Id = 1, Translation = new(1, 2, 3), Rotation = new(0, 0, h, h), Scale = scale };
         double[] expected = [0, scale, 0, 0, -scale, 0, 0, 0, 0, 0, scale, 0, 1, 2, 3, 1];
         double[] m = t.ToMatrix4x4();
-        for (int i = 0; i < 16; i++) Assert.Equal(expected[i], m[i], 12);
+        Span<double> destination = stackalloc double[16];
+        t.CopyMatrixTo(destination);
+        for (int i = 0; i < 16; i++)
+        {
+            Assert.Equal(expected[i], m[i], 12);
+            Assert.Equal(expected[i], destination[i], 12);
+        }
+    }
+
+    [Fact]
+    public void CopyMatrixTo_ExplicitAffine_WritesOnlyFirstSixteenElements()
+    {
+        double[] affine = [1, 0.25, 0, 0, 0, 2, 0, 0, 0, 0, 3, 0, 4, 5, 6, 1];
+        var transform = new NwcTransform { Id = 1, Matrix = affine };
+        Span<double> destination = stackalloc double[17];
+        destination[16] = -1;
+        transform.CopyMatrixTo(destination);
+
+        Assert.Equal(affine, destination[..16].ToArray());
+        Assert.Equal(-1, destination[16]);
+    }
+
+    [Fact]
+    public void CopyMatrixTo_ShortDestination_ThrowsWithoutWriting()
+    {
+        var transform = new NwcTransform { Id = 1 };
+        var destination = new double[15];
+        Array.Fill(destination, -1.0);
+
+        Assert.Throws<ArgumentException>("destination", () => transform.CopyMatrixTo(destination));
+        Assert.All(destination, value => Assert.Equal(-1.0, value));
     }
 
     [Fact]
