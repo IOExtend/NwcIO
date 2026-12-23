@@ -330,12 +330,13 @@ internal static class HierarchyParser
         return Expand(top, rootName, total, includeProperties, guids);
     }
 
-    // Streaming needs only the expanded leaf ids and inherited names. Do not copy properties or retain the stored DAG.
+    // Streaming needs only the expanded leaf ids and inherited names. Validate property bodies without materializing their values.
     // Null marks a non-leaf (including the synthetic root); an unnamed leaf has the empty string.
     internal static string?[] ReadLeafMaterials(byte[] data, int guidCount, Func<IReadOnlyList<byte[]>?> partitionProps,
         int maxExpandedPropertyReferences, SharedNodeTable? sharedNodes, CancellationToken cancellationToken)
     {
-        var (top, total) = ReadStored(data, guidCount, partitionProps, maxExpandedPropertyReferences, sharedNodes);
+        var (top, total) = ReadStored(data, guidCount, partitionProps, maxExpandedPropertyReferences, sharedNodes,
+            materializeProperties: false);
         var leaves = new string?[total];
         int id = 0;
         Visit(top, "");
@@ -358,7 +359,7 @@ internal static class HierarchyParser
     }
 
     private static (Node[] Top, long Total) ReadStored(byte[] data, int guidCount, Func<IReadOnlyList<byte[]>?>? partitionProps,
-        int maxExpandedPropertyReferences, SharedNodeTable? sharedNodes)
+        int maxExpandedPropertyReferences, SharedNodeTable? sharedNodes, bool materializeProperties = true)
     {
         bool withoutPropertyCounts = false;
         if (data.Length >= 4 * sizeof(int)
@@ -375,7 +376,7 @@ internal static class HierarchyParser
         }
 
         return new Parser(new LcObjectReader(data, Segment), guidCount, partitionProps ?? (() => null),
-            maxExpandedPropertyReferences, sharedNodes).ReadStream(withoutPropertyCounts);
+            maxExpandedPropertyReferences, sharedNodes, materializeProperties).ReadStream(withoutPropertyCounts);
     }
 
     /// <summary>Reads a class-185 body (material JSON with embedded files, docs/format-notes.md §2.2), which the fragments stream holds too.</summary>
@@ -595,12 +596,17 @@ internal static class HierarchyParser
     // A class-31 object: its material name.
     private sealed record Material(string? Name);
 
+    // Keep a tab's record count on its pointer, including for later references to the same tab.
+    private readonly record struct PropertyTabCount(int Records);
+    private static readonly object SinglePropertyCount = new PropertyTabCount(1);
+
     private sealed class Parser
     {
         private readonly LcObjectReader _reader;
         private readonly int _guidCount;
         private readonly int _maxExpandedPropertyReferences;
         private readonly SharedNodeTable? _sharedNodes;
+        private readonly bool _materializeProperties;
 
         // Null in a parser of one LcOaPartitionProps stream, which holds roots and no nodes.
         private readonly Func<IReadOnlyList<byte[]>?>? _partitionProps;
@@ -612,12 +618,14 @@ internal static class HierarchyParser
         private Continuation _continuation;
 
         public Parser(LcObjectReader reader, int guidCount, Func<IReadOnlyList<byte[]>?>? partitionProps,
-            int maxExpandedPropertyReferences = DefaultMaxExpandedPropertyReferences, SharedNodeTable? sharedNodes = null)
+            int maxExpandedPropertyReferences = DefaultMaxExpandedPropertyReferences, SharedNodeTable? sharedNodes = null,
+            bool materializeProperties = true)
         {
             _reader = reader;
             _guidCount = guidCount;
             _maxExpandedPropertyReferences = maxExpandedPropertyReferences;
             _sharedNodes = sharedNodes;
+            _materializeProperties = materializeProperties;
             _partitionProps = partitionProps;
             _readBody = ReadBody;
         }
@@ -632,7 +640,7 @@ internal static class HierarchyParser
                 rootCounts[i] = _reader.ReadCount(0);
             }
 
-            _roots = new PartitionRoots(_reader, rootCounts, _partitionProps!);
+            _roots = new PartitionRoots(_reader, rootCounts, _partitionProps!, _materializeProperties);
             _reader.ReadImplicitRoot();
             var top = ReadNodes(_roots.TopClasses, "top-level node", topLevel: true);
             var (total, _, _) = Measure(top, 0);
@@ -733,6 +741,9 @@ internal static class HierarchyParser
                 // A null slot takes the next LcOaPartitionProps root (docs/format-notes.md §2.2.1); a stored node is read once, so a shared one takes its roots once.
                 switch (_reader.ReadPointer(AttributeClasses, _readBody) ?? _roots!.Take())
                 {
+                    case PropertyTabCount count:
+                        ownProperties = checked(ownProperties + count.Records + 1);
+                        break;
                     case NwcPropertyTab tab:
                         (tabs ??= []).Add(tab);
 
@@ -1043,35 +1054,22 @@ internal static class HierarchyParser
         }
 
         // Class 86 (docs/format-notes.md §2.2): [str name][ptr username][i32 flags][i32 n] n x ([ptr key][i32 type][value]); one record per item.
-        private NwcPropertyTab ReadPropertyTab()
+        private object ReadPropertyTab()
         {
-            string? name = _reader.ReadString();
+            string? name = ReadPropertyString();
             var username = ReadUsername("class-86 tab username");
             _reader.ReadInt32();
             string tab = name ?? username.Display ?? "";
 
             // An item is at least a back-referenced key and the type; the list grows as items are read, not from the count.
             int count = _reader.ReadCount(12);
-            var records = new List<NwcPropertyRecord>();
+            List<NwcPropertyRecord>? records = _materializeProperties ? [] : null;
             for (int i = 0; i < count; i++)
             {
                 var key = ReadUsername("class-86 property key");
                 int type = _reader.ReadInt32();
-                long? wideInteger = type == 15 ? _reader.ReadInt64() : null;
-                string? value = type switch
-                {
-                    0 => null,
-                    1 or 6 or 7 or 10 or 11 => _reader.ReadDouble().ToString(CultureInfo.InvariantCulture),
-                    2 or 3 => _reader.ReadInt32().ToString(CultureInfo.InvariantCulture),
-                    4 or 9 => _reader.ReadString(),
-                    5 => FormatUnixSeconds(_reader.ReadInt64()),
-                    8 => ReadUsername("class-86 type-8 value").Display,
-                    12 => string.Create(CultureInfo.InvariantCulture, $"({_reader.ReadDouble()}, {_reader.ReadDouble()}, {_reader.ReadDouble()})"),
-                    13 => string.Create(CultureInfo.InvariantCulture, $"({_reader.ReadDouble()}, {_reader.ReadDouble()})"),
-                    15 => wideInteger?.ToString(CultureInfo.InvariantCulture),
-                    _ => throw _reader.Fail($"property value type {type} is unknown"),
-                };
-                records.Add(new NwcPropertyRecord
+                string? value = ReadPropertyValue(type, out long? wideInteger);
+                records?.Add(new NwcPropertyRecord
                 {
                     FirstInt = key.Id,
                     Tag = 52,
@@ -1085,12 +1083,60 @@ internal static class HierarchyParser
                 });
             }
 
+            if (records is null) return new PropertyTabCount(count);
             return new NwcPropertyTab { Name = tab, InternalName = username.Internal, Properties = records };
+        }
+
+        // Both passes consume and validate the same value encoding; only the full tree needs formatted values.
+        private string? ReadPropertyValue(int type, out long? wideInteger)
+        {
+            wideInteger = null;
+            switch (type)
+            {
+                case 0:
+                    return null;
+                case 1 or 6 or 7 or 10 or 11:
+                    double number = _reader.ReadDouble();
+                    return _materializeProperties ? number.ToString(CultureInfo.InvariantCulture) : null;
+                case 2 or 3:
+                    int integer = _reader.ReadInt32();
+                    return _materializeProperties ? integer.ToString(CultureInfo.InvariantCulture) : null;
+                case 4 or 9:
+                    return ReadPropertyString();
+                case 5:
+                    long seconds = _reader.ReadInt64();
+                    return _materializeProperties ? FormatUnixSeconds(seconds) : null;
+                case 8:
+                    return ReadUsername("class-86 type-8 value").Display;
+                case 12 or 13:
+                    double x = _reader.ReadDouble(), y = _reader.ReadDouble();
+                    if (type == 12)
+                    {
+                        double z = _reader.ReadDouble();
+                        return _materializeProperties ? string.Create(CultureInfo.InvariantCulture, $"({x}, {y}, {z})") : null;
+                    }
+
+                    return _materializeProperties ? string.Create(CultureInfo.InvariantCulture, $"({x}, {y})") : null;
+                case 15:
+                    long value = _reader.ReadInt64();
+                    wideInteger = value;
+                    return _materializeProperties ? value.ToString(CultureInfo.InvariantCulture) : null;
+                default:
+                    throw _reader.Fail($"property value type {type} is unknown");
+            }
+        }
+
+        // Only for strings whose contents and nullness are not needed for validation.
+        private string? ReadPropertyString()
+        {
+            if (_materializeProperties) return _reader.ReadString();
+            _reader.SkipString();
+            return null;
         }
 
         // Class 66 (docs/format-notes.md §2.2.1): [str name = null][ptr 52 key][i32 flags] PAD8 [i64 value in 1..2^31-1],
         // a one-property tab named by its key.
-        private NwcPropertyTab ReadElementId()
+        private object ReadElementId()
         {
             if (_reader.ReadString() is not null)
             {
@@ -1115,26 +1161,28 @@ internal static class HierarchyParser
                 throw _reader.Fail($"class-66 value {value} is outside 1..{int.MaxValue}");
             }
 
+            if (!_materializeProperties) return SinglePropertyCount;
             bool wide = !(legacyFlags && fitsLegacyRange);
             return SingleProperty(key, wide ? 15 : 2, value.ToString(CultureInfo.InvariantCulture), wide ? value : null);
         }
 
         // Class 70 stores a string value in the name field, followed by its key and flags.
-        private NwcPropertyTab ReadStringProperty()
+        private object ReadStringProperty()
         {
-            string? value = _reader.ReadString();
+            string? value = ReadPropertyString();
             var key = ReadUsername();
             _reader.ReadInt32();
-            return SingleProperty(key, 4, value);
+            return _materializeProperties ? SingleProperty(key, 4, value) : SinglePropertyCount;
         }
 
         // Class 76 keeps its optional label and its text value in separate strings.
-        private NwcPropertyTab ReadTextProperty()
+        private object ReadTextProperty()
         {
-            string? label = _reader.ReadString();
+            string? label = ReadPropertyString();
             var key = ReadUsername();
             _reader.ReadInt32();
-            return SingleProperty(key, 4, _reader.ReadString(), label: label);
+            string? value = ReadPropertyString();
+            return _materializeProperties ? SingleProperty(key, 4, value, label: label) : SinglePropertyCount;
         }
 
         // Class 92 publish metadata has four strings on each side of the aligned timestamps.
@@ -1169,7 +1217,7 @@ internal static class HierarchyParser
         }
 
         // Legacy class 98: an unnamed attribute with one named group of vectors (8) and points (9).
-        private NwcPropertyTab ReadPlaneProperty()
+        private object ReadPlaneProperty()
         {
             int id = _reader.Next - 1;
             if (_reader.ReadString() is not null || !_reader.NextWordsAre([0, 0, 1]))
@@ -1182,7 +1230,7 @@ internal static class HierarchyParser
             _reader.ReadInt32();
             string tab = _reader.ReadString() ?? throw _reader.Fail("class-98 group name is null");
             int count = _reader.ReadCount(32);
-            var records = new List<NwcPropertyRecord>();
+            List<NwcPropertyRecord>? records = _materializeProperties ? [] : null;
             for (int i = 0; i < count; i++)
             {
                 string name = _reader.ReadString() ?? throw _reader.Fail("class-98 field name is null");
@@ -1197,7 +1245,7 @@ internal static class HierarchyParser
                     throw _reader.Fail("class-98 coordinates are not finite");
                 }
 
-                records.Add(new NwcPropertyRecord
+                records?.Add(new NwcPropertyRecord
                 {
                     FirstInt = id,
                     Tag = 98,
@@ -1208,6 +1256,7 @@ internal static class HierarchyParser
                 });
             }
 
+            if (records is null) return new PropertyTabCount(count);
             return new NwcPropertyTab { Name = tab, Properties = records };
         }
 
@@ -1501,6 +1550,7 @@ internal static class HierarchyParser
         private readonly LcObjectReader _hierarchy;
         private readonly int[] _counts;
         private readonly Func<IReadOnlyList<byte[]>?> _source;
+        private readonly bool _materializeProperties;
         private IReadOnlyList<byte[]> _streams = [];
         private long _unread;
         private bool _checked;
@@ -1511,11 +1561,12 @@ internal static class HierarchyParser
         private int _taken;
         private Parser? _current;
 
-        public PartitionRoots(LcObjectReader hierarchy, int[] counts, Func<IReadOnlyList<byte[]>?> source)
+        public PartitionRoots(LcObjectReader hierarchy, int[] counts, Func<IReadOnlyList<byte[]>?> source, bool materializeProperties)
         {
             _hierarchy = hierarchy;
             _counts = counts;
             _source = source;
+            _materializeProperties = materializeProperties;
             _unread = counts.Sum(c => (long)c);
         }
 
@@ -1588,6 +1639,7 @@ internal static class HierarchyParser
             }
         }
 
-        private Parser Current() => _current ??= new Parser(new LcObjectReader(_streams[_stream], $"{PropsSegment} stream {_stream}"), 0, null);
+        private Parser Current() => _current ??= new Parser(new LcObjectReader(_streams[_stream], $"{PropsSegment} stream {_stream}"),
+            0, null, materializeProperties: _materializeProperties);
     }
 }

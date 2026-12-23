@@ -21,6 +21,11 @@ public class PartitionPropsTests
     public void Read_NullSlotsTakeTheRootsInOrder(int streams)
     {
         var (h, p) = SyntheticTree.Write(streams, Top());
+        Assert.Equal<string?>([null, null, "", ""],
+            HierarchyParser.ReadLeafMaterials(h, 0, () => p, 12, null, default).AsEnumerable());
+        var error = Assert.Throws<InvalidDataException>(() =>
+            HierarchyParser.ReadLeafMaterials(h, 0, () => p, 11, null, default));
+        Assert.Contains("property references", error.Message);
         var nodes = Read(h, p);
         var (l1, l2) = (nodes[2], nodes[3]);
         Assert.Equal([("Element", "LcRevitData_Element"), ("Type", "LcRevitData_Type"), ("Element ID", "LcRevitId")], l1.PropertyTabs.Select(t => (t.Name, t.InternalName)));
@@ -36,7 +41,10 @@ public class PartitionPropsTests
     {
         var (h, p) = SyntheticTree.Write(1, Top());
         Assert.Empty(Read(h, p, includeProperties: false)[2].PropertyTabs);
-        Assert.Throws<InvalidDataException>(() => Read(h, [p[0][..^8]], includeProperties: false));
+        byte[][] truncated = [p[0][..^8]];
+        Assert.Throws<InvalidDataException>(() => Read(h, truncated, includeProperties: false));
+        Assert.Throws<InvalidDataException>(() =>
+            HierarchyParser.ReadLeafMaterials(h, 0, () => truncated, int.MaxValue, null, default));
     }
 
     [Theory]
@@ -84,7 +92,11 @@ public class PartitionPropsTests
         props.Int(flags).Str("Some text");
         HierarchyParserTests.PropertyTab(props, 1);
 
-        var leaf = Read(HierarchyParserTests.End(hierarchy), [props.ToArray()])[2];
+        byte[] h = HierarchyParserTests.End(hierarchy);
+        byte[][] p = [props.ToArray()];
+        Assert.Equal<string?>([null, null, ""],
+            HierarchyParser.ReadLeafMaterials(h, 0, () => p, 4, null, default).AsEnumerable());
+        var leaf = Read(h, p)[2];
         Assert.Equal(2, leaf.PropertyTabs.Count);
         var text = Assert.Single(leaf.PropertyTabs[0].Properties);
         Assert.Equal((label ?? "Description", "LcText", 4, "Some text"), (text.Name, text.InternalName, text.ValueType, text.Value));
@@ -120,7 +132,14 @@ public class PartitionPropsTests
         props.Str("origin").Int(9).Double(4).Double(5).Double(6);
         HierarchyParserTests.PropertyTab(props, 1);
 
-        var leaf = Read(HierarchyParserTests.End(hierarchy), [props.ToArray()])[2];
+        byte[] h = HierarchyParserTests.End(hierarchy);
+        byte[][] p = [props.ToArray()];
+        Assert.Equal<string?>([null, null, ""],
+            HierarchyParser.ReadLeafMaterials(h, 0, () => p, 6, null, default).AsEnumerable());
+        var error = Assert.Throws<InvalidDataException>(() =>
+            HierarchyParser.ReadLeafMaterials(h, 0, () => p, 5, null, default));
+        Assert.Contains("property references", error.Message);
+        var leaf = Read(h, p)[2];
         Assert.Equal(2, leaf.PropertyTabs.Count);
         var plane = leaf.PropertyTabs[0];
         Assert.Equal("arbitrary plane", plane.Name);
@@ -245,7 +264,10 @@ public class PartitionPropsTests
             w.Int(0x01000000);
             Id66(w);
         });
-        byte[] file = SyntheticNwcFile.Build(H([2], 2), null, [], [], partitionProps: [props]);
+        byte[] h = H([2], 2);
+        Assert.Equal<string?>([null, null, ""],
+            HierarchyParser.ReadLeafMaterials(h, 0, () => [props], 4, null, default).AsEnumerable());
+        byte[] file = SyntheticNwcFile.Build(h, null, [], [], partitionProps: [props]);
 
         var leaf = NwcDocument.Open(new MemoryStream(file)).RootNode!.Children[0].Children[0];
         Assert.Equal(["LcATFIFCId", "LcRevitId"], leaf.PropertyTabs.Select(tab => tab.InternalName));

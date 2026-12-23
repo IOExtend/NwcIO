@@ -320,7 +320,10 @@ public class HierarchyParserTests
             PropertyTab(leaf, 1);
         });
 
-        var nodes = HierarchyParser.Read(End(w), "Model");
+        byte[] bytes = End(w);
+        var nodes = HierarchyParser.Read(bytes, "Model");
+        Assert.Equal<string?>([null, null, "Grey", expectedName],
+            HierarchyParser.ReadLeafMaterials(bytes, 0, () => null, 2, null, default).AsEnumerable());
         Assert.Equal("Grey", nodes[2].MaterialName);
         Assert.Equal(expectedName, nodes[3].MaterialName);
         Assert.Single(nodes[3].Properties);
@@ -1224,6 +1227,49 @@ public class HierarchyParserTests
 
         Assert.Contains("134217728 property references", message);
         Assert.InRange(allocated, 0, 16 << 20);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public void ReadLeafMaterials_SharedTabCountsEveryReference(int records)
+    {
+        var hierarchy = Begin();
+        Group(hierarchy, 2);
+        int tab = 0;
+        Leaf(hierarchy, 1, w =>
+        {
+            tab = w.Next;
+            PropertyTab(w, records);
+        });
+        Leaf(hierarchy, 1, w => w.Ref(tab));
+        byte[] data = End(hierarchy);
+
+        int limit = 2 * (records + 1);
+        Assert.Equal<string?>([null, null, "", ""],
+            HierarchyParser.ReadLeafMaterials(data, 0, () => null, limit, null, default).AsEnumerable());
+        var error = Assert.Throws<InvalidDataException>(() =>
+            HierarchyParser.ReadLeafMaterials(data, 0, () => null, limit - 1, null, default));
+        Assert.Contains("property references", error.Message);
+    }
+
+    [Fact]
+    public void ReadLeafMaterials_DiscardedStringStillRequiresValidUtf8()
+    {
+        const string value = "text value";
+        byte[] data = GroupWithLeaf(1, w =>
+        {
+            w.New(86);
+            w.Str("Tab");
+            int key = Username(w, "Key", "lcKey");
+            w.Int(0).Int(1);
+            w.Ref(key).Int(4).Str(value);
+        });
+        data[data.AsSpan().IndexOf("text value"u8)] = 0xFF;
+
+        var error = Assert.Throws<InvalidDataException>(() =>
+            HierarchyParser.ReadLeafMaterials(data, 0, () => null, int.MaxValue, null, default));
+        Assert.EndsWith(": string is not valid UTF-8", error.Message);
     }
 
     [Fact]
