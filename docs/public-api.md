@@ -125,7 +125,7 @@ properties and element identity. The third argument is `doc.LengthUnit`, includi
 inherited material names. Treat shared geometry and materials as read-only. `RetainPlacementNormals`
 defaults to true; false validates the normal data but leaves `mesh.Normals` null on streamed meshes only.
 
-The reader checks the hierarchy and all fragment links before the first callback. It keeps the
+The reader checks the hierarchy and all fragment links before the first callback. By default it keeps the
 fragment table and shared geometry records during delivery, then reads the hierarchy again to build
 the tree and properties without those records. Set `KeepStreamCatalog = false` to release stream
 payloads between phases. The document retains its materials but `Meshes`, `Transforms` and each
@@ -134,6 +134,42 @@ mesh exports, require an ordinary open.
 
 Cancellation is checked between placements. A callback exception aborts the open and propagates
 to the caller. Discard partial results if opening fails or is cancelled, even after the last callback.
+
+#### Limiting memory with a scratch directory
+
+When the decoded geometry does not fit in memory, name an existing directory for a temporary file:
+
+```csharp
+var doc = NwcDocument.Open("model.nwd", new NwcReaderOptions
+{
+    KeepStreamCatalog = false,
+    PlacementScratchDirectory = Path.GetTempPath(),
+    PlacementCacheBytes = 256L * 1024 * 1024,
+    OnMeshPlacement = (leafId, mesh, unit) => { /* ... */ },
+});
+```
+
+The reader first decodes and checks all records, as it does without the directory, but writes their bytes to the
+file and keeps only the values that the link checks need. After all links pass, each placement decodes its record from the file.
+Records used most recently stay decoded within `PlacementCacheBytes` (default: 64 MiB); the current
+record is kept even when it is larger. Placement order, ids, units, values and validation errors are the
+same as without the directory. Meshes that share a record do not always share its arrays, so
+compare `GeometryIndex` to find instances.
+
+This exchanges disk I/O and decoding time for memory, and memory still grows with the input. The scene tree,
+the fragment table, a small entry for each record and the largest single record must fit. The scratch
+directory does not reduce the memory needed to parse the fragments, which is the peak for models with few records
+and very many placements. If placements keep returning to more records than the budget holds, each one is decoded
+again and opening can take many times longer; raise `PlacementCacheBytes` for such models.
+
+The file holds unencrypted model geometry, up to the inflated size of the geometry records, which
+`MaxTotalDecompressedBytes` limits. On Unix only the current user can read it; on Windows it takes the
+directory's permissions. It is deleted before the scene tree is built, and also when opening fails
+or is cancelled. A process that is killed can leave it behind on Unix. A missing directory or a full disk throws
+an `IOException`, and a directory without write access an `UnauthorizedAccessException`, before the first callback.
+The file is created before the geometry is read, so such an error can come before an error in the geometry.
+A later read failure is thrown as an `IOException` between callbacks.
+The file is accessed synchronously, also by `OpenAsync`. The directory is ignored when the handler is not called.
 
 ## Coordination & Clash Detection (`NwcIO.Model.Clash`)
 

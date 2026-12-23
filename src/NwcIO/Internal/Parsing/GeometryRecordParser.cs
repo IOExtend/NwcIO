@@ -45,6 +45,8 @@ internal sealed class GeometryRecord
     public required BoundingBox3d Bounds { get; init; }
 
     public int PrimitiveCount => IsPoints ? Vertices.Count : IsLines ? LineIndices.Length / 2 : Indices.Count / 3;
+
+    public GeometryLink Link => new(Bounds, PrimitiveCount, IsPointCloudReference, Indices.Count != 0, Text is not null, Parametric);
 }
 
 /// <summary>How a geometry store writes vertex, attribute and topology arrays (docs/format-notes.md §2.6).</summary>

@@ -224,13 +224,18 @@ internal static class ModelGraphReader
             // With a hierarchy the layout cannot be compact. Release the fragment reader's temporary objects before decoding vertices.
             Fragment[]? fragments = emit is null ? null : FragmentParser.Read(await segments.Fragments!.GetDataAsync().ConfigureAwait(false),
                 sharedNodes, readTextures, false, segments.FormatVersion);
+            using var scratch = emit is not null && options.PlacementScratchDirectory is { } directory
+                ? new GeometryScratch(GeometryScratch.CreateFile(directory), options.PlacementCacheBytes, options.RetainPlacementNormals,
+                    segments.FormatVersion)
+                : null;
             // Some geometry-only caches have a packed TOC, four-byte-aligned records and literal triangle indices.
             var (records, compact) = await GeometrySegmentReader.ReadAsync(segments.GeometryChunks, segments.Toc, cancellationToken,
                 allowCompact: segments.Hierarchy is null && segments.Fragments is not null, segments.FormatVersion,
-                retainNormals: emit is null || options.RetainPlacementNormals).ConfigureAwait(false);
+                retainNormals: emit is null || options.RetainPlacementNormals, scratch).ConfigureAwait(false);
             fragments ??= segments.Fragments is null ? [] : FragmentParser.Read(await segments.Fragments.GetDataAsync().ConfigureAwait(false),
                 sharedNodes, readTextures, compact, segments.FormatVersion);
-            CheckLinks(fragments, records, compact ? null : preorder, leafMaterials, compact, cancellationToken);
+            Func<int, GeometryLink> link = scratch is null ? index => records[index].Link : scratch.Link;
+            CheckLinks(fragments, scratch?.Count ?? records.Length, link, compact ? null : preorder, leafMaterials, compact, cancellationToken);
             var materialsByKey = new Dictionary<(string, byte, byte, byte, byte, NwcXRef?, bool), NwcMaterial>();
             var references = MaterialTextureParser.Index(xRefs);
             object? elementKey = null;
@@ -239,15 +244,16 @@ internal static class ModelGraphReader
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var fragment = fragments[k];
-                var record = records[fragment.Record - 1];
 
                 // A class-181 record has no mesh or placement to read, so its fragment leaves the model. Ids stay the fragment
                 // indices and GeometryIndex stays the record index, so the others keep them whether or not a reference sits between.
-                if (record.IsPointCloudReference)
+                if (link(fragment.Record - 1).IsPointCloudReference)
                 {
                     pointCloudReferences++;
                     continue;
                 }
+
+                var record = scratch is null ? records[fragment.Record - 1] : scratch.Read(fragment.Record - 1);
 
                 // Keep the source envelope and include vertices beyond its rounded float endpoints.
                 var parametricBounds = record.Parametric is null ? (BoundingBox3d?)null : fragment.Bounds.Union(record.Bounds);
@@ -269,7 +275,7 @@ internal static class ModelGraphReader
 
                 if (options.ReadMeshes)
                 {
-                    // Meshes of one record share its arrays: it is decoded once.
+                    // Meshes of one record share its arrays: it is decoded once, unless a scratch file replays it.
                     var leaf = compact ? null : preorder?[fragment.Seq];
                     // Seq never decreases, so the fragments of one leaf are consecutive among the kept ones; a new object keeps keys apart across documents.
                     elementKey = fragment.Seq == keptSeq ? elementKey : new object();
@@ -578,10 +584,10 @@ internal static class ModelGraphReader
     private static long EndOf(LcRawStream stream) => stream.FileOffset + stream.CompressedLength;
 
     // The links of docs/format-notes.md §2.2, §2.4 and §2.5, all checked before any mesh or transform is built.
-    private static void CheckLinks(Fragment[] fragments, GeometryRecord[] records, IReadOnlyList<NwcNode>? preorder,
+    private static void CheckLinks(Fragment[] fragments, int recordCount, Func<int, GeometryLink> link, IReadOnlyList<NwcNode>? preorder,
         string?[]? leafMaterials, bool compact, CancellationToken cancellationToken)
     {
-        if (compact && fragments.Length != records.Length)
+        if (compact && fragments.Length != recordCount)
         {
             throw new InvalidDataException($"{FragmentsSegment}: compact fragment count differs from the geometry record count");
         }
@@ -614,12 +620,12 @@ internal static class ModelGraphReader
                 }
             }
 
-            if (fragment.Record < 1 || fragment.Record > records.Length)
+            if (fragment.Record < 1 || fragment.Record > recordCount)
             {
-                throw Link(k, $"record {fragment.Record} is outside 1..{records.Length}");
+                throw Link(k, $"record {fragment.Record} is outside 1..{recordCount}");
             }
 
-            var record = records[fragment.Record - 1];
+            var record = link(fragment.Record - 1);
 
             // A point-cloud voxel reference stores no bounds or primitives to compare with the fragment.
             if (record.IsPointCloudReference)
@@ -631,7 +637,7 @@ internal static class ModelGraphReader
             {
                 bool matches = record.Parametric is { } parametric
                     ? parametric.MatchesBounds(fragment.Bounds)
-                    : record.Indices.Count != 0 && MatchesTriangleBounds(fragment.Bounds, record.Bounds);
+                    : record.HasTriangles && MatchesTriangleBounds(fragment.Bounds, record.Bounds);
                 if (!matches)
                 {
                     throw Link(k, "bounding box differs from the record's");
@@ -640,7 +646,7 @@ internal static class ModelGraphReader
 
             // Text records carry the annotation and its bounds. Their glyph triangles are not in the record.
             int recordPrimitives = record.Parametric?.StoredPrimitiveCount ?? record.PrimitiveCount;
-            if (!compact && record.Text is null && fragment.PrimitiveCount != recordPrimitives)
+            if (!compact && !record.HasText && fragment.PrimitiveCount != recordPrimitives)
             {
                 throw Link(k, $"primitive count {fragment.PrimitiveCount} differs from the record's {recordPrimitives}");
             }
