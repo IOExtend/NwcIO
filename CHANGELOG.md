@@ -17,7 +17,7 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 - Read parametric disks and cylinder sides with subdivision codes 1 to 7 instead of only 3. Codes 1 to 3 give 8, 16 and 32 segments, and codes 4 to 7 give 32, 64, 128 and 256. A different count in the file is still rejected (#310).
 - Read cylinder sides whose stored box follows the line between their two centers instead of the stored cross-section basis, instead of rejecting them as `bounding box differs from the record's` (#310).
 - Read declared length units from root partitions written by the SketchUp loader (`lcldskp`) and the `nwexportdbx` and `nwexportrevit` exporters.
-- Preserve the declared root partition unit when a light omits its last value before another class-27 light.
+- Preserve the declared root partition unit when a light omits its last value before a new class-27 light.
 - Read NWD partition lights that end one value early before any other light or before the source metadata of any loader, not only DWG, RVM and VUE (#310).
 - Read partition lights of classes 28 and 29 in NWD hierarchies (#310).
 - Keep 64-bit MicroStation element ids, including negative ones, instead of rejecting them as `class-66 value ... is outside 1..2147483647` (#310).
