@@ -111,6 +111,63 @@ public class MeshPlacementTests
     }
 
     [Fact]
+    public void Open_ReportsAMalformedFragmentBeforeMalformedGeometry()
+    {
+        byte[] fragments = SyntheticFragments.Build(new Frag(2, new(double.NaN, 0, 0), 1, 2, 4, Rec: 1));
+        byte[] quad = FormatVectors.R1;
+        quad[^20] = 0xFF;
+        using var input = new MemoryStream(SyntheticNwcFile.Build(FormatVectors.H1, fragments, [quad], [quad.Length]));
+        var error = Assert.Throws<InvalidDataException>(() => NwcDocument.Open(input, new()
+        {
+            OnMeshPlacement = (_, _, _) => Assert.Fail("Invalid input was emitted"),
+        }));
+        Assert.Contains("pose value is not finite", error.Message);
+    }
+
+    // Flag 0x61 without its override word reads only under the earlier trailer rules.
+    [Fact]
+    public void Open_StreamsFragmentsThatNeedTheEarlierTrailerRules()
+    {
+        byte[] fragments = SyntheticFragments.Build(
+            new Frag(2, new(1, 2, 3), 1, 2, 4, Rec: 1, Look: new Look(1, 0, 0, 0, 0, MaterialJson: "{}", Flags: 0x61)),
+            new Frag(7, new(4, 5, 6), 1, 2, 4, Rec: 1));
+        byte[] bytes = SyntheticNwcFile.Build(FormatVectors.H1, fragments, [FormatVectors.R1], [120]);
+        using var reference = new MemoryStream(bytes);
+        var expected = NwcDocument.Open(reference).Meshes;
+        using var input = new MemoryStream(bytes);
+        var placements = new List<NwcMesh>();
+        NwcDocument.Open(input, new() { OnMeshPlacement = (_, mesh, _) => placements.Add(mesh) });
+
+        Assert.Equal(2, expected.Count);
+        Assert.Equal(expected.Select(m => (m.Id, m.Transform!.Translation, m.Material!.Color)),
+            placements.Select(m => (m.Id, m.Transform!.Translation, m.Material!.Color)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Open_KeepsNoEarlierPlacementDuringDelivery(bool keepCatalog)
+    {
+        var frags = Enumerable.Range(0, 10).Select(k => new Frag(2, new(k, 0, 0), 1, 2, 4, Rec: 1, LinearPose: [2, 0, 0, 0, 3, 0, 0, 0, 4]));
+        using var input = new MemoryStream(SyntheticNwcFile.Build(FormatVectors.H1, SyntheticFragments.Build([.. frags]), [FormatVectors.R1], [120]));
+        var matrices = new List<WeakReference>();
+        int alive = -1;
+        NwcDocument.Open(input, new()
+        {
+            KeepStreamCatalog = keepCatalog,
+            OnMeshPlacement = (_, mesh, _) =>
+            {
+                matrices.Add(new WeakReference(mesh.Transform!.Matrix));
+                if (matrices.Count < 10) return;
+                GC.Collect();
+                alive = matrices.Take(8).Count(m => m.IsAlive);
+            },
+        });
+
+        Assert.Equal(0, alive);
+    }
+
+    [Fact]
     public void Open_OmittingNormalsStillValidatesTheirTokens()
     {
         byte[] quad = FormatVectors.R1;

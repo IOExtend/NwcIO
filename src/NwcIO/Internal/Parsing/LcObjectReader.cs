@@ -21,8 +21,14 @@ internal sealed class LcObjectReader
     private readonly List<(int ClassId, object? Body)> _objects = [];
     private int _depth;
 
-    public LcObjectReader(byte[] data, string segment, int position = 0, int firstId = 100)
+    // Replaces _objects when the caller names classes whose bodies can be read again.
+    private readonly CompactObjects? _compact;
+
+    /// <param name="rereadableClasses">Classes whose bodies hold no pointers or that no slot can reference. Their objects then keep only a
+    /// position, and a back-reference reads the body again; equal bodies of the other classes are kept once. Null keeps every body.</param>
+    public LcObjectReader(byte[] data, string segment, int position = 0, int firstId = 100, int[]? rereadableClasses = null)
     {
+        _compact = rereadableClasses is null ? null : new CompactObjects(data, rereadableClasses);
         _data = data;
         _segment = segment;
         _firstId = firstId;
@@ -34,20 +40,28 @@ internal sealed class LcObjectReader
     public ReadOnlySpan<byte> Remaining => _data.AsSpan(Position);
 
     /// <summary>The id the next new object takes; inside a body, the body's own id is <c>Next - 1</c> until it reads a pointer.</summary>
-    public int Next => _firstId + _objects.Count;
+    public int Next => _firstId + ObjectCount;
+
+    private int ObjectCount => _compact?.Count ?? _objects.Count;
 
     public int PeekInt32() => BinaryPrimitives.TryReadInt32LittleEndian(_data.AsSpan(Position), out int value)
         ? value : throw Fail("i32 passes the end of the data");
 
     public readonly record struct Checkpoint(int Position, int ObjectCount, int Depth);
 
-    public Checkpoint Save() => new(Position, _objects.Count, _depth);
+    public Checkpoint Save() => new(Position, ObjectCount, _depth);
 
     // Only restore across complete pointer slots. Earlier object bodies must remain unchanged.
     public void Restore(Checkpoint start)
     {
         Position = start.Position;
         _depth = start.Depth;
+        if (_compact is not null)
+        {
+            _compact.RemoveFrom(start.ObjectCount);
+            return;
+        }
+
         _objects.RemoveRange(start.ObjectCount, _objects.Count - start.ObjectCount);
     }
 
@@ -71,8 +85,8 @@ internal sealed class LcObjectReader
             return false;
         }
 
-        var reference = _objects[next - _firstId];
-        return reference.Body is not null && reference.ClassId == classId;
+        var reference = Find(next - _firstId);
+        return reference.Finished && reference.ClassId == classId;
     }
 
     public bool NextWordsAre(ReadOnlySpan<int> words)
@@ -208,7 +222,88 @@ internal sealed class LcObjectReader
             throw Fail($"implicit root id is not {expected}");
         }
 
-        _objects.Add((0, null));
+        Add(0);
+    }
+
+    // Position is set instead of Body when the body has to be read again.
+    private readonly record struct Reference(int ClassId, object? Body, int Position = 0)
+    {
+        public bool Finished => Body is not null || Position != 0;
+    }
+
+    private Reference Find(int index)
+    {
+        if (_compact is not null)
+        {
+            return _compact.Find(index);
+        }
+
+        var (classId, body) = _objects[index];
+        return new Reference(classId, body);
+    }
+
+    private void Add(int classId)
+    {
+        if (_compact is not null)
+        {
+            _compact.Add();
+        }
+        else
+        {
+            _objects.Add((classId, null));
+        }
+    }
+
+    private void Finish(int index, int classId, object body, int position)
+    {
+        if (_compact is not null)
+        {
+            _compact.Finish(index, classId, body, position);
+        }
+        else
+        {
+            _objects[index] = (classId, body);
+        }
+    }
+
+    // One int per object: 0 while its body is unfinished, the position of a body to read again, or ~index of a kept body.
+    private sealed class CompactObjects(byte[] data, int[] rereadableClasses)
+    {
+        private readonly List<int> _slots = [];
+        private readonly List<(int ClassId, object Body)> _kept = [];
+        private readonly Dictionary<(int, object), int> _keptIndex = [];
+
+        public int Count => _slots.Count;
+
+        public void Add() => _slots.Add(0);
+
+        public void RemoveFrom(int index) => _slots.RemoveRange(index, _slots.Count - index);
+
+        public void Finish(int index, int classId, object body, int position)
+        {
+            if (rereadableClasses.Contains(classId))
+            {
+                _slots[index] = position;
+                return;
+            }
+
+            if (!_keptIndex.TryGetValue((classId, body), out int kept))
+            {
+                kept = _kept.Count;
+                _kept.Add((classId, body));
+                _keptIndex.Add((classId, body), kept);
+            }
+
+            _slots[index] = ~kept;
+        }
+
+        // The class word of a new object is directly before its body.
+        public Reference Find(int index) => _slots[index] switch
+        {
+            0 => default,
+            > 0 and int position => new Reference(BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(position - sizeof(int))), null, position),
+            int kept => new Reference(_kept[~kept].ClassId, _kept[~kept].Body),
+        };
     }
 
     /// <summary>
@@ -243,18 +338,27 @@ internal sealed class LcObjectReader
                 throw Fail($"back-reference to unknown id {id}");
             }
 
-            var (classId, body) = _objects[id - _firstId];
-            if (body is null)
+            var reference = Find(id - _firstId);
+            if (!reference.Finished)
             {
                 throw Fail($"back-reference to unfinished object {id}");
             }
 
-            if (!allowedClasses.Contains(classId))
+            if (!allowedClasses.Contains(reference.ClassId))
             {
-                throw Fail($"back-reference to class {classId}, which this slot does not allow");
+                throw Fail($"back-reference to class {reference.ClassId}, which this slot does not allow");
             }
 
-            return body;
+            if (reference.Body is not null)
+            {
+                return reference.Body;
+            }
+
+            int resume = Position;
+            Position = reference.Position;
+            object again = readBody(reference.ClassId);
+            Position = resume;
+            return again;
         }
 
         if (lead != Next)
@@ -273,12 +377,13 @@ internal sealed class LcObjectReader
             throw Fail($"nesting deeper than {MaxNestingDepth}");
         }
 
-        int index = _objects.Count;
-        _objects.Add((newClass, null));
+        int index = ObjectCount;
+        int bodyPosition = Position;
+        Add(newClass);
         _depth++;
         object read = readBody(newClass);
         _depth--;
-        _objects[index] = (newClass, read);
+        Finish(index, newClass, read, bodyPosition);
         return read;
     }
 

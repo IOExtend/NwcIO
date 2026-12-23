@@ -126,8 +126,9 @@ inherited material names. Treat shared geometry and materials as read-only. `Ret
 defaults to true; false validates the normal data but leaves `mesh.Normals` null on streamed meshes only.
 
 The reader checks the hierarchy and all fragment links before the first callback. By default it keeps the
-fragment table and shared geometry records during delivery, then reads the hierarchy again to build
-the tree and properties without those records. Set `KeepStreamCatalog = false` to release stream
+shared geometry records during delivery. It keeps no table of the fragments: it reads their inflated stream once
+to check it, once to check the links and once to deliver the placements. It then reads the hierarchy again to build
+the tree and properties without the records. Set `KeepStreamCatalog = false` to release stream
 payloads between phases. The document retains its materials but `Meshes`, `Transforms` and each
 node's `Meshes` are empty; operations that need stored geometry, including document bounds and
 mesh exports, require an ordinary open.
@@ -157,9 +158,9 @@ same as without the directory. Meshes that share a record do not always share it
 compare `GeometryIndex` to find instances.
 
 This exchanges disk I/O and decoding time for memory, and memory still grows with the input. The scene tree,
-the fragment table, a small entry for each record and the largest single record must fit. The scratch
-directory does not reduce the memory needed to parse the fragments, which is the peak for models with few records
-and very many placements. If placements keep returning to more records than the budget holds, each one is decoded
+the inflated fragment stream with a few bytes for each of its objects, one entry for each distinct appearance, a small
+entry for each record and the largest single record must fit. The scratch directory does not reduce the fragment stream, which is the peak for models with
+few records and very many placements. If placements keep returning to more records than the budget holds, each one is decoded
 again and opening can take many times longer; raise `PlacementCacheBytes` for such models.
 
 The file holds unencrypted model geometry, up to the inflated size of the geometry records, which

@@ -45,26 +45,53 @@ internal static class FragmentParser
 
     private static ReadOnlySpan<int> GeometryClasses => [93];
 
+    // Bodies without pointers, and class 13, which no slot can reference and which is therefore never read again.
+    private static readonly int[] RereadableClasses = [13, 14, 15, 16, 17, 54, 93];
+
     /// <param name="formatVersion">The container's format version, which selects the class-55 override bits; null for current files.</param>
     public static Fragment[] Read(byte[] data, SharedNodeTable? sharedNodes = null, bool readTextures = false, bool compact = false,
         int? formatVersion = null)
+        => ReadWithFallback(data, null, sharedNodes, readTextures, formatVersion, (parser, _) => parser.ReadStream(HasPaddedCount(data), compact));
+
+    /// <summary>Checks the whole stream without keeping its fragments. Returns whether <see cref="Replay"/> needs the legacy trailer rules.</summary>
+    public static bool Check(byte[] data, SharedNodeTable? sharedNodes, bool readTextures, int? formatVersion)
+        => ReadWithFallback(data, RereadableClasses, sharedNodes, readTextures, formatVersion, (parser, legacyTrailers) =>
+        {
+            foreach (var _ in parser.Enumerate(HasPaddedCount(data)))
+            {
+            }
+
+            return legacyTrailers;
+        });
+
+    /// <summary>Reads the fragments of a stream that passed <see cref="Check"/> one at a time. Each enumeration reads it again.</summary>
+    public static IEnumerable<Fragment> Replay(byte[] data, SharedNodeTable? sharedNodes, bool readTextures, int? formatVersion, bool legacyTrailers)
     {
-        bool paddedCount = data.Length >= 16 && BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(4)) == 0 &&
-            BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(8)) == 100 && BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(12)) == 13;
-        var reader = new LcObjectReader(data, Segment);
+        var reader = new LcObjectReader(data, Segment, rereadableClasses: RereadableClasses);
+        foreach (var fragment in new Parser(reader, sharedNodes, readTextures, formatVersion ?? int.MaxValue, legacyTrailers).Enumerate(HasPaddedCount(data)))
+        {
+            yield return fragment;
+        }
+    }
+
+    private static bool HasPaddedCount(byte[] data) => data.Length >= 16 && BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(4)) == 0 &&
+        BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(8)) == 100 && BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(12)) == 13;
+
+    private static T ReadWithFallback<T>(byte[] data, int[]? rereadableClasses, SharedNodeTable? sharedNodes, bool readTextures, int? formatVersion,
+        Func<Parser, bool, T> read)
+    {
+        var reader = new LcObjectReader(data, Segment, rereadableClasses: rereadableClasses);
         try
         {
-            return new Parser(reader, sharedNodes, readTextures, formatVersion ?? int.MaxValue, legacyTrailers: false)
-                .ReadStream(paddedCount, compact);
+            return read(new Parser(reader, sharedNodes, readTextures, formatVersion ?? int.MaxValue, legacyTrailers: false), false);
         }
         catch (InvalidDataException flagRuleError)
         {
             // Streams the earlier trailer rules read keep reading. Report the attempt that reached further (docs/format-notes.md §2.4).
-            var legacy = new LcObjectReader(data, Segment);
+            var legacy = new LcObjectReader(data, Segment, rereadableClasses: rereadableClasses);
             try
             {
-                return new Parser(legacy, sharedNodes, readTextures, formatVersion ?? int.MaxValue, legacyTrailers: true)
-                    .ReadStream(paddedCount, compact);
+                return read(new Parser(legacy, sharedNodes, readTextures, formatVersion ?? int.MaxValue, legacyTrailers: true), true);
             }
             catch (InvalidDataException) when (legacy.Position <= reader.Position)
             {
@@ -107,12 +134,26 @@ internal static class FragmentParser
             if (paddedCount) _reader.ReadInt32();
             for (int i = 0; i < fragments.Length; i++)
             {
-                fragments[i] = (Fragment)_reader.ReadPointer(FragmentClasses, _readBody, allowNull: false, allowBackReference: false)!;
+                fragments[i] = ReadNext();
             }
 
             _reader.ReadEnd(compact ? 4 : 8);
             return fragments;
         }
+
+        public IEnumerable<Fragment> Enumerate(bool paddedCount)
+        {
+            int count = _reader.ReadCount(MinFragmentBytes);
+            if (paddedCount) _reader.ReadInt32();
+            for (int i = 0; i < count; i++)
+            {
+                yield return ReadNext();
+            }
+
+            _reader.ReadEnd();
+        }
+
+        private Fragment ReadNext() => (Fragment)_reader.ReadPointer(FragmentClasses, _readBody, allowNull: false, allowBackReference: false)!;
 
         private object ReadBody(int classId) => classId switch
         {
