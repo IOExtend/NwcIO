@@ -70,6 +70,19 @@ public class PartitionLengthUnitTests
     }
 
     [Theory]
+    [InlineData(12, false, 13, NwcLengthUnit.Meters)]
+    [InlineData(12, true, 13, NwcLengthUnit.Meters)]
+    [InlineData(13, false, 13, NwcLengthUnit.Meters)]
+    [InlineData(11, false, 13, NwcLengthUnit.Unknown)]
+    [InlineData(12, false, 12, NwcLengthUnit.Unknown)]
+    public void Open_RootPartition_ValidatesBothLightsAcrossAShortFirstLight(
+        int firstDoubles, bool hasAsset, int secondDoubles, NwcLengthUnit expected)
+    {
+        using var input = File(Partition(0, lightDoubles: firstDoubles, hasAsset: hasAsset, secondLightDoubles: secondDoubles));
+        Assert.Equal(expected, NwcDocument.Open(input).LengthUnit);
+    }
+
+    [Theory]
     [InlineData(0, NwcLengthUnit.Meters)]
     [InlineData(1, NwcLengthUnit.Unknown)]
     public void Open_VuePartition_ValidatesType16LightProperty(int value, NwcLengthUnit expected)
@@ -89,7 +102,8 @@ public class PartitionLengthUnitTests
         extraStreams: [("cache\\LcOpNwdPartition", partition)]));
 
     private static byte[] Partition(int unit, string loader = "lcodpdbx0", bool includeNode = true,
-        bool includeTrailer = true, int? lightDoubles = null, bool hasAsset = false, int? type16Value = null, int lightSelector = 0)
+        bool includeTrailer = true, int? lightDoubles = null, bool hasAsset = false, int? type16Value = null, int lightSelector = 0,
+        int? secondLightDoubles = null)
     {
         var w = new LcGraphWriter();
         w.New(32);
@@ -101,7 +115,7 @@ public class PartitionLengthUnitTests
         }
         if (includeTrailer)
         {
-            w.Int(2).Int(lightDoubles is null ? 0 : 1);
+            w.Int(2).Int(lightDoubles is null ? 0 : secondLightDoubles is null ? 1 : 2);
             if (lightDoubles is int count)
             {
                 w.New(27);
@@ -123,6 +137,12 @@ public class PartitionLengthUnitTests
                     w.Int(lightSelector);
                 }
                 for (int i = 0; i < count; i++) w.Double(0);
+            }
+            if (secondLightDoubles is int secondCount)
+            {
+                w.New(27);
+                w.Int(1).Int(0);
+                for (int i = 0; i < secondCount; i++) w.Double(0);
             }
             w.Double(0).Double(0).Double(0).Int(0);
         }

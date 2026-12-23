@@ -203,13 +203,12 @@ internal static class HierarchyParser
             }
 
             for (int i = 0; i < 12; i++) reader.ReadDouble();
-            // Asset lights can omit the final value at the end of the standalone light list.
-            if (hasAsset && light + 1 == count && reader.Position == end)
-            {
-                return Dropped;
-            }
-
-            if (!hasAsset || light + 1 == count || !NextIsAssetLight(reader))
+            // A new class-27 light can start in place of the thirteenth value.
+            // Only an asset light may omit that value at the end of the list.
+            bool shortLight = light + 1 < count
+                ? reader.NextWordsAre([reader.Next, 27, 1])
+                : hasAsset && reader.Position == end;
+            if (!shortLight)
             {
                 reader.ReadDouble();
             }
@@ -231,13 +230,6 @@ internal static class HierarchyParser
         {
             return false;
         }
-    }
-
-    private static bool NextIsAssetLight(LcObjectReader reader)
-    {
-        int next = reader.Next;
-        return reader.NextWordsAre([next, 27, 1, next + 1, 182])
-            || reader.NextWordsAre([next, 27, 1, next + 1, 185]);
     }
 
     // The loaders whose standalone partition declares a trusted length unit.
