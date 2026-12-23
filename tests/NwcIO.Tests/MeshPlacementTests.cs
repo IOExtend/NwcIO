@@ -111,6 +111,69 @@ public class MeshPlacementTests
     }
 
     [Fact]
+    public void Open_ReportsAMalformedFragmentBeforeMalformedGeometry()
+    {
+        byte[] fragments = SyntheticFragments.Build(new Frag(2, new(double.NaN, 0, 0), 1, 2, 4, Rec: 1));
+        byte[] quad = FormatVectors.R1;
+        quad[^20] = 0xFF;
+        using var input = new MemoryStream(SyntheticNwcFile.Build(FormatVectors.H1, fragments, [quad], [quad.Length]));
+        var error = Assert.Throws<InvalidDataException>(() => NwcDocument.Open(input, new()
+        {
+            OnMeshPlacement = (_, _, _) => Assert.Fail("Invalid input was emitted"),
+        }));
+        Assert.Contains("pose value is not finite", error.Message);
+    }
+
+    // Flag 0x61 without its override word reads only under the earlier trailer rules.
+    [Fact]
+    public void Open_StreamsFragmentsThatNeedTheEarlierTrailerRules()
+    {
+        byte[] fragments = SyntheticFragments.Build(
+            new Frag(2, new(1, 2, 3), 1, 2, 4, Rec: 1, Look: new Look(1, 0, 0, 0, 0, MaterialJson: "{}", Flags: 0x61)),
+            new Frag(7, new(4, 5, 6), 1, 2, 4, Rec: 1));
+        byte[] bytes = SyntheticNwcFile.Build(FormatVectors.H1, fragments, [FormatVectors.R1], [120]);
+        using var reference = new MemoryStream(bytes);
+        var expected = NwcDocument.Open(reference).Meshes;
+        using var input = new MemoryStream(bytes);
+        var placements = new List<NwcMesh>();
+        NwcDocument.Open(input, new() { OnMeshPlacement = (_, mesh, _) => placements.Add(mesh) });
+
+        Assert.Equal(2, expected.Count);
+        Assert.Equal(expected.Select(m => (m.Id, m.Transform!.Translation, m.Material!.Color)),
+            placements.Select(m => (m.Id, m.Transform!.Translation, m.Material!.Color)));
+    }
+
+    // A shared pose that is read again gives a new matrix, and a fragment that is read between two callbacks allocates its material there.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Open_ReadsEachFragmentDuringDelivery(bool keepCatalog)
+    {
+        const int Count = 10, JsonLength = 100_000;
+        var look = new Look(1, 0, 0, 0, 0, MaterialJson: "{}".PadRight(JsonLength));
+        var first = new Frag(2, new(1, 2, 3), 1, 2, 4, Rec: 1, Look: look, LinearPose: [2, 0, 0, 0, 3, 0, 0, 0, 4]);
+        byte[] fragments = SyntheticFragments.Build([first, .. Enumerable.Repeat(first with { SharesPoseOf = 0 }, Count - 1)]);
+        using var input = new MemoryStream(SyntheticNwcFile.Build(FormatVectors.H1, fragments, [FormatVectors.R1], [120]));
+        var matrices = new List<double[]>();
+        long start = 0, end = 0;
+        NwcDocument.Open(input, new()
+        {
+            KeepStreamCatalog = keepCatalog,
+            OnMeshPlacement = (_, mesh, _) =>
+            {
+                matrices.Add(mesh.Transform!.Matrix!);
+                end = GC.GetAllocatedBytesForCurrentThread();
+                if (matrices.Count == 1) start = end;
+            },
+        });
+
+        Assert.Equal(Count, matrices.Count);
+        Assert.All(matrices, m => Assert.Equal(matrices[0], m));
+        Assert.Equal(Count, matrices.Distinct(ReferenceEqualityComparer.Instance).Count());
+        Assert.True(end - start > (Count - 1) * JsonLength, $"{end - start} bytes allocated between the callbacks");
+    }
+
+    [Fact]
     public void Open_OmittingNormalsStillValidatesTheirTokens()
     {
         byte[] quad = FormatVectors.R1;

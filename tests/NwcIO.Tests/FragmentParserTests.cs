@@ -6,10 +6,192 @@ namespace NwcIO.Tests;
 
 public class FragmentParserTests
 {
+    // Streaming must read every stream of this class as the table does, and reject it with the same error.
+    private static Fragment[] Read(byte[] data, SharedNodeTable? sharedNodes = null, bool readTextures = false, int? formatVersion = null)
+    {
+        Fragment[] table;
+        try
+        {
+            table = FragmentParser.Read(data, sharedNodes, readTextures, formatVersion: formatVersion);
+        }
+        catch (InvalidDataException expected)
+        {
+            var error = Assert.Throws<InvalidDataException>(() => FragmentParser.Check(data, sharedNodes, readTextures, formatVersion));
+            Assert.Equal(expected.Message, error.Message);
+            throw;
+        }
+
+        bool legacyTrailers = FragmentParser.Check(data, sharedNodes, readTextures, formatVersion);
+        var replay = FragmentParser.Replay(data, sharedNodes, readTextures, formatVersion, legacyTrailers);
+        for (int pass = 0; pass < 2; pass++)
+        {
+            Assert.Equal(table.Select(f => f.Matrix), replay.Select(f => f.Matrix));
+            Assert.Equal(table.Select(f => f with { Matrix = null }), replay.Select(f => f with { Matrix = null }));
+        }
+
+        return table;
+    }
+
+    // Each fragment after the first four repeats a pose, a material or an appearance that was written before others.
+    [Fact]
+    public void Read_BackReferencesToEveryClass_ReturnTheirOwnValues()
+    {
+        var w = new LcGraphWriter().Int(8);
+        int[] poses = new int[4], appearances = new int[4], materials = new int[4], assets = new int[4], boxes = new int[4];
+        for (int k = 0; k < 8; k++)
+        {
+            int source = k < 4 ? k : 7 - k;
+            w.New(13);
+            w.Double(1).Int(2).Int(4).Int(0).Int(k);
+            if (k >= 4)
+            {
+                w.Ref(poses[source]);
+            }
+            else
+            {
+                poses[k] = w.New(14 + k);
+                if (k == 3)
+                {
+                    w.Float(2).Float(0).Float(0).Float(0).Float(0).Float(3).Float(0).Float(0).Float(0).Float(0).Float(4).Float(0).Float(1);
+                }
+
+                w.Double(k).Double(10 + k).Double(20 + k);
+                if (k is 1 or 2) w.Double(0).Double(0).Double(k).Double(1);
+                if (k == 2) w.Double(-2);
+            }
+
+            if (k is 6 or 7)
+            {
+                w.Ref(appearances[source]);
+            }
+            else
+            {
+                int id = w.New(55);
+                w.Int(33);
+                if (k >= 4)
+                {
+                    w.Ref(materials[source]);
+                    w.Ref(assets[source]);
+                }
+                else
+                {
+                    appearances[k] = id;
+                    materials[k] = w.New(54);
+                    for (int i = 0; i < 14; i++) w.Float((k + 1) / 8f);
+                    assets[k] = w.New(185);
+                    w.Str(MaterialJson($"{k}.png")).Str(null).Int(0);
+                }
+            }
+
+            if (k >= 4)
+            {
+                w.Ref(boxes[source]);
+            }
+            else
+            {
+                boxes[k] = w.New(93);
+                w.Float(0).Float(0).Float(0).Float(k + 1).Float(1).Float(1).Double(0).Double(0).Double(0).Float(0).Int(7).Int(k + 1);
+            }
+        }
+
+        var fragments = Read(w.ToArray(), readTextures: true);
+
+        for (int k = 0; k < 8; k++)
+        {
+            int source = k < 4 ? k : 7 - k;
+            var f = fragments[k];
+            Assert.Equal((k, source + 1, new Vector3d(source, 10 + source, 20 + source)), (f.Seq, f.Record, f.Translation));
+            Assert.Equal((source is 1 or 2 ? source : 0, source == 2 ? -2 : 1, source + 1), (f.Rotation.Z, f.Scale, f.Bounds.Max.X));
+            Assert.Equal(source == 3 ? 3 : null, f.Matrix?[5]);
+            Assert.Equal(new FragmentLook((source + 1) / 8f, (source + 1) / 8f, (source + 1) / 8f, (source + 1) / 8f, $"{source}.png"), f.Look);
+        }
+    }
+
+    // Some writers insert one zero word between the count and the first fragment.
+    [Fact]
+    public void Read_ZeroWordAfterTheCount_ReadsTheFragment()
+    {
+        var w = new LcGraphWriter().Int(1).Int(0);
+        w.New(13);
+        w.Double(1).Int(2).Int(4).Int(0).Int(7);
+        w.New(14);
+        w.Double(1).Double(2).Double(3);
+        w.New(55);
+        w.Int(0);
+        w.New(93);
+        w.Float(0).Float(0).Float(0).Float(1).Float(1).Float(1).Double(0).Double(0).Double(0).Float(0).Int(7).Int(3);
+
+        var fragment = Assert.Single(Read(w.ToArray()));
+        Assert.Equal((7, 3, new Vector3d(1, 2, 3)), (fragment.Seq, fragment.Record, fragment.Translation));
+    }
+
+    [Theory]
+    [InlineData(100, "back-reference to unfinished object 100")] // the fragment that holds the slot
+    [InlineData(101, "back-reference to unknown id 101")]
+    [InlineData(99, "back-reference to unknown id 99")]
+    public void Read_BackReferenceToAnObjectWithoutABody_Throws(int id, string rule)
+    {
+        var w = new LcGraphWriter().Int(1);
+        w.New(13);
+        w.Double(1).Int(2).Int(4).Int(0).Int(2).Ref(id);
+        for (int i = 0; i < 10; i++) w.Int(0);
+        AssertRule(rule, w.ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ObjectReader_ReadsRereadableBodiesAgainAndKeepsEqualBodiesOnce(bool compact)
+    {
+        var w = new LcGraphWriter();
+        int first = w.New(14);
+        w.Int(5);
+        int second = w.New(55);
+        w.Int(6);
+        w.New(55);
+        w.Int(6);
+        w.Ref(first).Ref(second).Ref(second + 1);
+        var reader = new LcObjectReader(w.ToArray(), "Test", rereadableClasses: compact ? [14] : null);
+
+        object body = Next(reader)!, a = Next(reader)!, b = Next(reader)!;
+        object again = Next(reader)!;
+
+        Assert.Equal("5", again);
+        Assert.Equal(compact, !ReferenceEquals(body, again));
+        Assert.Same(a, Next(reader));
+        Assert.Same(compact ? a : b, Next(reader));
+        reader.ReadEnd();
+    }
+
+    private static object? Next(LcObjectReader reader) => reader.ReadPointer([14, 55], _ => new string((char)('0' + reader.ReadInt32()), 1));
+
+    // The generated record hash is a fixed linear combination of the field hashes, so a file can give every appearance values
+    // with one hash. The key must still spread them across buckets.
+    [Fact]
+    public void FragmentLook_AppearancesThatCollideWithoutSeeding_SpreadAcrossHashBuckets()
+    {
+        const int multiplier = -1521134295;
+        int shift = unchecked(multiplier * multiplier * multiplier);
+        var looks = new List<FragmentLook>();
+        for (int k = 1; looks.Count < 512; k++)
+        {
+            float red = BitConverter.Int32BitsToSingle(0x3F800000 + k);
+            // The transparency bit pattern that cancels the red change in the unseeded linear hash.
+            float transparency = BitConverter.Int32BitsToSingle(unchecked(0x3F000000 - k * shift));
+            if (float.IsFinite(transparency))
+            {
+                looks.Add(new FragmentLook(red, 0, 0, transparency));
+            }
+        }
+
+        Assert.Equal(looks.Count, looks.Distinct().Count());
+        Assert.True(looks.Select(look => look.GetHashCode()).Distinct().Count() > looks.Count * 3 / 4);
+    }
+
     [Fact]
     public void Read_F1_DecodesPosesBoundsAndRecords()
     {
-        var f = FragmentParser.Read(FormatVectors.F1);
+        var f = Read(FormatVectors.F1);
         var box = new BoundingBox3d(new(0, 0, 0), new(1, 1, 0));
         Assert.Equal(2, f.Length);
         Assert.Equal(new Fragment(2, 1, 2, new(10, 0, 0), Quaterniond.Identity, 1.0, box, new FragmentLook(0, 0, 0, 0)), f[0]);
@@ -34,7 +216,7 @@ public class FragmentParserTests
     public void Read_InvalidPoseValue_Throws(int offset, double value, string rule)
     {
         var bytes = FormatVectors.Patched(FormatVectors.F1, offset, BitConverter.GetBytes(value));
-        var ex = Assert.Throws<InvalidDataException>(() => FragmentParser.Read(bytes));
+        var ex = Assert.Throws<InvalidDataException>(() => Read(bytes));
         Assert.StartsWith("LcOpNwdFragments at byte ", ex.Message);
         Assert.EndsWith(rule, ex.Message);
     }
@@ -68,7 +250,7 @@ public class FragmentParserTests
         var bytes = SyntheticFragments.Build(frags);
         Assert.Equal(304 + (148 * 80), bytes.Length);
 
-        var f = FragmentParser.Read(bytes);
+        var f = Read(bytes);
 
         Assert.Equal(Enumerable.Range(0, 150).Select(k => new Vector3d(k, 0, 0)), f.Select(x => x.Translation));
     }
@@ -79,7 +261,7 @@ public class FragmentParserTests
     public void Read_NonFiniteGeometryBox_Throws(int offset, float value)
     {
         var bytes = FormatVectors.Patched(FormatVectors.F1, offset, BitConverter.GetBytes(value));
-        var ex = Assert.Throws<InvalidDataException>(() => FragmentParser.Read(bytes));
+        var ex = Assert.Throws<InvalidDataException>(() => Read(bytes));
         Assert.StartsWith("LcOpNwdFragments at byte ", ex.Message);
         Assert.EndsWith("geometry box value is not finite", ex.Message);
     }
@@ -100,7 +282,7 @@ public class FragmentParserTests
     [Fact]
     public void Read_SharedPose_ReusesTranslationRotationAndScale()
     {
-        var fragments = FragmentParser.Read(BuildF1("sharedPose"));
+        var fragments = Read(BuildF1("sharedPose"));
         Assert.Equal((fragments[0].Translation, fragments[0].Rotation, fragments[0].Scale),
             (fragments[1].Translation, fragments[1].Rotation, fragments[1].Scale));
     }
@@ -109,7 +291,7 @@ public class FragmentParserTests
     [Fact]
     public void Read_NullPose_PlacesTheRecordAtItsCentre()
     {
-        var f = FragmentParser.Read(BuildF1("poseNull"));
+        var f = Read(BuildF1("poseNull"));
         var box = new BoundingBox3d(new(0, 0, 0), new(1, 1, 0));
         Assert.Equal(new Fragment(7, 1, 2, new(0.5, 0.5, 0), Quaterniond.Identity, 1.0, box, new FragmentLook(0, 0, 0, 0)), f[1]);
     }
@@ -120,7 +302,7 @@ public class FragmentParserTests
     [InlineData("extra182")]
     [InlineData("extraNull")]
     public void Read_AppearanceWithExtraSlot_ReadsLikeF1(string variant) =>
-        Assert.Equal(FragmentParser.Read(FormatVectors.F1), FragmentParser.Read(BuildF1(variant)));
+        Assert.Equal(Read(FormatVectors.F1), Read(BuildF1(variant)));
 
     // Bit 64 adds one override word after the asset slot, whatever its value; without bit 64 the same word is rejected.
     [Theory]
@@ -138,8 +320,8 @@ public class FragmentParserTests
         var table = new SharedNodeTable(shared.ToArray(), readTextures: false);
 
         string variant = useSharedAsset ? "sharedAsset" : "extra185";
-        Assert.Equal(FragmentParser.Read(FormatVectors.F1), FragmentParser.Read(BuildF1(variant, flags, trailer), table));
-        Assert.Throws<InvalidDataException>(() => FragmentParser.Read(BuildF1(variant, 0x21, overrides: [2]), table));
+        Assert.Equal(Read(FormatVectors.F1), Read(BuildF1(variant, flags, trailer), table));
+        Assert.Throws<InvalidDataException>(() => Read(BuildF1(variant, 0x21, overrides: [2]), table));
     }
 
     // A slot word of 1 is shared index 1 unless the next word is a finished asset's id. A new geometry, a geometry
@@ -153,7 +335,7 @@ public class FragmentParserTests
     {
         int[] overrides = (flags & 64) != 0 ? [7] : [];
 
-        Assert.Equal(FragmentParser.Read(FormatVectors.F1), FragmentParser.Read(
+        Assert.Equal(Read(FormatVectors.F1), Read(
             BuildF1("sharedAssetOne", flags, newSecondAppearance: geometryBackReference, overrides: overrides), SharedAssets(2)));
     }
 
@@ -164,7 +346,7 @@ public class FragmentParserTests
     [InlineData(1)]
     public void Read_SharedAssetIndexOneOutsideTheTable_Throws(int? entries)
     {
-        var ex = Assert.Throws<InvalidDataException>(() => FragmentParser.Read(
+        var ex = Assert.Throws<InvalidDataException>(() => Read(
             BuildF1("sharedAssetOne", 0x21, overrides: []), entries is int count ? SharedAssets(count) : null));
         Assert.EndsWith("back-reference to unknown id 104", ex.Message);
     }
@@ -174,7 +356,7 @@ public class FragmentParserTests
     [InlineData("extra185")]
     [InlineData("extra182")]
     public void Read_AssetBackReference_TakesPrecedenceOverSharedIndexOne(string variant)
-        => Assert.Equal(FragmentParser.Read(FormatVectors.F1), FragmentParser.Read(BuildF1(variant, assetBackReference: true), SharedAssets(2)));
+        => Assert.Equal(Read(FormatVectors.F1), Read(BuildF1(variant, assetBackReference: true), SharedAssets(2)));
 
     [Fact]
     public void Read_SharedAssetIndexOne_TakesTheTextureOfEntryOne()
@@ -186,7 +368,7 @@ public class FragmentParserTests
             shared.Str(MaterialJson(path)).Str(null).Int(0);
         }
 
-        var fragments = FragmentParser.Read(BuildF1("sharedAssetOne", 0x21, overrides: []),
+        var fragments = Read(BuildF1("sharedAssetOne", 0x21, overrides: []),
             new SharedNodeTable(shared.ToArray(), readTextures: true), readTextures: true);
 
         Assert.All(fragments, f => Assert.Equal("one.png", f.Look.DiffuseTexturePath));
@@ -234,10 +416,10 @@ public class FragmentParserTests
         string? variant = (flags & 32) != 0 ? "extra185" : null;
         int[] overrides = [.. Enumerable.Range(0, words).Select(i => (i * 0x01010101) + 7)];
 
-        Assert.Equal(FragmentParser.Read(FormatVectors.F1),
-            FragmentParser.Read(BuildF1(variant, flags, overrides: overrides), formatVersion: version));
+        Assert.Equal(Read(FormatVectors.F1),
+            Read(BuildF1(variant, flags, overrides: overrides), formatVersion: version));
         Assert.Throws<InvalidDataException>(() =>
-            FragmentParser.Read(BuildF1(variant, flags, overrides: [.. overrides, 7]), formatVersion: version));
+            Read(BuildF1(variant, flags, overrides: [.. overrides, 7]), formatVersion: version));
     }
 
     // Without bit 1 the appearance writes no class-54 object; the look keeps its asset slot and is marked as having no material.
@@ -251,8 +433,8 @@ public class FragmentParserTests
         int[] overrides = (flags & 64) != 0 ? [3] : [];
         var noMaterial = new FragmentLook(0, 0, 0, 0, NoMaterial: true);
 
-        Assert.Equal(FragmentParser.Read(FormatVectors.F1).Select(f => f with { Look = noMaterial }),
-            FragmentParser.Read(BuildF1(variant, flags, overrides: overrides)));
+        Assert.Equal(Read(FormatVectors.F1).Select(f => f with { Look = noMaterial }),
+            Read(BuildF1(variant, flags, overrides: overrides)));
     }
 
     // When both rules fail, the error is the one from the rule that read further into the stream.
@@ -267,22 +449,22 @@ public class FragmentParserTests
     [Fact]
     public void Read_Appearance61WithoutTrailingWord_PreservesFragments()
     {
-        Assert.Equal(FragmentParser.Read(FormatVectors.F1),
-            FragmentParser.Read(BuildF1("extra185", appearanceFlags: 0x61, appearanceTrailer: null)));
+        Assert.Equal(Read(FormatVectors.F1),
+            Read(BuildF1("extra185", appearanceFlags: 0x61, appearanceTrailer: null)));
     }
 
     [Fact]
     public void Read_Appearance61BeforeGeometryBackReference_PreservesFragments()
     {
-        Assert.Equal(FragmentParser.Read(FormatVectors.F1),
-            FragmentParser.Read(BuildF1("extra185", appearanceFlags: 0x61, appearanceTrailer: null, newSecondAppearance: true)));
+        Assert.Equal(Read(FormatVectors.F1),
+            Read(BuildF1("extra185", appearanceFlags: 0x61, appearanceTrailer: null, newSecondAppearance: true)));
     }
 
     [Fact]
     public void Read_InlineAssetWithZeroBeforeNewGeometry_PreservesFragments()
     {
-        Assert.Equal(FragmentParser.Read(FormatVectors.F1),
-            FragmentParser.Read(BuildF1("extra185", appearanceFlags: 0x21, inlineGeometryMarker: true)));
+        Assert.Equal(Read(FormatVectors.F1),
+            Read(BuildF1("extra185", appearanceFlags: 0x21, inlineGeometryMarker: true)));
     }
 
     [Fact]
@@ -292,7 +474,7 @@ public class FragmentParserTests
         for (int i = 0; i < 110; i++) shared.Null();
         var table = new SharedNodeTable(shared.ToArray(), readTextures: false);
 
-        Assert.Equal(FragmentParser.Read(FormatVectors.F1), FragmentParser.Read(BuildF1("extra182"), table));
+        Assert.Equal(Read(FormatVectors.F1), Read(BuildF1("extra182"), table));
     }
 
     [Fact]
@@ -325,7 +507,7 @@ public class FragmentParserTests
 
     private static void AssertRule(string rule, byte[] bytes)
     {
-        var ex = Assert.Throws<InvalidDataException>(() => FragmentParser.Read(bytes));
+        var ex = Assert.Throws<InvalidDataException>(() => Read(bytes));
         Assert.StartsWith("LcOpNwdFragments at byte ", ex.Message);
         Assert.EndsWith(": " + rule, ex.Message);
     }

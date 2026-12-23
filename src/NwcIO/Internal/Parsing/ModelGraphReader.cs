@@ -210,7 +210,11 @@ internal static class ModelGraphReader
             (data, props) => HierarchyParser.Read(data, rootName, options.ReadPropertyRecords, guids, props,
                 options.MaxExpandedPropertyReferences, sharedNodes));
 
-        // Keep the decoded records and fragment table in a separate frame, released before the full tree is built.
+        // A separate frame, so data that was inflated only for this call (KeepStreamCatalog = false) is released before the geometry is read.
+        async ValueTask<bool> CheckFragments() => FragmentParser.Check(await segments.Fragments!.GetDataAsync().ConfigureAwait(false),
+            sharedNodes, readTextures, segments.FormatVersion);
+
+        // Keep the decoded records and fragments in a separate frame, released before the full tree is built.
         async ValueTask ReadPlacements()
         {
             var leafMaterials = emit is null ? null : await ReadHierarchy(segments.Hierarchy!, segments.PartitionProps,
@@ -221,9 +225,9 @@ internal static class ModelGraphReader
                 throw new InvalidDataException($"{FragmentsSegment}: fragments without geometry");
             }
 
-            // With a hierarchy the layout cannot be compact. Release the fragment reader's temporary objects before decoding vertices.
-            Fragment[]? fragments = emit is null ? null : FragmentParser.Read(await segments.Fragments!.GetDataAsync().ConfigureAwait(false),
-                sharedNodes, readTextures, false, segments.FormatVersion);
+            // Streaming keeps no fragment table: this pass checks the stream before the vertices are decoded, and the link checks and the
+            // delivery each read it again. With a hierarchy the layout cannot be compact.
+            bool legacyTrailers = emit is not null && await CheckFragments().ConfigureAwait(false);
             using var scratch = emit is not null && options.PlacementScratchDirectory is { } directory
                 ? new GeometryScratch(GeometryScratch.CreateFile(directory), options.PlacementCacheBytes, options.RetainPlacementNormals,
                     segments.FormatVersion)
@@ -232,18 +236,22 @@ internal static class ModelGraphReader
             var (records, compact) = await GeometrySegmentReader.ReadAsync(segments.GeometryChunks, segments.Toc, cancellationToken,
                 allowCompact: segments.Hierarchy is null && segments.Fragments is not null, segments.FormatVersion,
                 retainNormals: emit is null || options.RetainPlacementNormals, scratch).ConfigureAwait(false);
-            fragments ??= segments.Fragments is null ? [] : FragmentParser.Read(await segments.Fragments.GetDataAsync().ConfigureAwait(false),
-                sharedNodes, readTextures, compact, segments.FormatVersion);
+            byte[]? fragmentData = segments.Fragments is null ? null : await segments.Fragments.GetDataAsync().ConfigureAwait(false);
+            IEnumerable<Fragment> fragments = fragmentData is null ? []
+                : emit is null ? FragmentParser.Read(fragmentData, sharedNodes, readTextures, compact, segments.FormatVersion)
+                : FragmentParser.Replay(fragmentData, sharedNodes, readTextures, segments.FormatVersion, legacyTrailers);
+            fragmentData = null;
             Func<int, GeometryLink> link = scratch is null ? index => records[index].Link : scratch.Link;
             CheckLinks(fragments, scratch?.Count ?? records.Length, link, compact ? null : preorder, leafMaterials, compact, cancellationToken);
             var materialsByKey = new Dictionary<(string, byte, byte, byte, byte, NwcXRef?, bool), NwcMaterial>();
             var references = MaterialTextureParser.Index(xRefs);
             object? elementKey = null;
             int? keptSeq = null;
-            for (int k = 0; k < fragments.Length; k++)
+            int k = -1;
+            foreach (var fragment in fragments)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var fragment = fragments[k];
+                k++;
 
                 // A class-181 record has no mesh or placement to read, so its fragment leaves the model. Ids stay the fragment
                 // indices and GeometryIndex stays the record index, so the others keep them whether or not a reference sits between.
@@ -584,28 +592,32 @@ internal static class ModelGraphReader
     private static long EndOf(LcRawStream stream) => stream.FileOffset + stream.CompressedLength;
 
     // The links of docs/format-notes.md §2.2, §2.4 and §2.5, all checked before any mesh or transform is built.
-    private static void CheckLinks(Fragment[] fragments, int recordCount, Func<int, GeometryLink> link, IReadOnlyList<NwcNode>? preorder,
+    private static void CheckLinks(IEnumerable<Fragment> fragments, int recordCount, Func<int, GeometryLink> link, IReadOnlyList<NwcNode>? preorder,
         string?[]? leafMaterials, bool compact, CancellationToken cancellationToken)
     {
-        if (compact && fragments.Length != recordCount)
+        if (compact && fragments.Count() != recordCount)
         {
             throw new InvalidDataException($"{FragmentsSegment}: compact fragment count differs from the geometry record count");
         }
 
         int? nodeCount = preorder?.Count ?? leafMaterials?.Length;
-        for (int k = 0; k < fragments.Length; k++)
+        int k = -1;
+        int previousSeq = int.MinValue;
+        foreach (var fragment in fragments)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var fragment = fragments[k];
+            k++;
             if (compact && (fragment.Seq != k || fragment.Record != k + 1 || fragment.PrimitiveCount != 0))
             {
                 throw Link(k, "compact fragment does not match the record order or has a stored primitive count");
             }
 
-            if (k > 0 && fragment.Seq < fragments[k - 1].Seq)
+            if (fragment.Seq < previousSeq)
             {
                 throw Link(k, "seq is less than the previous fragment's");
             }
+
+            previousSeq = fragment.Seq;
 
             if (nodeCount is int count)
             {

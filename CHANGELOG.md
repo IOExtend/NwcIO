@@ -30,6 +30,7 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 ### Performance
 
 - Avoid allocating unused child, property, hyperlink and mesh lists when reading large scene trees.
+- `OnMeshPlacement` no longer keeps a table of all fragments or the parsed objects behind it. On generated files with 1,000,000 placements the smallest managed heap that opens the file with a scratch directory and `KeepStreamCatalog = false` fell from 574-1084 MiB to 160-478 MiB (#368).
 
 ## [0.22.0] - 2026-12-19
 
