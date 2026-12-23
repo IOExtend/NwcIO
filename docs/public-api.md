@@ -136,6 +136,17 @@ mesh exports, require an ordinary open.
 Cancellation is checked between placements. A callback exception aborts the open and propagates
 to the caller. Discard partial results if opening fails or is cancelled, even after the last callback.
 
+#### Borrowing placement data
+
+Set `OnBorrowedMeshPlacement` instead of `OnMeshPlacement` when a synchronous consumer does not
+need a `NwcMesh`. It receives the same leaf ID and document unit, plus a stack-only `NwcMeshPlacement`
+with geometry, material and pose. The reader does not create per-placement mesh or transform objects.
+Treat the data as read-only and copy anything you want to keep after the callback. Use `GeometryIndex`
+to identify instances of the same record; a nonempty `Matrix` takes precedence over the uniform pose.
+
+Both callbacks use the same eligibility, ordering, validation and scratch-file options. Setting both
+is an error. When `ReadTransforms` is false, `HasTransform` is false and the pose is identity.
+
 #### Limiting memory with a scratch directory
 
 When the decoded geometry does not fit in memory, name an existing directory for a temporary file:

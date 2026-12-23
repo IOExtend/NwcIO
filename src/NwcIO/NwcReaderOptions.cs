@@ -45,14 +45,32 @@ public sealed class NwcReaderOptions
     /// </remarks>
     public Action<int, Model.NwcMesh, NwcLengthUnit>? OnMeshPlacement { get; set; }
 
-    /// <summary>Keep vertex normals on meshes delivered to <see cref="OnMeshPlacement"/> (default: true).
-    /// False still validates the normal data but leaves <see cref="Model.NwcMesh.Normals"/> null.</summary>
+    /// <summary>
+    /// Like <see cref="OnMeshPlacement"/>, but borrows geometry and pose for the duration of a synchronous callback
+    /// instead of constructing a <see cref="Model.NwcMesh"/> and <see cref="Model.NwcTransform"/>.
+    /// </summary>
+    /// <remarks>
+    /// The two callbacks are mutually exclusive. Open each model separately, treat the borrowed data as read-only,
+    /// and copy what you need to keep. Discard partial results if opening fails or is cancelled.
+    /// </remarks>
+    public Model.NwcMeshPlacementHandler? OnBorrowedMeshPlacement { get; set; }
+
+    internal void ValidatePlacementCallbacks()
+    {
+        if (OnMeshPlacement is not null && OnBorrowedMeshPlacement is not null)
+        {
+            throw new ArgumentException("Only one mesh placement callback can be set.");
+        }
+    }
+
+    /// <summary>Keep vertex normals in streamed placements (default: true).
+    /// False still validates the normal data but leaves the delivered normals null.</summary>
     public bool RetainPlacementNormals { get; set; } = true;
 
     /// <summary>
-    /// An existing directory for a temporary copy of the geometry records while <see cref="OnMeshPlacement"/> streams them
+    /// An existing directory for a temporary copy of the geometry records while placements are streamed
     /// (default: null, which keeps every decoded record in memory). Placements then decode their record from that file on demand.
-    /// Ignored when the reader does not call <see cref="OnMeshPlacement"/>.
+    /// Ignored when the reader does not call either placement callback.
     /// </summary>
     /// <remarks>
     /// This trades disk I/O and repeated decoding for memory. The file holds unencrypted model geometry and can reach the inflated size

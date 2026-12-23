@@ -179,10 +179,12 @@ internal static class ModelGraphReader
         var sharedNodes = segments.SharedNodes is not null && ((options.BuildSceneTree && segments.Hierarchy is not null) || readGeometry)
             ? new SharedNodeTable(await segments.SharedNodes.GetDataAsync().ConfigureAwait(false), readTextures)
             : null;
-        var emit = options.BuildSceneTree && options.ReadMeshes && segments.Hierarchy is not null && segments.Fragments is not null
-            ? options.OnMeshPlacement : null;
+        bool canStream = options.BuildSceneTree && options.ReadMeshes && segments.Hierarchy is not null && segments.Fragments is not null;
+        var emit = canStream ? options.OnMeshPlacement : null;
+        var borrow = canStream ? options.OnBorrowedMeshPlacement : null;
+        bool streaming = emit is not null || borrow is not null;
         IReadOnlyList<NwcNode>? preorder = null;
-        if (options.BuildSceneTree && emit is null)
+        if (options.BuildSceneTree && !streaming)
         {
             preorder = segments.Hierarchy is null
                 ? [new NwcNode { Id = 0, Name = rootName, Class = "Model", Tag = 0 }]
@@ -198,7 +200,7 @@ internal static class ModelGraphReader
             await ReadPlacements().ConfigureAwait(false);
         }
 
-        if (emit is not null)
+        if (streaming)
         {
             cancellationToken.ThrowIfCancellationRequested();
             preorder = await ReadTree().ConfigureAwait(false);
@@ -217,7 +219,7 @@ internal static class ModelGraphReader
         // Keep the decoded records and fragments in a separate frame, released before the full tree is built.
         async ValueTask ReadPlacements()
         {
-            var leafMaterials = emit is null ? null : await ReadHierarchy(segments.Hierarchy!, segments.PartitionProps,
+            var leafMaterials = !streaming ? null : await ReadHierarchy(segments.Hierarchy!, segments.PartitionProps,
                 (data, props) => HierarchyParser.ReadLeafMaterials(data, guids.Length, props,
                     options.MaxExpandedPropertyReferences, sharedNodes, cancellationToken)).ConfigureAwait(false);
             if (segments.Toc is null)
@@ -227,18 +229,18 @@ internal static class ModelGraphReader
 
             // Streaming keeps no fragment table: this pass checks the stream before the vertices are decoded, and the link checks and the
             // delivery each read it again. With a hierarchy the layout cannot be compact.
-            bool legacyTrailers = emit is not null && await CheckFragments().ConfigureAwait(false);
-            using var scratch = emit is not null && options.PlacementScratchDirectory is { } directory
+            bool legacyTrailers = streaming && await CheckFragments().ConfigureAwait(false);
+            using var scratch = streaming && options.PlacementScratchDirectory is { } directory
                 ? new GeometryScratch(GeometryScratch.CreateFile(directory), options.PlacementCacheBytes, options.RetainPlacementNormals,
                     segments.FormatVersion)
                 : null;
             // Some geometry-only caches have a packed TOC, four-byte-aligned records and literal triangle indices.
             var (records, compact) = await GeometrySegmentReader.ReadAsync(segments.GeometryChunks, segments.Toc, cancellationToken,
                 allowCompact: segments.Hierarchy is null && segments.Fragments is not null, segments.FormatVersion,
-                retainNormals: emit is null || options.RetainPlacementNormals, scratch).ConfigureAwait(false);
+                retainNormals: !streaming || options.RetainPlacementNormals, scratch).ConfigureAwait(false);
             byte[]? fragmentData = segments.Fragments is null ? null : await segments.Fragments.GetDataAsync().ConfigureAwait(false);
             IEnumerable<Fragment> fragments = fragmentData is null ? []
-                : emit is null ? FragmentParser.Read(fragmentData, sharedNodes, readTextures, compact, segments.FormatVersion)
+                : !streaming ? FragmentParser.Read(fragmentData, sharedNodes, readTextures, compact, segments.FormatVersion)
                 : FragmentParser.Replay(fragmentData, sharedNodes, readTextures, segments.FormatVersion, legacyTrailers);
             fragmentData = null;
             Func<int, GeometryLink> link = scratch is null ? index => records[index].Link : scratch.Link;
@@ -265,6 +267,16 @@ internal static class ModelGraphReader
 
                 // Keep the source envelope and include vertices beyond its rounded float endpoints.
                 var parametricBounds = record.Parametric is null ? (BoundingBox3d?)null : fragment.Bounds.Union(record.Bounds);
+                var leaf = compact || !options.ReadMeshes ? null : preorder?[fragment.Seq];
+                var material = options.ReadMeshes && options.ReadMaterials && (compact || leaf is not null || leafMaterials is not null
+                    || fragment.Look.NoMaterial || fragment.Look.DiffuseTexturePath is not null)
+                    ? MaterialOf(leaf?.MaterialName ?? leafMaterials?[fragment.Seq], fragment.Look, references, materialsByKey, materials) : null;
+                if (borrow is not null)
+                {
+                    borrow(fragment.Seq, new NwcMeshPlacement(k, record, in fragment, options.ReadTransforms, parametricBounds, material), unit);
+                    continue;
+                }
+
                 NwcTransform? transform = null;
                 if (options.ReadTransforms)
                 {
@@ -284,7 +296,6 @@ internal static class ModelGraphReader
                 if (options.ReadMeshes)
                 {
                     // Meshes of one record share its arrays: it is decoded once, unless a scratch file replays it.
-                    var leaf = compact ? null : preorder?[fragment.Seq];
                     // Seq never decreases, so the fragments of one leaf are consecutive among the kept ones; a new object keeps keys apart across documents.
                     elementKey = fragment.Seq == keptSeq ? elementKey : new object();
                     keptSeq = fragment.Seq;
@@ -308,10 +319,7 @@ internal static class ModelGraphReader
                         Transform = transform,
                         Node = leaf,
                         ElementKey = elementKey,
-
-                        Material = options.ReadMaterials && (compact || leaf is not null || leafMaterials is not null
-                            || fragment.Look.NoMaterial || fragment.Look.DiffuseTexturePath is not null)
-                            ? MaterialOf(leaf?.MaterialName ?? leafMaterials?[fragment.Seq], fragment.Look, references, materialsByKey, materials) : null,
+                        Material = material,
                     };
                     if (emit is not null)
                     {
