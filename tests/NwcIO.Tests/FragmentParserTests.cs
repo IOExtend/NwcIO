@@ -165,6 +165,29 @@ public class FragmentParserTests
 
     private static object? Next(LcObjectReader reader) => reader.ReadPointer([14, 55], _ => new string((char)('0' + reader.ReadInt32()), 1));
 
+    // The generated record hash is a fixed linear combination of the field hashes, so a file can give every appearance values
+    // with one hash. The key must still spread them across buckets.
+    [Fact]
+    public void FragmentLook_AppearancesThatCollideWithoutSeeding_SpreadAcrossHashBuckets()
+    {
+        const int multiplier = -1521134295;
+        int shift = unchecked(multiplier * multiplier * multiplier);
+        var looks = new List<FragmentLook>();
+        for (int k = 1; looks.Count < 512; k++)
+        {
+            float red = BitConverter.Int32BitsToSingle(0x3F800000 + k);
+            // The transparency bit pattern that cancels the red change in the unseeded linear hash.
+            float transparency = BitConverter.Int32BitsToSingle(unchecked(0x3F000000 - k * shift));
+            if (float.IsFinite(transparency))
+            {
+                looks.Add(new FragmentLook(red, 0, 0, transparency));
+            }
+        }
+
+        Assert.Equal(looks.Count, looks.Distinct().Count());
+        Assert.True(looks.Select(look => look.GetHashCode()).Distinct().Count() > looks.Count * 3 / 4);
+    }
+
     [Fact]
     public void Read_F1_DecodesPosesBoundsAndRecords()
     {

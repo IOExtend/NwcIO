@@ -25,7 +25,11 @@ internal readonly record struct Fragment(
 /// <paramref name="NoMaterial"/> marks an appearance whose flags omit the class-54 material; its colour fields are then zero.
 /// </summary>
 internal readonly record struct FragmentLook(float R, float G, float B, float Transparency, string? DiffuseTexturePath = null,
-    bool NoMaterial = false);
+    bool NoMaterial = false)
+{
+    // HashCode.Combine seeds the mixing, so crafted colour and transparency values cannot share one hash bucket.
+    public override int GetHashCode() => HashCode.Combine(R, G, B, Transparency, DiffuseTexturePath, NoMaterial);
+}
 
 /// <summary>Strict reader of the <c>LcOpNwdFragments</c> object graph (docs/format-notes.md §2.2, §2.4).</summary>
 internal static class FragmentParser
