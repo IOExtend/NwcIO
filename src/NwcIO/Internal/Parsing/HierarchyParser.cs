@@ -494,19 +494,24 @@ internal static class HierarchyParser
                 Transform = node.Transform,
                 SourceIfcGlobalId = node.SourceIfcGlobalId,
             };
-            if (includeProperties)
+            if (includeProperties && node.Tabs is { } tabs)
             {
-                occurrence.Properties.EnsureCapacity((int)node.OwnProperties - node.Tabs.Count);
-                occurrence.PropertyTabs.AddRange(node.Tabs);
-                foreach (var tab in node.Tabs)
+                occurrence.PropertyTabs.AddRange(tabs);
+                int propertyCount = (int)node.OwnProperties - tabs.Count;
+                if (propertyCount > 0)
                 {
-                    occurrence.Properties.AddRange(tab.Properties);
+                    var properties = occurrence.Properties;
+                    properties.EnsureCapacity(propertyCount);
+                    foreach (var tab in tabs)
+                    {
+                        properties.AddRange(tab.Properties);
+                    }
                 }
+            }
 
-                if (node.Hyperlinks.Count > 0)
-                {
-                    occurrence.Hyperlinks.AddRange(node.Hyperlinks);
-                }
+            if (includeProperties && node.Hyperlinks is { } hyperlinks)
+            {
+                occurrence.Hyperlinks.AddRange(hyperlinks);
             }
 
             // X > 0 marks an element node (docs/format-notes.md §2.2). The exporter writes some elements as two sibling nodes with one X;
@@ -520,7 +525,8 @@ internal static class HierarchyParser
                 occurrence.IsElement = true;
                 occurrence.Element = occurrence;
                 occurrence.ElementGuid = guids[node.X - 1];
-                occurrence.IfcGlobalId = IfcParameter(node.Tabs) ?? IfcGuid.ToIfcGuid(occurrence.ElementGuid.Value);
+                string? ifcId = node.Tabs is null ? null : IfcParameter(node.Tabs);
+                occurrence.IfcGlobalId = ifcId ?? IfcGuid.ToIfcGuid(occurrence.ElementGuid.Value);
                 firstByX.Add(node.X, occurrence);
             }
             else if (ReferenceEquals(first.Parent, parent))
@@ -575,8 +581,8 @@ internal static class HierarchyParser
         string? MaterialName,
         NwcTransform? Transform,
         string? SourceIfcGlobalId,
-        List<NwcPropertyTab> Tabs,
-        List<NwcHyperlink> Hyperlinks,
+        List<NwcPropertyTab>? Tabs,
+        List<NwcHyperlink>? Hyperlinks,
         long OwnProperties,
         Node[] Children,
         long Size,
@@ -717,8 +723,8 @@ internal static class HierarchyParser
             }
 
             int attributeCount = _reader.ReadCount(4);
-            var tabs = new List<NwcPropertyTab>();
-            var hyperlinks = new List<NwcHyperlink>();
+            List<NwcPropertyTab>? tabs = null;
+            List<NwcHyperlink>? hyperlinks = null;
             long ownProperties = 0;
             string? materialName = null;
             NwcTransform? transform = null;
@@ -728,7 +734,7 @@ internal static class HierarchyParser
                 switch (_reader.ReadPointer(AttributeClasses, _readBody) ?? _roots!.Take())
                 {
                     case NwcPropertyTab tab:
-                        tabs.Add(tab);
+                        (tabs ??= []).Add(tab);
 
                         // An empty tab still costs a PropertyTabs entry in every occurrence.
                         ownProperties = checked(ownProperties + tab.Properties.Count + 1);
@@ -739,8 +745,8 @@ internal static class HierarchyParser
                     case NwcTransform xform:
                         transform ??= xform;
                         break;
-                    case List<NwcHyperlink> links:
-                        hyperlinks.AddRange(links);
+                    case List<NwcHyperlink> { Count: > 0 } links:
+                        (hyperlinks ??= []).AddRange(links);
                         break;
                 }
             }
@@ -757,7 +763,7 @@ internal static class HierarchyParser
             }
 
             var (size, propertyReferences, height) = Measure(children, ownProperties);
-            var sourceIfcGlobalId = FindSourceIfcGlobalId(tabs);
+            var sourceIfcGlobalId = tabs is null ? null : FindSourceIfcGlobalId(tabs);
             return new Node(classId, name ?? username?.Display ?? "", username?.Internal ?? "", x, hidden, materialName, transform, sourceIfcGlobalId, tabs, hyperlinks, ownProperties, children, size, propertyReferences, height);
         }
 

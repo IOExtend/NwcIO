@@ -22,17 +22,23 @@ public sealed class NwcNode
     /// <summary>Parent node in the scene tree, or null for root nodes.</summary>
     public NwcNode? Parent { get; set; }
 
+    private List<NwcNode>? _children;
+    private List<NwcPropertyRecord>? _properties;
+    private List<NwcPropertyTab>? _propertyTabs;
+    private List<NwcHyperlink>? _hyperlinks;
+    private List<NwcMesh>? _meshes;
+
     /// <summary>Child nodes nested under this item.</summary>
-    public List<NwcNode> Children { get; } = [];
+    public List<NwcNode> Children => LazyInitializer.EnsureInitialized(ref _children);
 
     /// <summary>Properties attached directly to this node.</summary>
-    public List<NwcPropertyRecord> Properties { get; } = [];
+    public List<NwcPropertyRecord> Properties => LazyInitializer.EnsureInitialized(ref _properties);
 
     /// <summary>Property tabs in DbCache slot order, or grouped by record class for a linked writer cache. Tab records also appear in <see cref="Properties"/>.</summary>
-    public List<NwcPropertyTab> PropertyTabs { get; } = [];
+    public List<NwcPropertyTab> PropertyTabs => LazyInitializer.EnsureInitialized(ref _propertyTabs);
 
     /// <summary>Hyperlinks / URLs attached directly to this node (class 79 <c>LcOaURLAttribute</c>).</summary>
-    public List<NwcHyperlink> Hyperlinks { get; } = [];
+    public List<NwcHyperlink> Hyperlinks => LazyInitializer.EnsureInitialized(ref _hyperlinks);
 
     /// <summary>
     /// Element unique identifier (GUID) if assigned. On a model file read through its DbCache directory it is the Revit export GUID
@@ -79,7 +85,7 @@ public sealed class NwcNode
     public NwcMesh? Mesh { get; set; }
 
     /// <summary>Every mesh instance placed at this node in a DbCache model or a linked writer cache.</summary>
-    public List<NwcMesh> Meshes { get; } = [];
+    public List<NwcMesh> Meshes => LazyInitializer.EnsureInitialized(ref _meshes);
 
-    public override string ToString() => $"{Name} ({Class}) [Children: {Children.Count}, Props: {Properties.Count}]";
+    public override string ToString() => $"{Name} ({Class}) [Children: {_children?.Count ?? 0}, Props: {_properties?.Count ?? 0}]";
 }
