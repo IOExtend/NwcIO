@@ -19,6 +19,9 @@ public class PartitionLengthUnitTests
     [InlineData("LcNwcLoaderPlugin:lclddwg", 2, NwcLengthUnit.Millimeters)]
     [InlineData("LcNwcLoaderPlugin:lcldrvm", 0, NwcLengthUnit.Meters)]
     [InlineData("LcNwcLoaderPlugin:lcldvue", 3, NwcLengthUnit.Feet)]
+    [InlineData("LcNwcLoaderPlugin:lcldrevit", 3, NwcLengthUnit.Feet)]
+    [InlineData("LcNwcLoaderPlugin:lcldrevit", 2, NwcLengthUnit.Millimeters)]
+    [InlineData("LcNwcLoaderPlugin:lcldrevit-alias", 3, NwcLengthUnit.Unknown)]
     [InlineData("LcNwcLoaderPlugin:lcldvue-alias", 3, NwcLengthUnit.Unknown)]
     [InlineData("LcNwcLoaderPlugin:lclddwg-alias", 2, NwcLengthUnit.Unknown)]
     public void Open_LegacyPartition_UsesOnlyTheKnownLoaderIdentifier(string loader, int code, NwcLengthUnit unit)
