@@ -382,11 +382,38 @@ public class GeometryRecordParserTests
     [InlineData("R1", 108, "02000000", "second primitive count differs")]                      // second P count differs
     [InlineData("R1", 104, "00000000", "primitive length width is not in 1..31")]              // P bits = 0
     [InlineData("R1", 116, "FFFFFFFF", "corner count is negative")]                            // S < 0
-    [InlineData("R1", 4, "60000000", "slot set does not match the class")]                     // class 96 with an N slot: slot set
+    [InlineData("R1", 4, "60000000", "record does not end at its TOC length")]              // triangle data after the point flag
+    [InlineData("R4", 4, "60000000", "slot set does not match the class")]                     // points with UVs
     [InlineData("R4", 80, "05000000", "UV count is neither p1 nor -p1")]                       // UV count neither p1 nor -p1
     [InlineData("R3", 92, "00000000", "colour palette size is not positive")]                  // colour palette size 0
     public void Parse_GrammarViolation_Throws(string vector, int offset, string bytes, string rule)
         => AssertRule(rule, FormatVectors.Patched(Vector(vector), offset, Convert.FromHexString(bytes)));
+
+    // Keep R1's positions, axis normals and added colour slot, then replace the triangle data with a point flag.
+    private static byte[] PackedPointsWithNormals() =>
+        [.. Words([100, 96]), .. BuildR1WithColours()[8..124], .. Words([1])];
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Parse_PackedPointsWithNormals_PreservesPositionsAndColours(bool retainNormals)
+    {
+        var points = GeometryRecordParser.Parse(PackedPointsWithNormals(), 16, retainNormals: retainNormals);
+
+        Assert.True(points.IsPoints);
+        Assert.Equal(GeometryRecordParser.Parse(FormatVectors.R1, 16).Vertices, points.Vertices);
+        Assert.Equal(Enumerable.Repeat(new RgbaColor(0x33 / 255f, 0x22 / 255f, 0x11 / 255f, 0), 4), points.PointColors);
+        Assert.Null(points.Normals);
+        Assert.Empty(points.Indices);
+        Assert.Empty(points.LineIndices);
+    }
+
+    [Theory]
+    [InlineData(84, "FDFFFFFF", "normal count is not -p1")]
+    [InlineData(92, "D6", "lead byte is undefined")]
+    [InlineData(124, "02000000", "point record flag is neither 0 nor 1")]
+    public void Parse_MalformedPackedPointsWithNormals_Throws(int offset, string bytes, string rule)
+        => AssertRule(rule, FormatVectors.Patched(PackedPointsWithNormals(), offset, Convert.FromHexString(bytes)));
 
     // A slot set the class forbids, each slot otherwise well formed (docs/format-notes.md §2.6): R3 + a raw UV slot before its colours
     [Fact]
