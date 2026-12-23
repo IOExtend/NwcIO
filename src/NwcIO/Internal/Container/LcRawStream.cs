@@ -55,10 +55,17 @@ internal sealed record LcRawStream
         init => _data = value;
     }
 
-    public Func<ValueTask<byte[]>>? ReadPayload { get; init; }
+    public Func<Memory<byte>, ValueTask>? ReadPayload { get; init; }
     public bool RequiresAsyncRead { get; init; }
 
-    public ValueTask<byte[]> GetDataAsync() => _data is not null ? ValueTask.FromResult(_data) : ReadPayload!();
+    public ValueTask<byte[]> GetDataAsync() => _data is not null ? ValueTask.FromResult(_data) : ReadOwnedPayloadAsync();
+
+    private async ValueTask<byte[]> ReadOwnedPayloadAsync()
+    {
+        var payload = GC.AllocateUninitializedArray<byte>(DeferredLength);
+        await ReadPayload!(payload).ConfigureAwait(false);
+        return payload;
+    }
 
     public async ValueTask<LcRawStream> LoadAsync() =>
         RequiresAsyncRead

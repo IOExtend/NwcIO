@@ -22,9 +22,47 @@ public class ContainerReaderTests
         Assert.Equal(payload.Length, stream.DecompressedLength);
         Assert.Equal(NwcStreamKind.Geometry, stream.VerifiedPrefixKind);
 
-        var guarded = stream with { ReadPayload = static () => throw new InvalidOperationException("Unexpected replay.") };
+        var guarded = stream with { ReadPayload = static _ => throw new InvalidOperationException("Unexpected replay.") };
         StreamClassifier.ClassifyAll([guarded]);
         Assert.Equal(NwcStreamKind.Geometry, guarded.Kind);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Read_DeferredGeometry_CrossesChunksWithoutChangingOwnedPayloads(bool asynchronous)
+    {
+        static byte[] Payload(int size, byte value)
+        {
+            var bytes = new byte[size];
+            Array.Fill(bytes, value);
+            return bytes;
+        }
+
+        byte[] first = Payload(70_000, 1);
+        byte[] second = Payload(70_000, 2);
+        byte[] third = Payload(17_000, 3);
+        byte[] last = Payload(73_000, 4);
+        byte[][] payloads = [first, second, third, last];
+        using var input = new MemoryStream(ContainerWith(payloads.SelectMany(CompressZlib).ToArray()));
+        var container = asynchronous
+            ? await NwcContainerReader.ReadAsync(input, NwcContainerReader.DefaultMaxDecompressedStreamBytes,
+                NwcContainerReader.DefaultMaxTotalDecompressedBytes, deferPayloads: true, ValueTask.FromResult, default)
+            : NwcContainerReader.Read(input, NwcContainerReader.DefaultMaxDecompressedStreamBytes,
+                NwcContainerReader.DefaultMaxTotalDecompressedBytes, deferPayloads: true, static result => result, default);
+        var chunks = container.Streams;
+        Assert.Equal(payloads.Length, chunks.Count);
+
+        byte[] owned = await chunks[0].GetDataAsync();
+        var eager = chunks[0] with { Data = owned, ReadPayload = null, RequiresAsyncRead = false };
+        var cursor = new GeometryChunkReader([chunks[0], chunks[1], chunks[2], eager, chunks[3]]);
+        Assert.Equal(first[..^2], (await cursor.ReadAsync(first.Length - 2, default)).ToArray());
+        byte[] crossing = [.. first[^2..], .. second, .. third[..7]];
+        Assert.Equal(crossing, (await cursor.ReadAsync(crossing.Length, default)).ToArray());
+        Assert.Equal(third[7..], (await cursor.ReadAsync(third.Length - 7, default)).ToArray());
+        Assert.Equal(first, (await cursor.ReadAsync(first.Length, default)).ToArray());
+        Assert.Equal(last, (await cursor.ReadAsync(last.Length, default)).ToArray());
+        Assert.Equal(first, owned);
     }
 
     [Fact]
