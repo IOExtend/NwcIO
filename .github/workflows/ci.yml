@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Reviewed commit to test on macOS, e.g. the 40-character head SHA of a pull request
+        required: false
 
 permissions:
   contents: read
@@ -52,10 +57,19 @@ jobs:
       - run: dotnet build NwcIO.slnx -c Release --no-restore
       - run: dotnet test NwcIO.slnx -c Release --no-build
 
+  # macOS runners starve in the queue for pull requests and time out without testing anything;
+  # main keeps the coverage, and a PR can be checked with a manual run.
   test-macos:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     steps:
+      # Fork pull requests have no branch here; dispatch from main with ref=<head SHA of the
+      # pull request>, read the diff first. A full SHA is pinned at dispatch time, unlike
+      # refs/pull/N/head, which resolves at checkout and may pick up unreviewed pushes.
+      # An empty input keeps the default checkout.
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: |
