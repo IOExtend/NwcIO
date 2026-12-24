@@ -63,6 +63,147 @@ public class MeshPlacementTests
         Assert.All(leaves.Take(2), leaf => Assert.Equal("42", Assert.Single(leaf.Properties).Value));
     }
 
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task OpenAsync_BorrowedPlacementsMatchStoredGeometryAndPose(bool useScratch, bool attributes)
+    {
+        var first = new Frag(2, new(1, 2, 3), -2, 2, 4, Rec: 1, Look: new Look(1, 0, 0, 0, 0.25f));
+        byte[] fragments = SyntheticFragments.Build(first,
+            first with { LinearPose = [2, 1, 0, 0, 1, 0, 0, 0, 1], SharesGeometryOf = 0, Look = null });
+        byte[] bytes = SyntheticNwcFile.Build(FormatVectors.H1, fragments, [FormatVectors.R1], [120]);
+        using var reference = new MemoryStream(bytes);
+        var expected = NwcDocument.Open(reference, new() { LengthUnit = NwcLengthUnit.Millimeters });
+        using var input = new MemoryStream(bytes);
+        int arrived = 0;
+        var actual = await NwcDocument.OpenAsync(input, new()
+        {
+            KeepStreamCatalog = false,
+            PlacementScratchDirectory = useScratch ? Path.GetTempPath() : null,
+            RetainPlacementNormals = attributes,
+            ReadTransforms = attributes,
+            ReadMaterials = attributes,
+            LengthUnit = expected.LengthUnit,
+            OnBorrowedMeshPlacement = (leafId, placement, unit) =>
+            {
+                var mesh = expected.Meshes[arrived++];
+                Assert.Equal(expected.LengthUnit, unit);
+                Assert.Equal(mesh.Node!.Id, leafId);
+                Assert.Equal((mesh.Id, mesh.GeometryIndex), (placement.Id, placement.GeometryIndex));
+                Assert.Equal(mesh.Vertices, placement.Vertices);
+                Assert.Equal(mesh.Indices, placement.Indices);
+                Assert.Equal(mesh.BoundingBox, placement.BoundingBox);
+                Assert.Equal(attributes, placement.HasTransform);
+                Assert.Equal(attributes ? mesh.Transform!.BoundingBox : null, placement.TransformBoundingBox);
+                Assert.Equal(attributes ? mesh.Transform!.Translation : Vector3d.Zero, placement.Translation);
+                Assert.Equal(attributes ? mesh.Transform!.Rotation : Quaterniond.Identity, placement.Rotation);
+                Assert.Equal(attributes ? mesh.Transform!.Scale : 1, placement.Scale);
+                Assert.Equal(attributes ? mesh.Transform!.Matrix ?? [] : [], placement.Matrix.ToArray());
+                Assert.Equal(attributes ? mesh.Normals : null, placement.Normals);
+                Assert.Equal(attributes ? mesh.Material!.Name : null, placement.Material?.Name);
+                Assert.Equal(attributes ? mesh.Material!.Color : null, placement.Material?.Color);
+            },
+        });
+
+        Assert.Equal(expected.Meshes.Count, arrived);
+        Assert.Empty(actual.Meshes);
+        Assert.Empty(actual.Transforms);
+        Assert.NotEmpty(actual.RootNode!.Children);
+    }
+
+    [Fact]
+    public async Task OpenAsync_BorrowedPlacementsExposeLinesPointsTexCoordsTextAndParametric()
+    {
+        // Keep R1's positions, axis normals and added colour slot, then replace the triangle data with a point flag.
+        static byte[] Words(uint[] words)
+        {
+            var data = new byte[4 * words.Length];
+            for (int i = 0; i < words.Length; i++)
+            {
+                BitConverter.TryWriteBytes(data.AsSpan(4 * i), words[i]);
+            }
+
+            return data;
+        }
+        byte[] r1Colours = [.. FormatVectors.R1[..96], .. Words([103, 58, 5634, 0xFFFFFFFC, 1, 0x33221100, 0x00008200]), .. FormatVectors.R1[100..]];
+        byte[] points = [.. Words([100, 96]), .. r1Colours[8..124], .. Words([1])];
+        byte[] text = new LcGraphWriter().Int(100).Int(103).Str("Étage 1")
+            .Float(0).Float(0).Float(0).Float(1).Float(1).Float(0)
+            .Float(0).Float(0).Float(0).Float(1).Float(2).Float(3).Int(7).ToArray();
+        byte[] disk = new LcGraphWriter().Int(100).Int(104).Int(3)
+            .Float(1).Float(1).Float(0)
+            .Float(1).Float(0).Float(0).Float(0).Float(1).Float(0)
+            .Float(1).ToArray();
+        byte[] side = new LcGraphWriter().Int(100).Int(105).Int(0x00030003)
+            .Float(1).Float(1).Float(0).Float(1).Float(1).Float(3)
+            .Float(1).Float(0).Float(0).Float(0).Float(1).Float(0)
+            .Float(1).ToArray();
+        byte[][] records = [FormatVectors.R3, FormatVectors.R4, points, text, disk, side];
+        byte[] fragments = SyntheticFragments.Build(
+            new Frag(2, new(1, 2, 3), -2, 4, 4, Rec: 1),
+            new Frag(2, new(1, 2, 3), -2, 2, 4, Rec: 2),
+            new Frag(2, new(1, 2, 3), -2, 4, 4, Rec: 3),
+            new Frag(2, new(10, 0, 0), -2, 9, 27, Rec: 4, MaxY: 2, MaxZ: 3),
+            new Frag(2, new(10, 0, 0), 1, 32, 0, Rec: 5, MaxX: 2, MaxY: 2),
+            new Frag(2, new(10, 0, 0), 1, 64, 0, Rec: 6, MaxX: 2.25f, MaxY: 2, MaxZ: 3));
+        byte[] bytes = SyntheticNwcFile.Build(FormatVectors.H1, fragments, [[.. records[0], .. records[1], .. records[2], .. records[3], .. records[4], .. records[5]]],
+            records.Select(r => r.Length).ToArray());
+        using var reference = new MemoryStream(bytes);
+        var expected = NwcDocument.Open(reference);
+        using var input = new MemoryStream(bytes);
+        int arrived = 0;
+        await NwcDocument.OpenAsync(input, new()
+        {
+            OnBorrowedMeshPlacement = (leafId, placement, unit) =>
+            {
+                var mesh = expected.Meshes[arrived++];
+                Assert.Equal(2, leafId);
+                Assert.Equal((mesh.Id, mesh.GeometryIndex), (placement.Id, placement.GeometryIndex));
+                Assert.Equal(mesh.Vertices, placement.Vertices);
+                Assert.Equal(mesh.Indices, placement.Indices);
+                Assert.Equal(mesh.LineIndices, placement.LineIndices);
+                Assert.Equal(mesh.Normals, placement.Normals);
+                Assert.Equal(mesh.TexCoords, placement.TexCoords);
+                Assert.Equal(mesh.LineColors, placement.LineColors);
+                Assert.Equal(mesh.IsPointSet, placement.IsPointSet);
+                Assert.Equal(mesh.PointColors, placement.PointColors);
+                Assert.Equal(mesh.Text, placement.Text);
+                Assert.Equal(mesh.TextStyleIndex, placement.TextStyleIndex);
+                Assert.Equal(mesh.BoundingBox, placement.BoundingBox);
+                Assert.Equal(mesh.RoundGeometry, placement.RoundGeometry);
+                Assert.Equal(mesh.Transform!.BoundingBox, placement.TransformBoundingBox);
+                Assert.Equal(mesh.Transform.Translation, placement.Translation);
+                Assert.Equal(mesh.Transform.Rotation, placement.Rotation);
+                Assert.Equal(mesh.Transform.Scale, placement.Scale);
+                Assert.Equal(mesh.Transform.Matrix ?? [], placement.Matrix.ToArray());
+            },
+        });
+
+        Assert.Equal(expected.Meshes.Count, arrived);
+        Assert.Equal(6, arrived);
+        Assert.Equal("Étage 1", expected.Meshes[3].Text);
+        Assert.True(expected.Meshes[2].IsPointSet);
+        Assert.NotNull(expected.Meshes[5].RoundGeometry);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Open_RejectsBothPlacementCallbacks(bool asynchronous)
+    {
+        using var input = new MemoryStream(SyntheticNwcFile.PointSet());
+        var options = new NwcReaderOptions
+        {
+            OnMeshPlacement = (_, _, _) => Assert.Fail("Unexpected callback"),
+            OnBorrowedMeshPlacement = (_, _, _) => Assert.Fail("Unexpected callback"),
+        };
+        var error = asynchronous
+            ? await Assert.ThrowsAsync<ArgumentException>(() => NwcDocument.OpenAsync(input, options))
+            : Assert.Throws<ArgumentException>(() => NwcDocument.Open(input, options));
+        Assert.Contains("Only one mesh placement callback", error.Message);
+    }
+
     [Fact]
     public void Open_OmitsUnrequestedAttributesAndSkipsPointCloudReferencesWithoutRenumbering()
     {
@@ -104,14 +245,20 @@ public class MeshPlacementTests
         using var input = new MemoryStream(bytes);
         int calls = 0;
         var error = Assert.Throws<InvalidDataException>(() => NwcDocument.Open(input, new() { OnMeshPlacement = (_, _, _) => calls++ }));
+        using var borrowedInput = new MemoryStream(bytes);
+        var borrowedError = Assert.Throws<InvalidDataException>(() =>
+            NwcDocument.Open(borrowedInput, new() { OnBorrowedMeshPlacement = (_, _, _) => calls++ }));
 
         Assert.Equal(0, calls);
         Assert.Contains("fragment 1", error.Message);
         Assert.Equal(expected.Message, error.Message);
+        Assert.Equal(expected.Message, borrowedError.Message);
     }
 
-    [Fact]
-    public void Open_ReportsAMalformedFragmentBeforeMalformedGeometry()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Open_ReportsAMalformedFragmentBeforeMalformedGeometry(bool borrowed)
     {
         byte[] fragments = SyntheticFragments.Build(new Frag(2, new(double.NaN, 0, 0), 1, 2, 4, Rec: 1));
         byte[] quad = FormatVectors.R1;
@@ -119,14 +266,17 @@ public class MeshPlacementTests
         using var input = new MemoryStream(SyntheticNwcFile.Build(FormatVectors.H1, fragments, [quad], [quad.Length]));
         var error = Assert.Throws<InvalidDataException>(() => NwcDocument.Open(input, new()
         {
-            OnMeshPlacement = (_, _, _) => Assert.Fail("Invalid input was emitted"),
+            OnMeshPlacement = borrowed ? null : (_, _, _) => Assert.Fail("Invalid input was emitted"),
+            OnBorrowedMeshPlacement = borrowed ? (_, _, _) => Assert.Fail("Invalid input was emitted") : null,
         }));
         Assert.Contains("pose value is not finite", error.Message);
     }
 
     // Flag 0x61 without its override word reads only under the earlier trailer rules.
-    [Fact]
-    public void Open_StreamsFragmentsThatNeedTheEarlierTrailerRules()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Open_StreamsFragmentsThatNeedTheEarlierTrailerRules(bool borrowed)
     {
         byte[] fragments = SyntheticFragments.Build(
             new Frag(2, new(1, 2, 3), 1, 2, 4, Rec: 1, Look: new Look(1, 0, 0, 0, 0, MaterialJson: "{}", Flags: 0x61)),
@@ -135,12 +285,15 @@ public class MeshPlacementTests
         using var reference = new MemoryStream(bytes);
         var expected = NwcDocument.Open(reference).Meshes;
         using var input = new MemoryStream(bytes);
-        var placements = new List<NwcMesh>();
-        NwcDocument.Open(input, new() { OnMeshPlacement = (_, mesh, _) => placements.Add(mesh) });
+        var placements = new List<(int, Vector3d, RgbaColor)>();
+        NwcDocument.Open(input, new()
+        {
+            OnMeshPlacement = borrowed ? null : (_, mesh, _) => placements.Add((mesh.Id, mesh.Transform!.Translation, mesh.Material!.Color)),
+            OnBorrowedMeshPlacement = borrowed ? (_, view, _) => placements.Add((view.Id, view.Translation, view.Material!.Color)) : null,
+        });
 
         Assert.Equal(2, expected.Count);
-        Assert.Equal(expected.Select(m => (m.Id, m.Transform!.Translation, m.Material!.Color)),
-            placements.Select(m => (m.Id, m.Transform!.Translation, m.Material!.Color)));
+        Assert.Equal(expected.Select(m => (m.Id, m.Transform!.Translation, m.Material!.Color)), placements);
     }
 
     // A shared pose that is read again gives a new matrix, and a fragment that is read between two callbacks allocates its material there.

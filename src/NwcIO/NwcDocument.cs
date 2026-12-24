@@ -170,6 +170,7 @@ public sealed partial class NwcDocument
         ArgumentNullException.ThrowIfNull(stream);
         options ??= NwcReaderOptions.Default;
         cancellationToken.ThrowIfCancellationRequested();
+        options.ValidatePlacementCallbacks();
 
         bool keepStreamCatalog = options.KeepStreamCatalog;
         return NwcContainerReader.Read(stream, options.MaxDecompressedStreamBytes, options.MaxTotalDecompressedBytes,
@@ -555,6 +556,7 @@ public sealed partial class NwcDocument
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(stream);
         options ??= NwcReaderOptions.Default;
+        options.ValidatePlacementCallbacks();
 
         bool keepStreamCatalog = options.KeepStreamCatalog;
         return await NwcContainerReader.ReadAsync(stream, options.MaxDecompressedStreamBytes, options.MaxTotalDecompressedBytes,
