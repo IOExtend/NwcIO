@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: Ref to test on macOS, e.g. refs/pull/123/head
+        description: Reviewed commit to test on macOS, e.g. the 40-character head SHA of a pull request
         required: false
 
 permissions:
@@ -63,8 +63,10 @@ jobs:
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     steps:
-      # Fork pull requests have no branch here; dispatch from main with ref=refs/pull/N/head,
-      # after reading the diff. An empty input keeps the default checkout.
+      # Fork pull requests have no branch here; dispatch from main with ref=<head SHA of the
+      # pull request>, read the diff first. A full SHA is pinned at dispatch time, unlike
+      # refs/pull/N/head, which resolves at checkout and may pick up unreviewed pushes.
+      # An empty input keeps the default checkout.
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref }}
