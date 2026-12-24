@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -52,7 +53,10 @@ jobs:
       - run: dotnet build NwcIO.slnx -c Release --no-restore
       - run: dotnet test NwcIO.slnx -c Release --no-build
 
+  # macOS runners starve in the queue for pull requests and time out without testing anything;
+  # main keeps the coverage, and a PR can be checked with a manual run.
   test-macos:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
