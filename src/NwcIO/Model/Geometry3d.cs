@@ -237,22 +237,31 @@ public readonly record struct BoundingBox3d(Vector3d Min, Vector3d Max)
 
     private bool IntersectsRay(Vector3d origin, Vector3d invDir, double maxDistance, out double tNear, out double tFar)
     {
-        double t1 = (Min.X - origin.X) * invDir.X;
-        double t2 = (Max.X - origin.X) * invDir.X;
-        tNear = Math.Min(t1, t2);
-        tFar = Math.Max(t1, t2);
-
-        t1 = (Min.Y - origin.Y) * invDir.Y;
-        t2 = (Max.Y - origin.Y) * invDir.Y;
-        tNear = Math.Max(tNear, Math.Min(t1, t2));
-        tFar = Math.Min(tFar, Math.Max(t1, t2));
-
-        t1 = (Min.Z - origin.Z) * invDir.Z;
-        t2 = (Max.Z - origin.Z) * invDir.Z;
-        tNear = Math.Max(tNear, Math.Min(t1, t2));
-        tFar = Math.Min(tFar, Math.Max(t1, t2));
+        tNear = double.NegativeInfinity;
+        tFar = double.PositiveInfinity;
+        if (!Slab(Min.X, Max.X, origin.X, invDir.X, ref tNear, ref tFar)
+            || !Slab(Min.Y, Max.Y, origin.Y, invDir.Y, ref tNear, ref tFar)
+            || !Slab(Min.Z, Max.Z, origin.Z, invDir.Z, ref tNear, ref tFar))
+        {
+            return false;
+        }
 
         return tNear <= tFar && tFar >= 0 && tNear <= maxDistance;
+    }
+
+    /// <summary>
+    /// Narrows the ray's interval to one axis of the box. A ray parallel to the axis (an infinite inverse) stays in
+    /// the slab when its origin does, faces included; computing it would give 0 × ∞ for an origin on a face.
+    /// </summary>
+    private static bool Slab(double min, double max, double origin, double inverse, ref double tNear, ref double tFar)
+    {
+        if (double.IsInfinity(inverse)) return origin >= min && origin <= max;
+
+        double t1 = (min - origin) * inverse;
+        double t2 = (max - origin) * inverse;
+        tNear = Math.Max(tNear, Math.Min(t1, t2));
+        tFar = Math.Min(tFar, Math.Max(t1, t2));
+        return true;
     }
 
     public override string ToString() =>
