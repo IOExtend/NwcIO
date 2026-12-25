@@ -21,15 +21,23 @@ internal static class TimeLinerParser
             var payloadLength = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(12));
             if (payloadLength > 0 && payloadLength <= data.Length - 16)
             {
-                using var ms = new MemoryStream(data, 16, payloadLength, writable: false);
-                return ReadPayload(ms);
+                return TryReadPayload(data, 16, payloadLength);
             }
         }
 
         // Direct XML or legacy CSV payload
+        return TryReadPayload(data, 0, data.Length);
+    }
+
+    /// <summary>
+    /// Reads the payload, or returns null when it is damaged, so that a broken TimeLiner stream leaves the rest of
+    /// the document readable, as a broken selection set stream does.
+    /// </summary>
+    private static NwcTimeLinerSchedule? TryReadPayload(byte[] data, int offset, int length)
+    {
         try
         {
-            using var ms = new MemoryStream(data, writable: false);
+            using var ms = new MemoryStream(data, offset, length, writable: false);
             return ReadPayload(ms);
         }
         catch (Exception ex) when (ex is InvalidDataException or FormatException or System.Xml.XmlException or IOException)

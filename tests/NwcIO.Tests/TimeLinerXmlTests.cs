@@ -1,4 +1,8 @@
+using System.Buffers.Binary;
 using System.Globalization;
+using System.Text;
+using NwcIO.Internal.Container;
+using NwcIO.Internal.Parsing;
 using NwcIO.Model;
 using NwcIO.Model.Sets;
 using NwcIO.Model.TimeLiner;
@@ -228,5 +232,24 @@ public class TimeLinerXmlTests
         Assert.Equal(start.AddDays(7), task.PlannedEnd);
         Assert.Contains(read.Warnings, w => w.Contains("id is missing", StringComparison.OrdinalIgnoreCase));
         Assert.Contains(read.Warnings, w => w.Contains("planned end", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Theory]
+    [InlineData("<timeliner><tasks><task", false)]
+    [InlineData("<timeliner/>", true)]
+    public void Parse_HeaderedPayload_ReturnsNullWhenTheXmlIsDamaged(string xml, bool readable)
+    {
+        var payload = Encoding.UTF8.GetBytes(xml);
+        var data = new byte[16 + payload.Length];
+        BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(0), 100);
+        BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(4), 106);
+        BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(8), 1);
+        BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(12), payload.Length);
+        payload.CopyTo(data, 16);
+        var stream = new LcRawStream { Index = 0, FileOffset = 0, CompressedLength = 0, GapBefore = 0, Data = data, SectionIndex = 0 };
+
+        var schedule = TimeLinerParser.Parse(stream);
+
+        Assert.Equal(readable, schedule is not null);
     }
 }
