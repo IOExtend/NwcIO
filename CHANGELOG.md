@@ -17,6 +17,7 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 
 ### Fixed
 
+- `NwcClashGrouper.GroupByProximity` writes the cluster distance in group descriptions with a decimal point under every regional setting, like the rest of the clash XML, BCF and HTML output.
 - Read the declared length unit from Revit root partitions (#366).
 - Read parametric disks and cylinder sides with subdivision codes 1 to 7 instead of only 3. Codes 1 to 3 give 8, 16 and 32 segments, and codes 4 to 7 give 32, 64, 128 and 256. A different count in the file is still rejected (#310).
 - Read cylinder sides whose stored box follows the line between their two centers instead of the stored cross-section basis, instead of rejecting them as `bounding box differs from the record's` (#310).
