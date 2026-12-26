@@ -467,6 +467,26 @@ public class TimeLinerTests
         Assert.Equal("T1", Assert.Single(document.TimeLiner!.Tasks).Id);
     }
 
+    // A stream without the frame is a TimeLiner stream only by the CSV signature, which a mesh name such as
+    // "<Task ID,Task Name" in a split geometry chunk also holds; it stays quiet, even in strict mode
+    [Fact]
+    public void Open_SkipsAnUnframedStreamWithTheCsvSignatureThatIsNotXmlQuietly()
+    {
+        byte[] chunk = Encoding.UTF8.GetBytes("<Task ID,Task Name\u0001\u0002");
+        var document = OpenStreams(chunk);
+        Assert.Null(document.TimeLiner);
+        Assert.DoesNotContain(document.Diagnostics, d => d.Code == "timeliner-unreadable");
+
+        using var ms = new MemoryStream();
+        NwcContainerWriter.Write(ms, [chunk]);
+        ms.Position = 0;
+        var strict = NwcDocument.Open(ms, new NwcReaderOptions { Strict = true });
+        Assert.Null(strict.TimeLiner);
+
+        // the same damage inside the frame is reported
+        AssertReportedAndStrictThrows(TimeLinerFrame(chunk, chunk.Length));
+    }
+
     [Fact]
     public void Open_ReadsAnEmptyTimeLinerFrameAsNoSchedule()
     {
