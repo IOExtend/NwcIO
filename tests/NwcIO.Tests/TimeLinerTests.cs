@@ -384,6 +384,75 @@ public class TimeLinerTests
             NwcDocument.Open(ms, new NwcReaderOptions { KeepStreamCatalog = keepStreamCatalog, Strict = true }));
     }
 
+    private static byte[] TimeLinerFrame(byte[] xml, int declaredLength)
+    {
+        using var payload = new MemoryStream();
+        using (var writer = new BinaryWriter(payload, Encoding.UTF8, leaveOpen: true))
+        {
+            writer.Write(100);
+            writer.Write(106);
+            writer.Write(1);
+            writer.Write(declaredLength);
+            writer.Write(xml);
+        }
+
+        return payload.ToArray();
+    }
+
+    private static NwcDocument OpenStreams(params byte[][] streams)
+    {
+        using var ms = new MemoryStream();
+        NwcContainerWriter.Write(ms, streams);
+        ms.Position = 0;
+        return NwcDocument.Open(ms);
+    }
+
+    private static void AssertReportedAndStrictThrows(params byte[][] streams)
+    {
+        var document = OpenStreams(streams);
+        Assert.Null(document.TimeLiner);
+        Assert.Single(document.Diagnostics, d => d.Code == "timeliner-unreadable");
+
+        using var ms = new MemoryStream();
+        NwcContainerWriter.Write(ms, streams);
+        ms.Position = 0;
+        Assert.Throws<InvalidDataException>(() => NwcDocument.Open(ms, new NwcReaderOptions { Strict = true }));
+    }
+
+    [Fact]
+    public void Open_ReportsATimeLinerFrameWhoseLengthRunsPastTheStream()
+    {
+        using var xml = new MemoryStream();
+        var start = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var schedule = new NwcTimeLinerSchedule("Slab", [new NwcTimeLinerTask("T1", "Pour slab", start, start.AddDays(1))]);
+        NwcTimeLinerXmlSerializer.Write(schedule, xml);
+        byte[] full = xml.ToArray();
+
+        AssertReportedAndStrictThrows(TimeLinerFrame(full[..(full.Length / 2)], full.Length));
+    }
+
+    [Fact]
+    public void Open_ReportsAnIncompleteTimeLinerHeader()
+    {
+        byte[] frame = TimeLinerFrame([], 0)[..12];
+        AssertReportedAndStrictThrows(frame);
+    }
+
+    [Fact]
+    public void Open_ReadsAnEmptyTimeLinerFrameAsNoSchedule()
+    {
+        var document = OpenStreams(TimeLinerFrame([], 0));
+        Assert.Null(document.TimeLiner);
+        Assert.DoesNotContain(document.Diagnostics, d => d.Code == "timeliner-unreadable");
+    }
+
+    [Fact]
+    public void Open_ReportsADamagedTimeLinerScheduleThatNamesARevitClass()
+    {
+        var damaged = Encoding.UTF8.GetBytes("<exchange name='LcRevit coordination'><tasks><task");
+        AssertReportedAndStrictThrows(TimeLinerFrame(damaged, damaged.Length));
+    }
+
     [Fact]
     public void Open_ReportsNothingForADocumentWithoutATimeLinerSchedule()
     {

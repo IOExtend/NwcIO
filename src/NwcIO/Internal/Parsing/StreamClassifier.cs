@@ -60,6 +60,13 @@ internal static class StreamClassifier
             return NwcStreamKind.PartitionHeader;
         }
 
+        // 4D TimeLiner schedules framed by the exact [100][106] tag, ahead of the text heuristics below, since the
+        // schedule's XML can name an LcRevit class or any other signature.
+        if (ReadInt32(data, 0) == 100 && ReadInt32(data, 4) == 106)
+        {
+            return NwcStreamKind.TimeLiner;
+        }
+
         // Scene tree / property records: starts with [100][86] or contains a node class signature.
         // Revit exports write LcRevit*; other loaders write LcOa* object classes.
         if ((ReadInt32(data, 0) == 100 && ReadInt32(data, 4) == 86) ||
@@ -172,9 +179,8 @@ internal static class StreamClassifier
             return NwcStreamKind.SelectionSets;
         }
 
-        // 4D TimeLiner schedules (tag 100 + 106 or CSV header)
-        if ((ReadInt32(data, 0) == 100 && ReadInt32(data, 4) == 106) ||
-            ContainsAscii(data, 0, Math.Min(data.Length, 128), "Task ID,Task Name"))
+        // 4D TimeLiner schedules without the frame: the legacy CSV header
+        if (ContainsAscii(data, 0, Math.Min(data.Length, 128), "Task ID,Task Name"))
         {
             return NwcStreamKind.TimeLiner;
         }

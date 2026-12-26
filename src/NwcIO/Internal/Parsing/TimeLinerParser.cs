@@ -20,16 +20,26 @@ internal static class TimeLinerParser
         var data = stream.Data;
         if (data.Length < 8) return null;
 
-        // Binary header [100][106][count][length][XML or legacy CSV bytes]
+        // Binary header [100][106][count][length][XML or legacy CSV bytes]. Once the tag matches, the frame must be
+        // whole: a short header or a length past the end is a damaged schedule, not a headerless one.
         if (BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(0)) == 100 &&
-            BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(4)) == 106 &&
-            data.Length >= 16)
+            BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(4)) == 106)
         {
-            var payloadLength = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(12));
-            if (payloadLength > 0 && payloadLength <= data.Length - 16)
+            if (data.Length < 16)
             {
-                return TryReadPayload(data, 16, payloadLength, out failure);
+                failure = $"The TimeLiner header is incomplete: {data.Length} of 16 bytes.";
+                return null;
             }
+
+            var payloadLength = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(12));
+            if (payloadLength < 0 || payloadLength > data.Length - 16)
+            {
+                failure = $"The TimeLiner payload length {payloadLength} does not fit the {data.Length - 16} bytes after the header.";
+                return null;
+            }
+
+            // An empty frame holds no schedule.
+            return payloadLength == 0 ? null : TryReadPayload(data, 16, payloadLength, out failure);
         }
 
         // Direct XML or legacy CSV payload
