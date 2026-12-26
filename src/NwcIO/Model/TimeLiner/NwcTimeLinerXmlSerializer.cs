@@ -197,7 +197,9 @@ public static class NwcTimeLinerXmlSerializer
     {
         if (depth > MaxTaskDepth)
         {
-            throw new InvalidDataException($"TimeLiner tasks nest deeper than {MaxTaskDepth} levels.");
+            var error = new InvalidDataException($"TimeLiner tasks nest deeper than {MaxTaskDepth} levels.");
+            error.Data[NestingTooDeep] = true;
+            throw error;
         }
 
         int index = ++taskIndex;
@@ -316,4 +318,8 @@ public static class NwcTimeLinerXmlSerializer
 
         return task;
     }
+
+    /// <summary>Marks the <see cref="InvalidDataException"/> for tasks nested past <see cref="MaxTaskDepth"/>, which a
+    /// document reports as an unreadable schedule.</summary>
+    internal const string NestingTooDeep = "NwcIO.TimeLinerNestingTooDeep";
 }

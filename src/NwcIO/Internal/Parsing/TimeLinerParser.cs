@@ -59,6 +59,12 @@ internal static class TimeLinerParser
             failure = ex.Message;
             return null;
         }
+        catch (InvalidDataException ex) when (ex.Data.Contains(Model.TimeLiner.NwcTimeLinerXmlSerializer.NestingTooDeep))
+        {
+            // Well-formed XML whose tasks nest past the reader's limit is as unreadable as XML that does not parse.
+            failure = ex.Message;
+            return null;
+        }
         catch (Exception ex) when (ex is InvalidDataException or FormatException or IOException)
         {
             return null;

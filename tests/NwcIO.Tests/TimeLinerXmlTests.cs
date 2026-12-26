@@ -37,9 +37,14 @@ public class TimeLinerXmlTests
         using var tooDeep = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(NestedTasks(NwcTimeLinerXmlSerializer.MaxTaskDepth + 1)));
         Assert.Throws<InvalidDataException>(() => NwcTimeLinerXmlSerializer.Read(tooDeep));
 
-        // Through a document: a shallow schedule reads, and 6000 levels overflowed the stack and ended the process
+        // Through a document: a shallow schedule reads, and 6000 levels overflowed the stack and ended the process.
+        // An ordinary open now keeps the rest and reports the schedule as unreadable; a strict open rejects the file.
         Assert.Single(OpenFramedSchedule(NestedTasks(3)).TimeLiner!.Tasks);
-        var error = Assert.Throws<InvalidDataException>(() => OpenFramedSchedule(NestedTasks(6_000)));
+        var opened = OpenFramedSchedule(NestedTasks(6_000));
+        Assert.Null(opened.TimeLiner);
+        var unreadable = Assert.Single(opened.Diagnostics, d => d.Code == "timeliner-unreadable");
+        Assert.Contains("deeper than 256 levels", unreadable.Message, StringComparison.Ordinal);
+        var error = Assert.Throws<InvalidDataException>(() => OpenFramedSchedule(NestedTasks(6_000), new NwcReaderOptions { Strict = true }));
         Assert.Contains("deeper than 256 levels", error.Message, StringComparison.Ordinal);
     }
 
@@ -103,7 +108,7 @@ public class TimeLinerXmlTests
         }
     }
 
-    private static NwcDocument OpenFramedSchedule(string xml)
+    private static NwcDocument OpenFramedSchedule(string xml, NwcReaderOptions? options = null)
     {
         byte[] payload = System.Text.Encoding.UTF8.GetBytes(xml);
         var stream = new byte[16 + payload.Length];
@@ -113,7 +118,7 @@ public class TimeLinerXmlTests
         System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(stream.AsSpan(12), payload.Length);
         payload.CopyTo(stream, 16);
         using var file = new MemoryStream(NwcIO.Internal.Container.NwcContainerWriter.Write([stream]));
-        return NwcDocument.Open(file);
+        return NwcDocument.Open(file, options);
     }
 
     [Fact]
