@@ -50,9 +50,10 @@ internal static class NwcContainerReader
         long maxTotalDecompressedBytes,
         bool deferPayloads,
         Func<NwcContainer, T> parse,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<LcRawStream, ValueTask<bool>>? inspectStream = null)
         => ReadCore(input, maxDecompressedStreamBytes, maxTotalDecompressedBytes, deferPayloads,
-            container => ValueTask.FromResult(parse(container)), asynchronous: false, cancellationToken).GetSynchronousResult();
+            container => ValueTask.FromResult(parse(container)), asynchronous: false, cancellationToken, inspectStream).GetSynchronousResult();
 
     internal static ValueTask<T> ReadAsync<T>(
         Stream input,
@@ -60,9 +61,10 @@ internal static class NwcContainerReader
         long maxTotalDecompressedBytes,
         bool deferPayloads,
         Func<NwcContainer, ValueTask<T>> parse,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<LcRawStream, ValueTask<bool>>? inspectStream = null)
         => ReadCore(input, maxDecompressedStreamBytes, maxTotalDecompressedBytes, deferPayloads,
-            parse, asynchronous: true, cancellationToken);
+            parse, asynchronous: true, cancellationToken, inspectStream);
 
     private static async ValueTask<T> ReadCore<T>(
         Stream input,
@@ -71,7 +73,8 @@ internal static class NwcContainerReader
         bool deferPayloads,
         Func<NwcContainer, ValueTask<T>> parse,
         bool asynchronous,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<LcRawStream, ValueTask<bool>>? inspectStream = null)
     {
         if (maxDecompressedStreamBytes <= 0)
         {
@@ -86,7 +89,7 @@ internal static class NwcContainerReader
         if (input.CanSeek)
         {
             return await ReadSeekable(new BufferedInput(input, asynchronous, cancellationToken),
-                maxDecompressedStreamBytes, maxTotalDecompressedBytes, deferPayloads, parse).ConfigureAwait(false);
+                maxDecompressedStreamBytes, maxTotalDecompressedBytes, deferPayloads, parse, inspectStream).ConfigureAwait(false);
         }
 
         string path = Path.Combine(Path.GetTempPath(), $"nwcio-{Guid.NewGuid():N}.tmp");
@@ -127,7 +130,7 @@ internal static class NwcContainerReader
 
         copy.Position = 0;
         return await ReadSeekable(new BufferedInput(copy, asynchronous, cancellationToken),
-            maxDecompressedStreamBytes, maxTotalDecompressedBytes, deferPayloads, parse).ConfigureAwait(false);
+            maxDecompressedStreamBytes, maxTotalDecompressedBytes, deferPayloads, parse, inspectStream).ConfigureAwait(false);
     }
 
     public static NwcContainer ReadFile(string path) =>
@@ -144,7 +147,8 @@ internal static class NwcContainerReader
         long maxDecompressedStreamBytes,
         long maxTotalDecompressedBytes,
         bool deferPayloads,
-        Func<NwcContainer, ValueTask<T>> parse)
+        Func<NwcContainer, ValueTask<T>> parse,
+        Func<LcRawStream, ValueTask<bool>>? inspectStream)
     {
         if (source.Length < 16 || !(await source.PeekAsync(0, SectionMarker.Length).ConfigureAwait(false)).Span.StartsWith(SectionMarker))
         {
@@ -156,6 +160,7 @@ internal static class NwcContainerReader
         var inflateBuffer = new byte[InflateBufferSize];
         var prefix = deferPayloads ? new byte[StreamClassifier.PrefixLength] : [];
         var budget = new InflateBudget(maxDecompressedStreamBytes, maxTotalDecompressedBytes);
+        bool inspected = false;
         long pos = 0;
         while (pos < source.Length)
         {
@@ -173,7 +178,8 @@ internal static class NwcContainerReader
                 }
 
                 if (IsZlibSignature(bytes.Span) &&
-                    await TryInflateAt(source, candidate, inflateBuffer, prefix, budget, deferPayloads).ConfigureAwait(false) is { } stream)
+                    await TryInflateAt(source, candidate, inflateBuffer, prefix, budget, deferPayloads,
+                        keepHeaderPrefix: inspectStream is not null && !inspected).ConfigureAwait(false) is { } stream)
                 {
                     streams.Add(stream with
                     {
@@ -181,6 +187,13 @@ internal static class NwcContainerReader
                         GapBefore = candidate - pos,
                         SectionIndex = sections.Count - 1,
                     });
+                    if (inspectStream is not null && !inspected)
+                    {
+                        // Lets a caller reject the file from a stream as soon as it is inflated, before the rest is;
+                        // the caller says when it has seen what it needs.
+                        inspected = await inspectStream(streams[^1]).ConfigureAwait(false);
+                    }
+
                     pos = candidate + stream.CompressedLength;
                     break;
                 }
@@ -249,7 +262,8 @@ internal static class NwcContainerReader
         byte[] buffer,
         byte[] prefix,
         InflateBudget budget,
-        bool deferPayload)
+        bool deferPayload,
+        bool keepHeaderPrefix)
     {
         try
         {
@@ -320,12 +334,19 @@ internal static class NwcContainerReader
                 GapBefore = 0,
                 SectionIndex = -1,
             };
+            var prefixBytes = prefix.AsSpan(0, Math.Min(length, prefix.Length));
+            var prefixKind = payload is null ? StreamClassifier.ClassifyPrefix(prefixBytes, length) : null;
+            // Only while a caller still inspects streams does a possible partition header keep its first bytes, which
+            // hold the source, and a way to read further into it, so it can be checked unread
+            bool header = keepHeaderPrefix && prefixKind == NwcStreamKind.PartitionHeader;
             return payload is null
                 ? stream with
                 {
                     DeferredLength = length,
-                    VerifiedPrefixKind = StreamClassifier.ClassifyPrefix(prefix.AsSpan(0, Math.Min(length, prefix.Length)), length),
+                    VerifiedPrefixKind = prefixKind,
+                    HeaderPrefix = header ? prefixBytes.ToArray() : null,
                     ReadPayload = destination => ReadPayload(source, offset, compressedLength, destination),
+                    ReadPrefix = header ? destination => ReadPayloadPrefix(source, offset, compressedLength, destination) : null,
                     RequiresAsyncRead = source.Asynchronous,
                 }
                 : stream with { Data = payload };
@@ -471,6 +492,20 @@ internal static class NwcContainerReader
         var feed = new InflateFeed(source, offset, end: offset + compressedLength);
         using var zlib = new ZLibStream(feed, CompressionMode.Decompress);
         await ReadPayload(zlib, payload, source, offset).ConfigureAwait(false);
+    }
+
+    /// <summary>Inflates only the first bytes of a stream that was already validated whole.</summary>
+    private static async ValueTask ReadPayloadPrefix(BufferedInput source, long offset, long compressedLength, Memory<byte> prefix)
+    {
+        var feed = new InflateFeed(source, offset, end: offset + compressedLength);
+        using var zlib = new ZLibStream(feed, CompressionMode.Decompress);
+        int read = source.Asynchronous
+            ? await zlib.ReadAtLeastAsync(prefix, prefix.Length, throwOnEndOfStream: false, source.Token).ConfigureAwait(false)
+            : zlib.ReadAtLeast(prefix.Span, prefix.Length, throwOnEndOfStream: false);
+        if (read != prefix.Length)
+        {
+            throw new InvalidDataException($"Zlib stream at offset {offset} changed after scanning.");
+        }
     }
 
     private static async ValueTask ReadPayload(ZLibStream zlib, Memory<byte> payload, BufferedInput source, long offset)

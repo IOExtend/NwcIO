@@ -652,4 +652,26 @@ public class ContainerReaderTests
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
         public override void Flush() => throw new NotSupportedException();
     }
+
+    [Fact]
+    public void Read_KeepsHeaderBytesOfADeferredStreamOnlyWhileACallerInspectsStreams()
+    {
+        byte[] header = SyntheticNwcFile.PartitionHeader("C:/old/A.rvt", 0, "nwexportrevit");
+        byte[] other = Enumerable.Repeat((byte)0xAB, 64).ToArray();
+        byte[] file = NwcContainerWriter.Write([other, header, other]);
+        NwcContainer Read(Func<LcRawStream, ValueTask<bool>>? inspect)
+        {
+            using var input = new MemoryStream(file);
+            return NwcContainerReader.Read(input, NwcContainerReader.DefaultMaxDecompressedStreamBytes,
+                NwcContainerReader.DefaultMaxTotalDecompressedBytes, deferPayloads: true, container => container, default, inspect);
+        }
+
+        // An ordinary deferred read keeps no header bytes and no way to read part of a stream
+        var plain = Read(null);
+        Assert.All(plain.Streams, stream => Assert.True(stream.HeaderPrefix is null && stream.ReadPrefix is null));
+
+        // While streams are inspected, only the stream taken for a partition header keeps them
+        var inspected = Read(_ => ValueTask.FromResult(false));
+        Assert.Equal([false, true, false], inspected.Streams.Select(stream => stream.HeaderPrefix is not null && stream.ReadPrefix is not null));
+    }
 }

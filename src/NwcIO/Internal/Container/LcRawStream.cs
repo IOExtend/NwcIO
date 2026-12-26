@@ -56,6 +56,18 @@ internal sealed record LcRawStream
     }
 
     public Func<Memory<byte>, ValueTask>? ReadPayload { get; init; }
+
+    /// <summary>Inflates the first bytes of a deferred stream into a buffer of that length.</summary>
+    internal Func<Memory<byte>, ValueTask>? ReadPrefix { get; init; }
+
+    /// <summary>The first <paramref name="length"/> bytes of the stream, or all of it when it is no longer.</summary>
+    internal async ValueTask<byte[]> GetPrefixAsync(int length)
+    {
+        if (_data is not null || ReadPrefix is null || length >= DeferredLength) return await GetDataAsync().ConfigureAwait(false);
+        var prefix = new byte[length];
+        await ReadPrefix(prefix).ConfigureAwait(false);
+        return prefix;
+    }
     public bool RequiresAsyncRead { get; init; }
 
     public ValueTask<byte[]> GetDataAsync() => _data is not null ? ValueTask.FromResult(_data) : ReadOwnedPayloadAsync();
@@ -69,11 +81,14 @@ internal sealed record LcRawStream
 
     public async ValueTask<LcRawStream> LoadAsync() =>
         RequiresAsyncRead
-            ? this with { Data = await GetDataAsync().ConfigureAwait(false), ReadPayload = null, RequiresAsyncRead = false }
+            ? this with { Data = await GetDataAsync().ConfigureAwait(false), ReadPayload = null, ReadPrefix = null, RequiresAsyncRead = false }
             : this;
     public int DeferredLength { get; init; }
     public int DecompressedLength => _data?.Length ?? DeferredLength;
     internal NwcStreamKind? VerifiedPrefixKind { get; init; }
+
+    /// <summary>The first bytes of a deferred partition header, as far as the inflate pass kept them.</summary>
+    internal byte[]? HeaderPrefix { get; init; }
 
     public NwcStreamKind Kind { get; set; } = NwcStreamKind.Unknown;
 
