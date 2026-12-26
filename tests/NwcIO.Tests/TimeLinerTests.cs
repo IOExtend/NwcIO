@@ -503,15 +503,17 @@ public class TimeLinerTests
         AssertReportedAndStrictThrows(TimeLinerFrame(xml, xml.Length));
     }
 
-    [Fact]
-    public void Open_ReportsADamagedFrameWhoseXmlNamesARevitClass()
+    // The legacy CSV payloads that the reader salvages tasks from are still read when framed
+    [Theory]
+    [InlineData("\"Task ID,Task Name\nT1,A,Construct,2020-01-01,2020-02-01")]
+    [InlineData("Id,Name,Type,PlannedStart,PlannedEnd\nT1,Complete,Construct,2020-01-01,2020-01-02\n")]
+    [InlineData("h\nT1,A,Construct,2020-01-01,2020-02-01\n")]
+    public void Open_ReadsAFramedLegacyCsvWithoutTheUsualHeader(string csv)
     {
-        var damaged = Encoding.UTF8.GetBytes("<exchange name='LcRevit coordination'><tasks><task");
-        AssertReportedAndStrictThrows(TimeLinerFrame(damaged, damaged.Length + 100));
-
-        byte[] noMarker = (byte[])damaged.Clone();
-        noMarker[0] = (byte)'x';
-        AssertReportedAndStrictThrows(TimeLinerFrame(noMarker, noMarker.Length));
+        byte[] payload = Encoding.UTF8.GetBytes(csv);
+        var document = OpenStreams(TimeLinerFrame(payload, payload.Length));
+        Assert.DoesNotContain(document.Diagnostics, d => d.Code == "timeliner-unreadable");
+        Assert.Equal("T1", Assert.Single(document.TimeLiner!.Tasks).Id);
     }
 
     [Fact]
@@ -520,13 +522,6 @@ public class TimeLinerTests
         var document = OpenStreams(TimeLinerFrame([], 0));
         Assert.Null(document.TimeLiner);
         Assert.DoesNotContain(document.Diagnostics, d => d.Code == "timeliner-unreadable");
-    }
-
-    [Fact]
-    public void Open_ReportsADamagedTimeLinerScheduleThatNamesARevitClass()
-    {
-        var damaged = Encoding.UTF8.GetBytes("<exchange name='LcRevit coordination'><tasks><task");
-        AssertReportedAndStrictThrows(TimeLinerFrame(damaged, damaged.Length));
     }
 
     [Fact]

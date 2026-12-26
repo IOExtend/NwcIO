@@ -64,14 +64,28 @@ public static class NwcTimeLinerCsvSerializer
         return Read(reader);
     }
 
-    // Whether the first CSV record names the Task ID and Task Name columns, quoted or not, in any letter case; the
-    // reader takes columns by position, so only the labels' presence matters.
-    internal static bool StartsWithScheduleHeader(TextReader reader)
+    // Whether the text reads as a CSV schedule: its first record names the Task ID and Task Name columns (quoted or
+    // not, in any letter case), or one of its first records holds the five leading task fields (id, name, type,
+    // planned start and end) that the reader salvages a task from. Damaged XML or binary bytes have neither.
+    internal static bool LooksLikeSchedule(TextReader reader)
     {
-        var header = new CsvRecordReader(reader).Read(out _, out _);
-        return header is { Count: >= 2 } &&
-               header[0].Trim().Equals("Task ID", StringComparison.OrdinalIgnoreCase) &&
-               header[1].Trim().Equals("Task Name", StringComparison.OrdinalIgnoreCase);
+        var records = new CsvRecordReader(reader);
+        var header = records.Read(out _, out _);
+        if (header is { Count: >= 2 } &&
+            header[0].Trim().Equals("Task ID", StringComparison.OrdinalIgnoreCase) &&
+            header[1].Trim().Equals("Task Name", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        for (int i = 0; i < 16; i++)
+        {
+            var record = i == 0 ? header : records.Read(out _, out _);
+            if (record is null) return false;
+            if (record.Count >= 5) return true;
+        }
+
+        return false;
     }
 
     public static NwcTimeLinerSchedule Read(TextReader reader)

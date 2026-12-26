@@ -93,7 +93,7 @@ internal static class TimeLinerParser
         {
             bool csv;
             using (var reader = new StreamReader(stream, Encoding.UTF8, leaveOpen: true))
-                csv = NwcTimeLinerCsvSerializer.StartsWithScheduleHeader(reader);
+                csv = NwcTimeLinerCsvSerializer.LooksLikeSchedule(reader);
             if (!csv) throw new InvalidDataException("The TimeLiner payload is neither XML nor a legacy CSV schedule.");
             stream.Position = position;
         }
