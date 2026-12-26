@@ -41,6 +41,10 @@ public sealed class NwcNwfManifest
     public void Save(string path)
     {
         ArgumentNullException.ThrowIfNull(path);
+
+        // Build the sections that can be refused before touching the disk, so such a manifest leaves it as it was;
+        // the rest is streamed to the file as before.
+        var sections = BuildSections();
         string? dir = Path.GetDirectoryName(Path.GetFullPath(path));
         if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
         {
@@ -48,7 +52,7 @@ public sealed class NwcNwfManifest
         }
 
         using var fs = File.Create(path);
-        Write(fs);
+        Write(fs, sections);
     }
 
     /// <summary>
@@ -57,6 +61,21 @@ public sealed class NwcNwfManifest
     public void Write(Stream stream)
     {
         ArgumentNullException.ThrowIfNull(stream);
+        // Build the exchange sections before writing anything, so one that cannot be written leaves the stream unchanged.
+        Write(stream, BuildSections());
+    }
+
+    private readonly record struct Sections(XElement? Viewpoints, XElement? Sets, XElement? Rules);
+
+    private Sections BuildSections() => new(
+        SavedViewpoints.Count > 0 ? XDocument.Parse(Sectioning.NwcXmlViewpointSerializer.Serialize(SavedViewpoints)).Root! : null,
+        Sets.Count > 0 ? ExchangeRoot(s => NwcXmlSetSerializer.Write(Sets, s)) : null,
+        AppearanceProfiler.Rules.Count > 0
+            ? ExchangeRoot(s => NwcXmlAppearanceProfilerSerializer.Write(AppearanceProfiler, s))
+            : null);
+
+    private void Write(Stream stream, Sections sections)
+    {
         using var xml = XmlWriter.Create(stream, Settings);
 
         xml.WriteStartDocument();
@@ -75,19 +94,19 @@ public sealed class NwcNwfManifest
         xml.WriteEndElement(); // Models
 
         // Reuse the exchange serializers so nested sets and rule settings are preserved.
-        if (SavedViewpoints.Count > 0)
+        if (sections.Viewpoints is not null)
         {
             xml.WriteStartElement("Viewpoints");
-            XDocument.Parse(Sectioning.NwcXmlViewpointSerializer.Serialize(SavedViewpoints)).Root!.WriteTo(xml);
+            sections.Viewpoints.WriteTo(xml);
             xml.WriteEndElement();
         }
-        if (Sets.Count > 0)
+        if (sections.Sets is not null)
         {
-            WriteExchange(xml, "Sets", stream => NwcXmlSetSerializer.Write(Sets, stream));
+            WriteExchange(xml, "Sets", sections.Sets);
         }
-        if (AppearanceProfiler.Rules.Count > 0)
+        if (sections.Rules is not null)
         {
-            WriteExchange(xml, "AppearanceRules", stream => NwcXmlAppearanceProfilerSerializer.Write(AppearanceProfiler, stream));
+            WriteExchange(xml, "AppearanceRules", sections.Rules);
         }
 
         // Clash Tests
@@ -120,14 +139,45 @@ public sealed class NwcNwfManifest
         return Read(fs);
     }
 
-    private static void WriteExchange(XmlWriter xml, string element, Action<Stream> write)
+    private static XElement ExchangeRoot(Action<Stream> write)
     {
         using var stream = new MemoryStream();
         write(stream);
         stream.Position = 0;
+        return XDocument.Load(stream).Root!;
+    }
+
+    private static void WriteExchange(XmlWriter xml, string element, XElement exchange)
+    {
         xml.WriteStartElement(element);
-        XDocument.Load(stream).Root!.WriteTo(xml);
+        exchange.WriteTo(xml);
         xml.WriteEndElement();
+    }
+
+    /// <summary>Reads only the model references of a manifest file, so the sections a model list does not use, such
+    /// as selection sets, cannot stop it.</summary>
+    internal static List<string> ReadModelPaths(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        using var fs = File.OpenRead(path);
+        var root = XDocument.Load(fs).Root ?? throw new InvalidDataException("Invalid XML manifest: root element missing.");
+        return ModelPathsOf(root);
+    }
+
+    private static List<string> ModelPathsOf(XElement root)
+    {
+        var paths = new List<string>();
+        var modelsElem = root.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("Models", StringComparison.OrdinalIgnoreCase));
+        if (modelsElem is not null)
+        {
+            foreach (var m in modelsElem.Elements().Where(e => e.Name.LocalName.Equals("Model", StringComparison.OrdinalIgnoreCase)))
+            {
+                string? p = (string?)m.Attribute("path");
+                if (!string.IsNullOrEmpty(p)) paths.Add(p);
+            }
+        }
+
+        return paths;
     }
 
     /// <summary>
@@ -195,15 +245,7 @@ public sealed class NwcNwfManifest
             }
         }
 
-        var modelsElem = root.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("Models", StringComparison.OrdinalIgnoreCase));
-        if (modelsElem is not null)
-        {
-            foreach (var m in modelsElem.Elements().Where(e => e.Name.LocalName.Equals("Model", StringComparison.OrdinalIgnoreCase)))
-            {
-                string? p = (string?)m.Attribute("path");
-                if (!string.IsNullOrEmpty(p)) manifest.ModelPaths.Add(p);
-            }
-        }
+        manifest.ModelPaths.AddRange(ModelPathsOf(root));
 
         var ctElem = root.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("ClashDetective", StringComparison.OrdinalIgnoreCase));
         if (ctElem is not null)
