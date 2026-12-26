@@ -41,15 +41,16 @@ public sealed class NwcNwfManifest
     public void Save(string path)
     {
         ArgumentNullException.ThrowIfNull(path);
+
+        // Write the whole manifest first, so a manifest that cannot be written leaves the disk as it was.
+        using var staged = new MemoryStream();
+        Write(staged);
         string? dir = Path.GetDirectoryName(Path.GetFullPath(path));
         if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
         {
             Directory.CreateDirectory(dir);
         }
 
-        // Write the whole manifest first, so a manifest that cannot be written leaves the file as it was.
-        using var staged = new MemoryStream();
-        Write(staged);
         using var fs = File.Create(path);
         staged.Position = 0;
         staged.CopyTo(fs);

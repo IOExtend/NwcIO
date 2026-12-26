@@ -79,7 +79,9 @@ public class TimeLinerXmlTests
 
             // 257 are refused by every writer, and an existing file is left as it was
             var tooDeep = TaskChain(NwcTimeLinerXmlSerializer.MaxTaskDepth + 1);
-            Assert.Throws<ArgumentException>(() => NwcTimeLinerXmlSerializer.Write(tooDeep, new MemoryStream()));
+            using var refused = new MemoryStream();
+            Assert.Throws<ArgumentException>(() => NwcTimeLinerXmlSerializer.Write(tooDeep, refused));
+            Assert.Equal(0, refused.Length);
             string xmlPath = Path.Join(dir, "schedule.xml");
             string nwcPath = Path.Join(dir, "deep.nwc");
             File.WriteAllText(xmlPath, "before");

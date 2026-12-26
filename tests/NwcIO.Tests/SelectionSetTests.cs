@@ -129,15 +129,14 @@ public class SelectionSetTests
         Directory.CreateDirectory(dir);
         try
         {
-            var set = new NwcSelectionSet { Name = "s" };
             using var xml = new MemoryStream();
-            NwcXmlSetSerializer.Write(OnlyOnce(set), xml);
+            NwcXmlSetSerializer.Write(ReusedItem(), xml);
             xml.Position = 0;
-            Assert.Equal("s", Assert.Single(NwcXmlSetSerializer.Read(xml)).Name);
+            Assert.Equal(["walls", "doors"], NwcXmlSetSerializer.Read(xml).Select(set => set.Name));
 
             string path = Path.Join(dir, "sets.xml");
-            NwcXmlSetSerializer.Save(OnlyOnce(set), path);
-            Assert.Equal("s", Assert.Single(NwcXmlSetSerializer.Open(path)).Name);
+            NwcXmlSetSerializer.Save(ReusedItem(), path);
+            Assert.Equal(["walls", "doors"], NwcXmlSetSerializer.Open(path).Select(set => set.Name));
         }
         finally
         {
@@ -145,9 +144,10 @@ public class SelectionSetTests
         }
     }
 
-    // Throws if enumerated a second time
-    private static IEnumerable<NwcSetItem> OnlyOnce(NwcSetItem item)
+    // A single-pass source that yields one set object twice, renamed in between, and fails if enumerated again
+    private static IEnumerable<NwcSetItem> ReusedItem()
     {
+        var set = new NwcSelectionSet { Name = "walls" };
         bool used = false;
         return Enumerate();
 
@@ -155,7 +155,9 @@ public class SelectionSetTests
         {
             Assert.False(used, "The sets were enumerated twice.");
             used = true;
-            yield return item;
+            yield return set;
+            set.Name = "doors";
+            yield return set;
         }
     }
 
@@ -173,6 +175,9 @@ public class SelectionSetTests
 
             Assert.Throws<ArgumentException>(() => manifest.Save(path));
             Assert.Equal("before", File.ReadAllText(path));
+            string inNewFolder = Path.Join(dir, "new", "fed.nwf.xml");
+            Assert.Throws<ArgumentException>(() => manifest.Save(inNewFolder));
+            Assert.False(Directory.Exists(Path.Join(dir, "new")));
             using var stream = new MemoryStream();
             Assert.Throws<ArgumentException>(() => manifest.Write(stream));
             Assert.Equal(0, stream.Length);

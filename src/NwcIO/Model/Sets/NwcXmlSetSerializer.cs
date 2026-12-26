@@ -38,12 +38,10 @@ public static class NwcXmlSetSerializer
         SaveDocument(BuildDocument(sets), stream);
     }
 
-    /// <summary>Enumerates <paramref name="sets"/> once and builds the exchange document, checking the folder depth
-    /// before anything is written.</summary>
+    /// <summary>Enumerates <paramref name="sets"/> once and builds the exchange document in memory, checking the folder
+    /// depth, before anything is written.</summary>
     private static XDocument BuildDocument(IEnumerable<NwcSetItem> sets)
     {
-        var items = sets.ToList();
-        EnsureReadableDepth(items);
 
         var root = new XElement("exchange",
             new XAttribute(XNamespace.Xmlns + "xsi", "http://www.w3.org/2001/XMLSchema-instance"),
@@ -52,8 +50,10 @@ public static class NwcXmlSetSerializer
         var selectionsets = new XElement("selectionsets");
         root.Add(selectionsets);
 
-        foreach (var item in items)
+        // Check and serialize each item before the next is requested: a single-pass source may reuse one item.
+        foreach (var item in sets)
         {
+            EnsureReadableDepth(item, nameof(sets));
             selectionsets.Add(SerializeItem(item));
         }
 
@@ -204,16 +204,16 @@ public static class NwcXmlSetSerializer
 
     // The reader rejects folders deeper than MaxFolderDepth, so the writers refuse them before writing anything.
     // Walked with an explicit stack, since the tree may be deeper than the call stack allows.
-    private static void EnsureReadableDepth(IEnumerable<NwcSetItem> sets)
+    private static void EnsureReadableDepth(NwcSetItem top, string paramName)
     {
         var pending = new Stack<(NwcSetItem Item, int Depth)>();
-        foreach (var item in sets) pending.Push((item, 1));
+        pending.Push((top, 1));
         while (pending.Count > 0)
         {
             var (item, depth) = pending.Pop();
             if (item is not NwcSelectionSetFolder folder) continue;
             if (depth > MaxFolderDepth)
-                throw new ArgumentException($"Selection set folders nest deeper than {MaxFolderDepth} levels, which the reader rejects.", nameof(sets));
+                throw new ArgumentException($"Selection set folders nest deeper than {MaxFolderDepth} levels, which the reader rejects.", paramName);
             foreach (var child in folder.Children) pending.Push((child, depth + 1));
         }
     }
