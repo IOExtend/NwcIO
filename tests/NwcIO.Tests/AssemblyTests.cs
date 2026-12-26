@@ -496,6 +496,96 @@ public class AssemblyTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OpenNwf_ReadsALinkToANativeFileThroughTheCacheBesideIt(bool asynchronous)
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "nwcio-cache-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(dir, "Arch"));
+        try
+        {
+            CreateComponentModel("A.rvt", 1, offsetX: 0).Save(Path.Combine(dir, "A.nwc"));
+            CreateComponentModel("B.rvt", 2, offsetX: 100).Save(Path.Combine(dir, "B.nwc"));
+            CreateComponentModel("C.dwg", 3, offsetX: 200).Save(Path.Combine(dir, "Arch", "C.nwc"));
+            string nwf = Path.Combine(dir, "fed.nwf");
+            WriteNwfWithXRefs(
+                nwf,
+                "A.rvt",                             // only the cache was copied
+                "B.nwc",
+                Path.Combine(dir, "nowhere").Replace('\\', '/') + "/Arch/C.dwg"); // dead root: the cache keeps its subfolder
+
+            var assembly = asynchronous ? await NwcAssembly.OpenNwfAsync(nwf) : NwcAssembly.OpenNwf(nwf);
+
+            Assert.Equal(
+                [nwf, Path.Combine(dir, "A.nwc"), Path.Combine(dir, "B.nwc"), Path.Combine(dir, "Arch", "C.nwc")],
+                assembly.Models.Select(model => model.GetLoadedPath()));
+            Assert.Empty(assembly.SkippedXRefs);
+            Assert.Empty(assembly.UnresolvedXRefs);
+            Assert.DoesNotContain(assembly.Diagnostics, d => d.Code.StartsWith("Nwf", StringComparison.Ordinal));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void OpenNwf_UsesOnlyTheCacheInTheFolderOfAnExistingNativeFile()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "nwcio-cache-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(dir, "Src"));
+        try
+        {
+            File.WriteAllText(Path.Combine(dir, "Src", "A.rvt"), "native");
+            CreateComponentModel("A.rvt", 1, offsetX: 0).Save(Path.Combine(dir, "A.nwc"));
+            string nwf = Path.Combine(dir, "fed.nwf");
+            WriteNwfWithXRefs(nwf, "Src/A.rvt");
+
+            var assembly = NwcAssembly.OpenNwf(nwf);
+
+            Assert.Single(assembly.Models);
+            Assert.EndsWith("A.rvt", Assert.Single(assembly.SkippedXRefs).EffectivePath);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void OpenNwf_WarnsWhenTheCacheIsOlderThanTheNativeFile()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "nwcio-cache-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string native = Path.Combine(dir, "A.rvt");
+            string cache = Path.Combine(dir, "A.nwc");
+            File.WriteAllText(native, "native");
+            CreateComponentModel("A.rvt", 1, offsetX: 0).Save(cache);
+            File.SetLastWriteTimeUtc(cache, new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+            File.SetLastWriteTimeUtc(native, new DateTime(2021, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+            string nwf = Path.Combine(dir, "fed.nwf");
+            WriteNwfWithXRefs(nwf, native);
+
+            var assembly = NwcAssembly.OpenNwf(nwf);
+
+            Assert.Equal([nwf, cache], assembly.Models.Select(model => model.GetLoadedPath()));
+            Assert.Empty(assembly.SkippedXRefs);
+            var warning = Assert.Single(assembly.Diagnostics, d => d.Code == "NwfCacheOlderThanSource");
+            Assert.Equal(NwcDiagnosticSeverity.Warning, warning.Severity);
+            Assert.Contains("A.nwc", warning.Message, StringComparison.Ordinal);
+
+            File.SetLastWriteTimeUtc(cache, new DateTime(2022, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+            Assert.DoesNotContain(NwcAssembly.OpenNwf(nwf).Diagnostics, d => d.Code == "NwfCacheOlderThanSource");
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
     [Fact]
     public void XRefTryResolve_PrefersLongestSuffixUnderBaseDirectory()
     {

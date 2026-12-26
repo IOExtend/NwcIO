@@ -60,7 +60,9 @@ public sealed partial class NwcAssembly
 
     /// <summary>
     /// XRef entries that resolved to an existing file which this loader does not append
-    /// (anything other than .nwc/.nwd, including nested .nwf files). Populated by
+    /// (anything other than .nwc/.nwd, including nested .nwf files). A link to a native file
+    /// (.rvt, .dwg, ...) is read through the Navisworks cache with the same name and the .nwc
+    /// extension when one exists, and lands here only without one. Populated by
     /// <see cref="OpenNwf"/>; empty for assemblies built otherwise.
     /// </summary>
     public IReadOnlyList<NwcXRef> SkippedXRefs { get; internal set; } = [];
@@ -335,6 +337,7 @@ public sealed partial class NwcAssembly
             : StringComparer.Ordinal);
         var unresolved = new List<NwcXRef>();
         var skipped = new List<NwcXRef>();
+        var staleCaches = new List<(NwcXRef XRef, string Cache, string Source)>();
         int total = 1 + (primaryDoc.XRefs?.References.Count ?? 0);
         progress?.Report(new NwcProgress("load-models", 1, total));
 
@@ -344,15 +347,26 @@ public sealed partial class NwcAssembly
             foreach (var xref in primaryDoc.XRefs.References)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (!xref.TryResolve(baseDir, out string resolved))
+                bool found = xref.TryResolve(baseDir, out string resolved);
+                if (!(found && IsModelPath(resolved)) && TryResolveCache(xref, baseDir, found ? resolved : null, out string cache))
+                {
+                    // A link to a native file (.rvt, .dwg, ...) is read through the Navisworks cache beside it.
+                    if (found && File.GetLastWriteTimeUtc(resolved) > File.GetLastWriteTimeUtc(cache))
+                    {
+                        staleCaches.Add((xref, cache, resolved));
+                    }
+                    resolved = cache;
+                    found = true;
+                }
+
+                if (!found)
                 {
                     unresolved.Add(xref);
                 }
                 else if (loadedPaths.Add(Path.GetFullPath(resolved)))
                 {
                     // Load every resolved file once, whatever the stored path spelled like.
-                    if (resolved.EndsWith(".nwc", StringComparison.OrdinalIgnoreCase) ||
-                        resolved.EndsWith(".nwd", StringComparison.OrdinalIgnoreCase))
+                    if (IsModelPath(resolved))
                     {
                         loadedDocs.Add(await OpenModel(resolved, options, asynchronous, cancellationToken).ConfigureAwait(false));
                     }
@@ -373,9 +387,13 @@ public sealed partial class NwcAssembly
         var assembly = Create(assemblyName, loadedDocs);
         assembly.UnresolvedXRefs = unresolved;
         assembly.SkippedXRefs = skipped;
-        if (unresolved.Count > 0 || skipped.Count > 0)
+        if (unresolved.Count > 0 || skipped.Count > 0 || staleCaches.Count > 0)
         {
             var diagnostics = assembly.Diagnostics.ToList();
+            diagnostics.AddRange(staleCaches.Select(x => new NwcDiagnostic(
+                NwcDiagnosticSeverity.Warning,
+                "NwfCacheOlderThanSource",
+                $"NWF reference '{x.XRef.EffectivePath}' was read from '{x.Cache}', which is older than '{x.Source}'.")));
             diagnostics.AddRange(unresolved.Select(x => new NwcDiagnostic(
                 NwcDiagnosticSeverity.Warning,
                 "NwfUnresolvedXref",
@@ -389,6 +407,62 @@ public sealed partial class NwcAssembly
 
         cancellationToken.ThrowIfCancellationRequested();
         return assembly;
+    }
+
+    private static bool IsModelPath(string path) =>
+        path.EndsWith(".nwc", StringComparison.OrdinalIgnoreCase) ||
+        path.EndsWith(".nwd", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Finds the Navisworks cache of a reference to a native file: a file with the same name and the
+    /// <c>.nwc</c> extension. When the native file exists the cache must be in its folder, as Navisworks
+    /// looks for it there; otherwise the cache path is resolved like the reference itself.
+    /// </summary>
+    private static bool TryResolveCache(NwcXRef xref, string baseDirectory, string? resolvedSource, out string cache)
+    {
+        cache = "";
+        string extension = ExtensionOf(xref.EffectivePath);
+        if (extension.Length == 0 ||
+            extension.Equals(".nwc", StringComparison.OrdinalIgnoreCase) ||
+            extension.Equals(".nwd", StringComparison.OrdinalIgnoreCase) ||
+            extension.Equals(".nwf", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (resolvedSource is not null)
+        {
+            string sibling = Path.ChangeExtension(resolvedSource, ".nwc");
+            if (!File.Exists(sibling)) return false;
+            cache = sibling;
+            return true;
+        }
+
+        var cacheRef = new NwcXRef(
+            CachePath(xref.OriginalPath),
+            CachePath(xref.RemappedPath));
+        return cacheRef.TryResolve(baseDirectory, out cache);
+    }
+
+    private static string CachePath(string path)
+    {
+        int extension = ExtensionStart(path);
+        return extension < 0 ? path : path[..extension] + ".nwc";
+    }
+
+    private static string ExtensionOf(string path)
+    {
+        int extension = ExtensionStart(path);
+        return extension < 0 ? "" : path[extension..];
+    }
+
+    /// <summary>The index of the dot that starts the file name's extension, or -1. Stored paths may use
+    /// either separator whatever the platform.</summary>
+    private static int ExtensionStart(string path)
+    {
+        int name = path.LastIndexOfAny(['/', '\\']) + 1;
+        int dot = path.LastIndexOf('.');
+        return dot > name && dot < path.Length - 1 ? dot : -1;
     }
 
     private static ValueTask<NwcDocument> OpenModel(

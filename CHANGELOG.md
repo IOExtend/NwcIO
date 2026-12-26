@@ -11,6 +11,8 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 - `NwcReaderOptions.PlacementScratchDirectory` lets `OnMeshPlacement` keep geometry records in a temporary file and decode them on demand instead of holding every decoded record in memory. `PlacementCacheBytes` sets the budget for reused records (default: 64 MiB). The default without a directory is unchanged (#368).
 - `NwcReaderOptions.OnBorrowedMeshPlacement` gives synchronous consumers a read-only placement view without creating a mesh or transform for each callback.
 
+- `NwcAssembly.OpenNwf` reads a link to a native file (`.rvt`, `.dwg` and others) through its Navisworks cache, the file with the same name and the `.nwc` extension, instead of listing it in `SkippedXRefs`. When the native file exists, only a cache in its folder is used; otherwise the cache path is resolved like the link. A cache older than its native file is still read and reported as `NwfCacheOlderThanSource`.
+
 ### Changed
 
 - A rejected parametric geometry record is reported with its flags, for example `unsupported parametric geometry flags 00080008`. A primitive count that differs between a fragment and its record is reported with both numbers (#310).
