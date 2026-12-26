@@ -477,6 +477,40 @@ public class AssemblyTests
         }
     }
 
+    /// <summary>Checks that one cache found by name was passed over and reported with its path, and returns the warning.</summary>
+    private static NwcDiagnostic AssertPassedOver(NwcAssembly assembly, string cache)
+    {
+        var warning = Assert.Single(assembly.Diagnostics, d => d.Code == "NwfCacheUnreadable");
+        Assert.Equal(NwcDiagnosticSeverity.Warning, warning.Severity);
+        Assert.Contains($"'{cache}'", warning.Message, StringComparison.Ordinal);
+        return warning;
+    }
+
+    [Fact]
+    public void OpenNwf_ReportsAFilePassedOverOnceWhenTwoPlacesNameIt()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-cache-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Join(dir, "Arch"));
+        try
+        {
+            // An absolute link inside the federation folder: its own path and its longest suffix name the same file
+            string empty = Path.Join(dir, "Arch", "A.nwc");
+            File.WriteAllBytes(empty, []);
+            CreateComponentModel("A.rvt", 1, offsetX: 0).Save(Path.Join(dir, "A.nwc"));
+            string nwf = Path.Join(dir, "fed.nwf");
+            WriteNwfWithXRefs(nwf, Path.Join(dir, "Arch", "A.rvt"));
+
+            var assembly = NwcAssembly.OpenNwf(nwf);
+
+            Assert.Equal(Path.Join(dir, "A.nwc"), assembly.Models[^1].GetLoadedPath());
+            AssertPassedOver(assembly, empty);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
     private static void WriteNwfWithXRefs(string nwfPath, params string[] effectivePaths)
     {
         string table = string.Join(",", effectivePaths.Select(p =>
@@ -933,6 +967,7 @@ public class AssemblyTests
             {
                 Assert.Equal([nwf, Path.Join(dir, "A.nwc"), Path.Join(dir, "B.nwc")], assembly.Models.Select(model => model.GetLoadedPath()));
                 Assert.Single(assembly.Models[1].Meshes);
+                AssertPassedOver(assembly, Path.Join(dir, "Arch", "A.nwc"));
             }
 
             // A native file beside the empty file pins the lookup there, so the link is skipped and the rest loads
@@ -941,6 +976,7 @@ public class AssemblyTests
             {
                 Assert.Equal([nwf, Path.Join(dir, "B.nwc")], assembly.Models.Select(model => model.GetLoadedPath()));
                 Assert.Equal("Z:/old/Arch/A.rvt", Assert.Single(assembly.SkippedXRefs).OriginalPath);
+                AssertPassedOver(assembly, Path.Join(dir, "Arch", "A.nwc"));
             }
 
             // An explicit link to the damaged file is opened as before: what cannot be read still fails the open
@@ -1175,6 +1211,7 @@ public class AssemblyTests
                     {
                         Assert.Equal([nwf, nearest, Path.Join(dir, "A.nwc")], assembly.Models.Select(model => model.GetLoadedPath()));
                         Assert.Single(assembly.Models[2].Meshes);
+                        Assert.Contains("whole record of its source", AssertPassedOver(assembly, nearest).Message, StringComparison.Ordinal);
                     }
                 }
             }
