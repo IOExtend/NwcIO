@@ -15,14 +15,6 @@ namespace NwcIO.Internal.Container;
 internal static class NwcContainerReader
 {
     private static ReadOnlySpan<byte> SectionMarker => "#LcUStream"u8;
-
-    /// <summary>Whether a file starts the way every container does, as the reader first checks.</summary>
-    internal static bool StartsLikeContainer(string path)
-    {
-        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1);
-        Span<byte> start = stackalloc byte[16];
-        return file.ReadAtLeast(start, start.Length, throwOnEndOfStream: false) == start.Length && start.StartsWith(SectionMarker);
-    }
     private const int InflateBufferSize = 64 * 1024;
     private const int MaxDeflateExpansion = 258 * 8; // At least one bit per length code and at most 258 bytes per match.
 
@@ -350,6 +342,7 @@ internal static class NwcContainerReader
                     // A partition header keeps its first bytes, which hold the source, so it can be checked unread
                     HeaderPrefix = prefixKind == NwcStreamKind.PartitionHeader ? prefixBytes.ToArray() : null,
                     ReadPayload = destination => ReadPayload(source, offset, compressedLength, destination),
+                    ReadPrefix = destination => ReadPayloadPrefix(source, offset, compressedLength, destination),
                     RequiresAsyncRead = source.Asynchronous,
                 }
                 : stream with { Data = payload };
@@ -495,6 +488,20 @@ internal static class NwcContainerReader
         var feed = new InflateFeed(source, offset, end: offset + compressedLength);
         using var zlib = new ZLibStream(feed, CompressionMode.Decompress);
         await ReadPayload(zlib, payload, source, offset).ConfigureAwait(false);
+    }
+
+    /// <summary>Inflates only the first bytes of a stream that was already validated whole.</summary>
+    private static async ValueTask ReadPayloadPrefix(BufferedInput source, long offset, long compressedLength, Memory<byte> prefix)
+    {
+        var feed = new InflateFeed(source, offset, end: offset + compressedLength);
+        using var zlib = new ZLibStream(feed, CompressionMode.Decompress);
+        int read = source.Asynchronous
+            ? await zlib.ReadAtLeastAsync(prefix, prefix.Length, throwOnEndOfStream: false, source.Token).ConfigureAwait(false)
+            : zlib.ReadAtLeast(prefix.Span, prefix.Length, throwOnEndOfStream: false);
+        if (read != prefix.Length)
+        {
+            throw new InvalidDataException($"Zlib stream at offset {offset} changed after scanning.");
+        }
     }
 
     private static async ValueTask ReadPayload(ZLibStream zlib, Memory<byte> payload, BufferedInput source, long offset)

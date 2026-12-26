@@ -513,14 +513,22 @@ public sealed partial class NwcAssembly
                 return (ContradictsLink(loaded.Path, xref) ? CacheVerdict.Rejected : CacheVerdict.Loaded, loaded);
             }
 
-            // Only a file found by name is weighed this way; an explicit link to a broken file still fails the open
-            if (!NwcIO.Internal.Container.NwcContainerReader.StartsLikeContainer(cache))
-                return (CacheVerdict.NotAContainer, default);
-
+            // A file found by name that cannot be read as far as the source in its header is no cache of anything:
+            // the lookup passes over it. Once its source was accepted, it is read and validated like any model, and an
+            // explicit link to a broken file still fails the open.
+            bool sourceRead = false;
             try
             {
-                await LoadOnceAsync(cache, path => !ContradictsLink(path, xref)).ConfigureAwait(false);
+                await LoadOnceAsync(cache, path =>
+                {
+                    sourceRead = true;
+                    return !ContradictsLink(path, xref);
+                }).ConfigureAwait(false);
                 return (CacheVerdict.Loaded, _recorded[full]);
+            }
+            catch (InvalidDataException) when (!sourceRead)
+            {
+                return (CacheVerdict.NotAContainer, default);
             }
             catch (NwcSourceRejectedException rejected)
             {

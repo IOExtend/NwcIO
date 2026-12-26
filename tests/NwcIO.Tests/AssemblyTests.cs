@@ -860,23 +860,36 @@ public class AssemblyTests
         }
     }
 
-    [Fact]
-    public async Task OpenNwf_LooksPastAFileFoundByNameThatIsNoContainer()
+    [Theory]
+    [InlineData("empty")]
+    [InlineData("unterminated")]
+    [InlineData("header line")]
+    public async Task OpenNwf_LooksPastAFileFoundByNameThatIsNoContainer(string damage)
     {
         string dir = Path.Join(Path.GetTempPath(), "nwcio-cache-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path.Join(dir, "Arch"));
         try
         {
-            // An empty file at the linked subfolder, the real cache at the folder of the nwf, and an explicit model
-            File.WriteAllBytes(Path.Join(dir, "Arch", "A.nwc"), []);
+            // A damaged file at the linked subfolder, the real cache at the folder of the nwf, and an explicit model
+            byte[] valid = CreateComponentModel("A.rvt", 3, offsetX: 50).ToByteArray();
+            int newline = Array.IndexOf(valid, (byte)'\n');
+            byte[] damaged = damage switch
+            {
+                "empty" => [],
+                "unterminated" => valid[..newline],
+                _ => valid[..(newline + 1)],
+            };
+            File.WriteAllBytes(Path.Join(dir, "Arch", "A.nwc"), damaged);
             CreateComponentModel("A.rvt", 1, offsetX: 0).Save(Path.Join(dir, "A.nwc"));
             CreateComponentModel("B.rvt", 2, offsetX: 100).Save(Path.Join(dir, "B.nwc"));
             string nwf = Path.Join(dir, "fed.nwf");
             WriteNwfWithXRefs(nwf, "Z:/old/Arch/A.rvt", "B.nwc");
 
-            foreach (var assembly in new[] { NwcAssembly.OpenNwf(nwf), await NwcAssembly.OpenNwfAsync(nwf) })
+            var strict = new NwcReaderOptions { Strict = true };
+            foreach (var assembly in new[] { NwcAssembly.OpenNwf(nwf), await NwcAssembly.OpenNwfAsync(nwf), NwcAssembly.OpenNwf(nwf, strict) })
             {
                 Assert.Equal([nwf, Path.Join(dir, "A.nwc"), Path.Join(dir, "B.nwc")], assembly.Models.Select(model => model.GetLoadedPath()));
+                Assert.Single(assembly.Models[1].Meshes);
             }
 
             // A native file beside the empty file pins the lookup there, so the link is skipped and the rest loads
@@ -887,10 +900,13 @@ public class AssemblyTests
                 Assert.Equal("Z:/old/Arch/A.rvt", Assert.Single(assembly.SkippedXRefs).OriginalPath);
             }
 
-            // An explicit link to a file that is no container still fails the open
+            // An explicit link to the damaged file is opened as before: what cannot be read still fails the open
             string broken = Path.Join(dir, "broken.nwf");
             WriteNwfWithXRefs(broken, "Arch/A.nwc");
-            Assert.Throws<InvalidDataException>(() => NwcAssembly.OpenNwf(broken));
+            if (damage == "header line")
+                Assert.Equal(2, NwcAssembly.OpenNwf(broken).Models.Count);
+            else
+                Assert.Throws<InvalidDataException>(() => NwcAssembly.OpenNwf(broken));
         }
         finally
         {
@@ -929,16 +945,20 @@ public class AssemblyTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void OpenNwf_ReadsACacheFoundByNameWithNoMoreThanAnExplicitLinkReads(bool keepCatalog)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void OpenNwf_ReadsACacheFoundByNameWithNoMoreThanAnExplicitLinkReads(bool keepCatalog, bool longSource)
     {
         string dir = Path.Join(Path.GetTempPath(), "nwcio-cache-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         try
         {
-            // A cache of A.rvt whose header carries 8 MiB of readable export options
-            byte[] saved = CreateComponentModel("A.rvt", 1, offsetX: 0).ToByteArray();
+            // A cache of A.rvt whose header carries 8 MiB of readable export options, its source path short or past
+            // the bytes the inflate pass keeps of the header
+            string source = longSource ? "C:/" + string.Join('/', Enumerable.Repeat(new string('d', 60), 20)) + "/A.rvt" : "A.rvt";
+            byte[] saved = CreateComponentModel(source, 1, offsetX: 0).ToByteArray();
             var streams = NwcIO.Internal.Container.NwcContainerReader.Read(saved).Streams.Select(stream => stream.Data).ToList();
             byte[] option = [.. BitConverter.GetBytes(1000), .. Enumerable.Repeat((byte)'a', 1000)];
             streams[0] = [.. streams[0], .. Enumerable.Range(0, 8 * 1024 * 1024 / option.Length).SelectMany(_ => option)];
