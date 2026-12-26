@@ -31,10 +31,15 @@ internal static class StreamClassifier
         {
             int chunkCount = ReadInt32(await toc.GetDataAsync().ConfigureAwait(false), 4);
             int start = Math.Max(0, toc.Index - chunkCount);
+            bool startsWithGeometry = streams[start].Kind == NwcStreamKind.Geometry;
             for (int i = start; i < toc.Index; i++)
             {
-                // A chunk of a geometry record can start like set XML, as a mesh name may; the catalog says it is geometry
-                if (streams[i].SectionIndex == toc.SectionIndex && streams[i].Kind is NwcStreamKind.Unknown or NwcStreamKind.SelectionSets)
+                // A later chunk of a geometry record can start like set XML, as a mesh name may. It is taken for geometry
+                // only when the catalog's first chunk opens with a geometry record header, so a set stream before a
+                // stream that only looks like a catalog stays a set stream
+                bool setIsGeometry = i > start && startsWithGeometry;
+                if (streams[i].SectionIndex == toc.SectionIndex &&
+                    (streams[i].Kind == NwcStreamKind.Unknown || (setIsGeometry && streams[i].Kind == NwcStreamKind.SelectionSets)))
                 {
                     streams[i].Kind = NwcStreamKind.Geometry;
                 }
@@ -251,8 +256,8 @@ internal static class StreamClassifier
     }
 
     // Selection-set XML: [100][105][count][length] with a length the stream holds, or no frame, then within that payload
-    // an optional BOM and white space, a tag that starts with a name, and a <selectionsets> element (its name followed by
-    // white space, '>' or '/') within the 256 bytes after it. Null when a stored prefix ends before that is known.
+    // an optional BOM and white space and a tag that starts with a name, and an XML reader must confirm a <selectionsets>
+    // root or a <selectionsets> child of the root. Null when a stored prefix ends before the reader can tell.
     private static bool? SetXml(ReadOnlySpan<byte> data, int length)
     {
         int start = 0;
@@ -267,7 +272,8 @@ internal static class StreamClassifier
 
         if (data.Length < start) return false;
         bool partial = data.Length < end;
-        var text = data[start..(int)Math.Min(data.Length, end)];
+        var payload = data[start..(int)Math.Min(data.Length, end)];
+        var text = payload;
         if (text.StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF])) text = text[3..];
         int first = text.IndexOfAnyExcept(" \t\r\n"u8);
         if (first < 0) return partial ? null : false;
@@ -277,23 +283,49 @@ internal static class StreamClassifier
         byte next = text[1];
         if (!(next is (byte)'?' or (byte)'!' or (byte)'_' || (next | 0x20) is >= (byte)'a' and <= (byte)'z')) return false;
 
-        // The element may start anywhere in the first 256 bytes, and its name and delimiter must fit too
-        const int Window = 256 + 15;
-        var window = text[..Math.Min(text.Length, Window)];
-        int from = 0;
-        while (window[from..].IndexOf("<selectionsets"u8) is int found and >= 0)
+        // The reader looks at most this far; what it cannot settle there is no set XML
+        const int ReadLimit = 64 * 1024;
+        bool cut = payload.Length > ReadLimit;
+        var slice = payload[..Math.Min(payload.Length, ReadLimit)];
+        try
         {
-            int after = from + found + "<selectionsets".Length;
-            if (after < window.Length &&
-                window[after] is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n' or (byte)'>' or (byte)'/')
+            using var input = new MemoryStream(slice.ToArray(), writable: false);
+            using var reader = System.Xml.XmlReader.Create(input, new System.Xml.XmlReaderSettings
             {
-                return true;
+                DtdProcessing = System.Xml.DtdProcessing.Prohibit,
+                XmlResolver = null,
+                IgnoreComments = true,
+                IgnoreProcessingInstructions = true,
+                IgnoreWhitespace = true,
+            });
+            if (reader.MoveToContent() != System.Xml.XmlNodeType.Element) return false;
+            if (reader.LocalName == "selectionsets") return true;
+            if (reader.IsEmptyElement) return false;
+            int depth = reader.Depth;
+            reader.Read();
+            while (reader.Depth > depth)
+            {
+                if (reader.NodeType == System.Xml.XmlNodeType.Element && reader.Depth == depth + 1)
+                {
+                    if (reader.LocalName == "selectionsets") return true;
+                    reader.Skip();
+                    continue;
+                }
+
+                if (!reader.Read()) break;
             }
 
-            from = after;
+            return false;
         }
-
-        return partial && text.Length < Window ? null : false;
+        catch (System.Xml.XmlException) when (partial && !cut)
+        {
+            // The stored prefix ended before the reader could tell; the whole stream decides
+            return null;
+        }
+        catch (System.Xml.XmlException)
+        {
+            return false;
+        }
     }
 
     private static bool ContainsAscii(ReadOnlySpan<byte> data, int start, int end, string needle)

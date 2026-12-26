@@ -136,9 +136,66 @@ public class SelectionSetTests
         byte[] guids = [.. Words(100, 105, 1, 1), .. token, .. new byte[8 + 105 * 16 - 16 - token.Length]];
         Assert.Equal(NwcIO.Internal.Container.NwcStreamKind.Guids, NwcIO.Internal.Parsing.StreamClassifier.ClassifyPrefix(guids, guids.Length));
 
+        // A GUID table whose claimed payload starts like a tag but is no XML
+        byte[] tagLike = [.. Words(100, 105, 1, 8 + 105 * 16 - 16), .. Encoding.ASCII.GetBytes("<a"), 0, .. Encoding.ASCII.GetBytes("ABCD<selectionsets >")];
+        byte[] guidsWithTag = [.. tagLike, .. new byte[8 + 105 * 16 - tagLike.Length]];
+        Assert.Equal(NwcIO.Internal.Container.NwcStreamKind.Guids, NwcIO.Internal.Parsing.StreamClassifier.ClassifyPrefix(guidsWithTag, guidsWithTag.Length));
+
         // Set XML, framed or not, is recognised
         byte[] bare = Encoding.UTF8.GetBytes("\uFEFF <exchange><selectionsets/></exchange>");
         Assert.Equal(NwcIO.Internal.Container.NwcStreamKind.SelectionSets, NwcIO.Internal.Parsing.StreamClassifier.ClassifyPrefix(bare, bare.Length));
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void Open_FindsSetXmlBehindALongCommentNamingANodeClass(bool framed, bool keepCatalog)
+    {
+        string Commented(int depth) => "<!--LcRevitExport " + new string('x', 300) + "-->" + NestedFolders(depth);
+        NwcDocument Open(string xml, bool strict)
+        {
+            var options = new NwcReaderOptions { Strict = strict, KeepStreamCatalog = keepCatalog };
+            if (framed) return OpenFramedSets(xml, options);
+            using var file = new MemoryStream(NwcContainerWriter.Write([Encoding.UTF8.GetBytes(xml)]));
+            return NwcDocument.Open(file, options);
+        }
+
+        Assert.Single(Open(Commented(NwcXmlSetSerializer.MaxFolderDepth), strict: true).SelectionSets);
+        Assert.Single(Open(Commented(NwcXmlSetSerializer.MaxFolderDepth + 1), strict: false).Diagnostics, d => d.Code == "selection-sets-unreadable");
+        Assert.Throws<InvalidDataException>(() => Open(Commented(NwcXmlSetSerializer.MaxFolderDepth + 1), strict: true));
+    }
+
+    [Fact]
+    public void Open_ReadsASetStreamBeforeAStreamThatOnlyLooksLikeACatalog()
+    {
+        // [3][1][S][S-8][4][4] reads as a catalog of one chunk, the set stream before it, but no geometry record starts there
+        static byte[] Framed(string xml)
+        {
+            byte[] text = Encoding.UTF8.GetBytes(xml);
+            return [.. BitConverter.GetBytes(100), .. BitConverter.GetBytes(105), .. BitConverter.GetBytes(1), .. BitConverter.GetBytes(text.Length), .. text];
+        }
+
+        static byte[] Catalog(int size) => new[] { 3, 1, size, size - 8, 4, 4 }.SelectMany(BitConverter.GetBytes).ToArray();
+        string twoSets = "<exchange><selectionsets><selectionset name=\"a\"/><selectionset name=\"b\"/></selectionsets></exchange>";
+        byte[] shallow = Framed(twoSets);
+        using (var input = new MemoryStream(NwcContainerWriter.Write([shallow, Catalog(shallow.Length)])))
+        {
+            Assert.Equal(["a", "b"], NwcDocument.Open(input).SelectionSets.Select(item => item.Name));
+        }
+
+        byte[] deep = Framed(NestedFolders(NwcXmlSetSerializer.MaxFolderDepth + 1));
+        byte[] file = NwcContainerWriter.Write([deep, Catalog(deep.Length)]);
+        using (var input = new MemoryStream(file))
+        {
+            Assert.Single(NwcDocument.Open(input).Diagnostics, d => d.Code == "selection-sets-unreadable");
+        }
+
+        using (var input = new MemoryStream(file))
+        {
+            Assert.Throws<InvalidDataException>(() => NwcDocument.Open(input, new NwcReaderOptions { Strict = true }));
+        }
     }
 
     [Fact]
