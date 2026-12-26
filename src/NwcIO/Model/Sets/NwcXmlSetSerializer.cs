@@ -211,6 +211,10 @@ public static class NwcXmlSetSerializer
     // instead of overflowing the stack, which no caller could catch.
     internal const int MaxFolderDepth = 256;
 
+    /// <summary>Marks the exception for folders nested past <see cref="MaxFolderDepth"/>, which a document reports
+    /// instead of skipping the sets quietly as it does for a stream that is no set XML.</summary>
+    internal const string NestingTooDeep = "NwcIO.SelectionSetNestingTooDeep";
+
     private static NwcSetItem? DeserializeItem(XElement elem, int depth)
     {
 
@@ -224,7 +228,9 @@ public static class NwcXmlSetSerializer
         {
             if (depth > MaxFolderDepth)
             {
-                throw new InvalidDataException($"Selection set folders nest deeper than {MaxFolderDepth} levels.");
+                var error = new InvalidDataException($"Selection set folders nest deeper than {MaxFolderDepth} levels.");
+                error.Data[NestingTooDeep] = true;
+                throw error;
             }
 
             var folder = new NwcSelectionSetFolder(name)

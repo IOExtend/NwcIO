@@ -62,6 +62,292 @@ public class SelectionSetTests
         Assert.Empty(OpenFramedSets(NestedFolders(20_000)).SelectionSets);
     }
 
+    [Fact]
+    public void Open_ReportsSetFoldersNestedPastTheLimitInsteadOfDroppingThemQuietly()
+    {
+        // A shallow set beside a branch one level too deep: the stream's sets are not read, and the document says so
+        string tooDeep = NestedFolders(NwcXmlSetSerializer.MaxFolderDepth + 1)
+            .Replace("<selectionsets>", "<selectionsets><selectionset name=\"shallow\"/>", StringComparison.Ordinal);
+        var document = OpenFramedSets(tooDeep);
+        Assert.Empty(document.SelectionSets);
+        var diagnostic = Assert.Single(document.Diagnostics, d => d.Code == "selection-sets-unreadable");
+        Assert.Equal(NwcDiagnosticSeverity.Error, diagnostic.Severity);
+        Assert.Equal(0, diagnostic.StreamIndex);
+        Assert.Throws<InvalidDataException>(() => OpenFramedSets(tooDeep, new NwcReaderOptions { Strict = true }));
+
+        // Folders at the limit read as before, and a stream that is no set XML is still skipped quietly
+        var deepest = OpenFramedSets(NestedFolders(NwcXmlSetSerializer.MaxFolderDepth), new NwcReaderOptions { Strict = true });
+        Assert.Single(deepest.SelectionSets);
+        Assert.DoesNotContain(OpenFramedSets("<selectionsets><x").Diagnostics, d => d.Code == "selection-sets-unreadable");
+    }
+
+    [Theory]
+    [InlineData(true, "<selectionsets>")]
+    [InlineData(false, "<selectionsets>")]
+    [InlineData(true, "<selectionsets >")]
+    [InlineData(false, "<selectionsets\n>")]
+    public void Open_ReportsSetFoldersNestedPastTheLimitWhateverTheSetIsNamed(bool framed, string element)
+    {
+        // A set named after a node class must not make the stream read as a scene tree, however the element is spelled
+        string Named(int depth) => NestedFolders(depth)
+            .Replace("<selectionsets>", element + "<selectionset name=\"LcRevitExport\"/>", StringComparison.Ordinal);
+        NwcDocument Open(string xml, bool strict)
+        {
+            var options = new NwcReaderOptions { Strict = strict };
+            if (framed) return OpenFramedSets(xml, options);
+            using var file = new MemoryStream(NwcContainerWriter.Write([Encoding.UTF8.GetBytes(xml)]));
+            return NwcDocument.Open(file, options);
+        }
+
+        var accepted = Open(Named(NwcXmlSetSerializer.MaxFolderDepth), strict: true);
+        Assert.Equal(["LcRevitExport", "f"], accepted.SelectionSets.Select(item => item.Name));
+
+        var tooDeep = Open(Named(NwcXmlSetSerializer.MaxFolderDepth + 1), strict: false);
+        Assert.Empty(tooDeep.SelectionSets);
+        Assert.Single(tooDeep.Diagnostics, d => d.Code == "selection-sets-unreadable");
+        Assert.Throws<InvalidDataException>(() => Open(Named(NwcXmlSetSerializer.MaxFolderDepth + 1), strict: true));
+    }
+
+    [Fact]
+    public void Open_ReportsSetFoldersNestedPastTheLimitBehindLeadingWhiteSpaceWithEitherCatalogSetting()
+    {
+        // The white space runs past the bytes a deferred stream keeps for its classification
+        byte[] xml = Encoding.UTF8.GetBytes(new string(' ', 640) + NestedFolders(NwcXmlSetSerializer.MaxFolderDepth + 1));
+        byte[] file = NwcContainerWriter.Write([xml]);
+        foreach (bool keepCatalog in new[] { true, false })
+        {
+            using var input = new MemoryStream(file);
+            var document = NwcDocument.Open(input, new NwcReaderOptions { KeepStreamCatalog = keepCatalog });
+            Assert.Single(document.Diagnostics, d => d.Code == "selection-sets-unreadable");
+        }
+    }
+
+    [Fact]
+    public void Classify_TakesForSetXmlOnlyATagWithANameWithinTheDeclaredPayload()
+    {
+        static byte[] Words(params int[] words) => words.SelectMany(BitConverter.GetBytes).ToArray();
+        byte[] token = Encoding.ASCII.GetBytes("<selectionsets>");
+
+        // A property record whose first word is 60, '<' followed by zero bytes, with the element text in a string value
+        byte[] record = [.. Words(60, 52), .. Encoding.ASCII.GetBytes("LcRevitPropertyElementName"), .. Words(15), .. token, .. new byte[16]];
+        Assert.Equal(NwcIO.Internal.Container.NwcStreamKind.SceneTree, NwcIO.Internal.Parsing.StreamClassifier.ClassifyPrefix(record, record.Length));
+
+        // A GUID table that starts like a frame claiming a one-byte payload, the element text after it
+        byte[] guids = [.. Words(100, 105, 1, 1), .. token, .. new byte[8 + 105 * 16 - 16 - token.Length]];
+        Assert.Equal(NwcIO.Internal.Container.NwcStreamKind.Guids, NwcIO.Internal.Parsing.StreamClassifier.ClassifyPrefix(guids, guids.Length));
+
+        // A GUID table whose claimed payload starts like a tag but is no XML
+        byte[] tagLike = [.. Words(100, 105, 1, 8 + 105 * 16 - 16), .. Encoding.ASCII.GetBytes("<a"), 0, .. Encoding.ASCII.GetBytes("ABCD<selectionsets >")];
+        byte[] guidsWithTag = [.. tagLike, .. new byte[8 + 105 * 16 - tagLike.Length]];
+        Assert.Equal(NwcIO.Internal.Container.NwcStreamKind.Guids, NwcIO.Internal.Parsing.StreamClassifier.ClassifyPrefix(guidsWithTag, guidsWithTag.Length));
+
+        // Set XML, framed or not, is recognised
+        byte[] bare = Encoding.UTF8.GetBytes("\uFEFF <exchange><selectionsets/></exchange>");
+        Assert.Equal(NwcIO.Internal.Container.NwcStreamKind.SelectionSets, NwcIO.Internal.Parsing.StreamClassifier.ClassifyPrefix(bare, bare.Length));
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void Open_FindsSetXmlBehindALongCommentNamingANodeClass(bool framed, bool keepCatalog)
+    {
+        string Commented(int depth) => "<!--LcRevitExport " + new string('x', 300) + "-->" + NestedFolders(depth);
+        NwcDocument Open(string xml, bool strict)
+        {
+            var options = new NwcReaderOptions { Strict = strict, KeepStreamCatalog = keepCatalog };
+            if (framed) return OpenFramedSets(xml, options);
+            using var file = new MemoryStream(NwcContainerWriter.Write([Encoding.UTF8.GetBytes(xml)]));
+            return NwcDocument.Open(file, options);
+        }
+
+        Assert.Single(Open(Commented(NwcXmlSetSerializer.MaxFolderDepth), strict: true).SelectionSets);
+        Assert.Single(Open(Commented(NwcXmlSetSerializer.MaxFolderDepth + 1), strict: false).Diagnostics, d => d.Code == "selection-sets-unreadable");
+        Assert.Throws<InvalidDataException>(() => Open(Commented(NwcXmlSetSerializer.MaxFolderDepth + 1), strict: true));
+    }
+
+    [Fact]
+    public void Open_ReadsASetStreamBeforeAStreamThatOnlyLooksLikeACatalog()
+    {
+        // [3][1][S][S-8][4][4] reads as a catalog of one chunk, the set stream before it, but no geometry record starts there
+        static byte[] Framed(string xml)
+        {
+            byte[] text = Encoding.UTF8.GetBytes(xml);
+            return [.. BitConverter.GetBytes(100), .. BitConverter.GetBytes(105), .. BitConverter.GetBytes(1), .. BitConverter.GetBytes(text.Length), .. text];
+        }
+
+        static byte[] Catalog(int size) => new[] { 3, 1, size, size - 8, 4, 4 }.SelectMany(BitConverter.GetBytes).ToArray();
+        string twoSets = "<exchange><selectionsets><selectionset name=\"a\"/><selectionset name=\"b\"/></selectionsets></exchange>";
+        byte[] shallow = Framed(twoSets);
+        using (var input = new MemoryStream(NwcContainerWriter.Write([shallow, Catalog(shallow.Length)])))
+        {
+            Assert.Equal(["a", "b"], NwcDocument.Open(input).SelectionSets.Select(item => item.Name));
+        }
+
+        byte[] deep = Framed(NestedFolders(NwcXmlSetSerializer.MaxFolderDepth + 1));
+        byte[] file = NwcContainerWriter.Write([deep, Catalog(deep.Length)]);
+        using (var input = new MemoryStream(file))
+        {
+            Assert.Single(NwcDocument.Open(input).Diagnostics, d => d.Code == "selection-sets-unreadable");
+        }
+
+        using (var input = new MemoryStream(file))
+        {
+            Assert.Throws<InvalidDataException>(() => NwcDocument.Open(input, new NwcReaderOptions { Strict = true }));
+        }
+    }
+
+    [Fact]
+    public void Open_DoesNotReadSetsFromAGeometryChunkThatStartsLikeSetXml()
+    {
+        // A writer mesh record split at the start of its name, which is set XML with folders nested too deep and
+        // whose length needs no padding, so the chunk after the split is well-formed XML
+        string name = NestedFolders(NwcXmlSetSerializer.MaxFolderDepth + 1);
+        name += new string(' ', (4 - Encoding.UTF8.GetByteCount(name) % 4) % 4);
+        var mesh = new NwcMesh { Id = 7, Name = name, Vertices = [new(0, 0, 0), new(1, 0, 0), new(0, 1, 0)], Indices = [0, 1, 2] };
+        NwcIO.Internal.Container.NwcStreamSerializer.BuildGeometryAndTocStreams([mesh], out byte[] record, out _);
+        int at = record.AsSpan().IndexOf(Encoding.UTF8.GetBytes("<exchange>"));
+        Assert.True(at > 0);
+        byte[] head = record[..at];
+        byte[] tail = record[at..];
+        byte[] splitToc = [.. new[] { 1, 2, head.Length, tail.Length, record.Length }.SelectMany(BitConverter.GetBytes)];
+        byte[] tooDeep = Encoding.UTF8.GetBytes(name);
+
+        using (var input = new MemoryStream(NwcContainerWriter.Write([head, tail, splitToc])))
+        {
+            var document = NwcDocument.Open(input, new NwcReaderOptions { Strict = true });
+            var read = Assert.Single(document.Meshes);
+            Assert.Equal(7, read.Id);
+            Assert.Equal([0, 1, 2], read.Indices);
+            Assert.DoesNotContain(document.Diagnostics, d => d.Code == "selection-sets-unreadable");
+        }
+
+        // A real set stream after the catalog is still reported
+        foreach (bool readMeshes in new[] { true, false })
+        {
+            using var input = new MemoryStream(NwcContainerWriter.Write([head, tail, splitToc, tooDeep]));
+            var document = NwcDocument.Open(input, new NwcReaderOptions { ReadMeshes = readMeshes });
+            Assert.Single(document.Diagnostics, d => d.Code == "selection-sets-unreadable");
+        }
+    }
+
+    [Fact]
+    public void Open_TellsAGeometryChunkFromASetStreamByTheCatalogsRecordBoundaries()
+    {
+        static byte[] Words(params int[] words) => words.SelectMany(BitConverter.GetBytes).ToArray();
+        static byte[] Framed(string xml)
+        {
+            byte[] text = Encoding.UTF8.GetBytes(xml);
+            return [.. Words(100, 105, 1, text.Length), .. text];
+        }
+
+        var triangle = new NwcMesh { Id = 3, Vertices = [new(0, 0, 0), new(1, 0, 0), new(0, 1, 0)], Indices = [0, 1, 2] };
+        NwcIO.Internal.Container.NwcStreamSerializer.BuildGeometryAndTocStreams([triangle], out byte[] record, out _);
+
+        // A set stream that starts a record of its own, by a catalog of two chunks and two records, stays a set stream
+        foreach (int depth in new[] { 1, NwcXmlSetSerializer.MaxFolderDepth + 1 })
+        {
+            byte[] set = Framed(NestedFolders(depth));
+            byte[] catalog = Words(2, 2, record.Length, set.Length, record.Length, set.Length);
+            using var input = new MemoryStream(NwcContainerWriter.Write([record, set, catalog]));
+            var document = NwcDocument.Open(input);
+            Assert.Equal(3, Assert.Single(document.Meshes).Id);
+            if (depth == 1)
+            {
+                Assert.Single(document.SelectionSets);
+                using var saved = new MemoryStream();
+                document.Save(saved);
+                saved.Position = 0;
+                Assert.Single(NwcDocument.Open(saved).SelectionSets);
+            }
+            else
+            {
+                Assert.Single(document.Diagnostics, d => d.Code == "selection-sets-unreadable");
+            }
+        }
+
+        // A record split after 16 bytes and again at its XML name: no chunk after the first starts a record, so both
+        // continue the geometry, though the first is too short to be taken for a geometry header
+        string name = NestedFolders(NwcXmlSetSerializer.MaxFolderDepth + 1);
+        name += new string(' ', (4 - Encoding.UTF8.GetByteCount(name) % 4) % 4);
+        var named = new NwcMesh { Id = 7, Name = name, Vertices = [new(0, 0, 0), new(1, 0, 0), new(0, 1, 0)], Indices = [0, 1, 2] };
+        NwcIO.Internal.Container.NwcStreamSerializer.BuildGeometryAndTocStreams([named], out byte[] namedRecord, out _);
+        int at = namedRecord.AsSpan().IndexOf(Encoding.UTF8.GetBytes("<exchange>"));
+        byte[][] chunks = [namedRecord[..16], namedRecord[16..at], namedRecord[at..]];
+        byte[] splitCatalog = Words([1, 3, .. chunks.Select(c => c.Length), namedRecord.Length]);
+        using (var input = new MemoryStream(NwcContainerWriter.Write([.. chunks, splitCatalog])))
+        {
+            var document = NwcDocument.Open(input, new NwcReaderOptions { Strict = true });
+            var read = Assert.Single(document.Meshes);
+            Assert.Equal(7, read.Id);
+            Assert.Equal([0, 1, 2], read.Indices);
+        }
+    }
+
+    [Fact]
+    public void Classify_KeepsAGuidTableWhoseFramedPayloadOnlyStartsLikeSetXml()
+    {
+        static byte[] Words(params int[] words) => words.SelectMany(BitConverter.GetBytes).ToArray();
+        int length = 8 + 105 * 16;
+        byte[] start = Encoding.ASCII.GetBytes("<exchange><selectionsets/>");
+
+        // [100][105] also opens a GUID table of 105 entries; its claimed payload is set-like text, then binary
+        byte[] guids = [.. Words(100, 105, 1, length - 16), .. start, .. Enumerable.Repeat((byte)0xFF, length - 16 - start.Length)];
+        Assert.Equal(NwcIO.Internal.Container.NwcStreamKind.Guids, NwcIO.Internal.Parsing.StreamClassifier.ClassifyPrefix(guids, guids.Length));
+        using (var input = new MemoryStream(NwcContainerWriter.Write([guids])))
+        {
+            var document = NwcDocument.Open(input, new NwcReaderOptions { Strict = true });
+            Assert.Equal(105, document.Guids.Count);
+            Assert.Empty(document.SelectionSets);
+        }
+
+        // Complete set XML of the same byte count is still a set stream
+        string xml = "<exchange><selectionsets><selectionset name=\"s\"/></selectionsets></exchange>";
+        xml += new string(' ', length - 16 - Encoding.UTF8.GetByteCount(xml));
+        byte[] sets = [.. Words(100, 105, 1, length - 16), .. Encoding.UTF8.GetBytes(xml)];
+        Assert.Equal(length, sets.Length);
+        Assert.Equal(NwcIO.Internal.Container.NwcStreamKind.SelectionSets, NwcIO.Internal.Parsing.StreamClassifier.ClassifyPrefix(sets, sets.Length));
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void Open_FindsSetXmlBehindACommentLongerThanAnySniff(bool framed, bool keepCatalog)
+    {
+        string Commented(int depth) => "<!--LcRevitExport " + new string('x', 70 * 1024) + "-->" + NestedFolders(depth);
+        NwcDocument Open(string xml, bool strict)
+        {
+            var options = new NwcReaderOptions { Strict = strict, KeepStreamCatalog = keepCatalog };
+            if (framed) return OpenFramedSets(xml, options);
+            using var file = new MemoryStream(NwcContainerWriter.Write([Encoding.UTF8.GetBytes(xml)]));
+            return NwcDocument.Open(file, options);
+        }
+
+        Assert.Single(Open(Commented(NwcXmlSetSerializer.MaxFolderDepth), strict: true).SelectionSets);
+        Assert.Single(Open(Commented(NwcXmlSetSerializer.MaxFolderDepth + 1), strict: false).Diagnostics, d => d.Code == "selection-sets-unreadable");
+        Assert.Throws<InvalidDataException>(() => Open(Commented(NwcXmlSetSerializer.MaxFolderDepth + 1), strict: true));
+    }
+
+    [Fact]
+    public void ManifestRead_ChecksSetDepthWithoutReindentingTheSetTree()
+    {
+        static byte[] Manifest(int depth) =>
+            Encoding.UTF8.GetBytes("<NavisworksProject><Sets>" + NestedFolders(depth) + "</Sets></NavisworksProject>");
+
+        using var deep = new MemoryStream(Manifest(16_000));
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Throws<InvalidDataException>(() => NwcIO.Model.Clash.NwcNwfManifest.Read(deep));
+        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 200L * 1024 * 1024);
+
+        using var shallowInput = new MemoryStream(Manifest(3));
+        var shallow = NwcIO.Model.Clash.NwcNwfManifest.Read(shallowInput);
+        var folder = Assert.IsType<NwcSelectionSetFolder>(Assert.Single(shallow.Sets));
+        Assert.Equal("f", folder.Name);
+    }
+
     private static NwcSelectionSetFolder FolderChain(int depth)
     {
         var top = new NwcSelectionSetFolder("f");
@@ -236,7 +522,7 @@ public class SelectionSetTests
         }
     }
 
-    private static NwcDocument OpenFramedSets(string xml)
+    private static NwcDocument OpenFramedSets(string xml, NwcReaderOptions? options = null)
     {
         using var payload = new MemoryStream();
         using var writer = new BinaryWriter(payload);
@@ -247,7 +533,7 @@ public class SelectionSetTests
         writer.Write(text.Length);
         writer.Write(text);
         using var file = new MemoryStream(NwcContainerWriter.Write([payload.ToArray()]));
-        return NwcDocument.Open(file);
+        return NwcDocument.Open(file, options);
     }
 
     private static NwcDocument CreateSampleDocumentWithTree()

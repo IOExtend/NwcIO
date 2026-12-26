@@ -29,16 +29,53 @@ internal static class StreamClassifier
         var toc = streams.FirstOrDefault(s => s.Kind == NwcStreamKind.Toc);
         if (toc is not null && toc.DecompressedLength >= 8)
         {
-            int chunkCount = ReadInt32(await toc.GetDataAsync().ConfigureAwait(false), 4);
+            byte[] catalog = await toc.GetDataAsync().ConfigureAwait(false);
+            int chunkCount = ReadInt32(catalog, 4);
             int start = Math.Max(0, toc.Index - chunkCount);
+            var recordStarts = RecordStarts(catalog, toc.Index - chunkCount);
+            long offset = 0;
             for (int i = start; i < toc.Index; i++)
             {
-                if (streams[i].SectionIndex == toc.SectionIndex && streams[i].Kind == NwcStreamKind.Unknown)
+                // A chunk that starts inside a record, by the catalog's chunk sizes and record lengths, continues that
+                // geometry record even when it reads like set XML, as a mesh name may; a chunk that starts a record is
+                // judged by its own bytes, so a set stream there stays a set stream
+                bool continuation = recordStarts is not null && i > start && !recordStarts.Contains(offset);
+                if (streams[i].SectionIndex == toc.SectionIndex &&
+                    (streams[i].Kind == NwcStreamKind.Unknown || (continuation && streams[i].Kind == NwcStreamKind.SelectionSets)))
                 {
                     streams[i].Kind = NwcStreamKind.Geometry;
                 }
+
+                if (recordStarts is not null) offset += ReadInt32(catalog, 8 + 4 * (i - start));
             }
         }
+    }
+
+    /// <summary>Where each record starts in the catalog's chunks, from [recCount][chunkCount][chunk sizes][record lengths];
+    /// null when the catalog does not describe the streams before it, or its sizes are not all positive.</summary>
+    private static HashSet<long>? RecordStarts(byte[] catalog, int firstChunk)
+    {
+        if (firstChunk < 0 || catalog.Length < 8) return null;
+        long records = ReadInt32(catalog, 0);
+        long chunks = ReadInt32(catalog, 4);
+        if (records <= 0 || chunks <= 0 || 8 + 4 * (records + chunks) > catalog.Length) return null;
+        for (long c = 0; c < chunks; c++)
+        {
+            if (ReadInt32(catalog, (int)(8 + 4 * c)) <= 0) return null;
+        }
+
+        var starts = new HashSet<long>();
+        long position = 0;
+        for (long r = 0; r < records; r++)
+        {
+            starts.Add(position);
+            int recordLength = ReadInt32(catalog, (int)(8 + 4 * (chunks + r)));
+            if (recordLength <= 0) return null;
+            position += recordLength;
+        }
+
+        starts.Add(position);
+        return starts;
     }
 
     public static NwcStreamKind Classify(LcRawStream stream) => stream.VerifiedPrefixKind ?? Classify(stream.Data);
@@ -58,6 +95,16 @@ internal static class StreamClassifier
             (LooksLikeLengthPrefixedText(data, 8, length) || (ReadInt32(data, 8) == -1 && ReadInt32(data, 12) == -1)))
         {
             return NwcStreamKind.PartitionHeader;
+        }
+
+        // Selection-set XML, framed or not, before the scene-tree text search below: a set may be named after a
+        // node class, such as "LcRevitExport"
+        switch (SetXml(data, length))
+        {
+            case true:
+                return NwcStreamKind.SelectionSets;
+            case null:
+                return null;
         }
 
         // Scene tree / property records: starts with [100][86] or contains a node class signature.
@@ -237,6 +284,63 @@ internal static class StreamClassifier
         }
 
         return true;
+    }
+
+    // Selection-set XML: [100][105][count][length] with a length the stream holds, or no frame, then within that payload
+    // an optional BOM and white space and a tag that starts with a name, and the whole payload must be well-formed XML
+    // with a <selectionsets> root or a <selectionsets> child of the root, as the set reader needs it. Null when a stored
+    // prefix ends before the payload does, so the whole stream decides; a stream of another kind whose start only looks
+    // like set XML, such as a GUID table or a chunk of a geometry record named like a tag, fails the parse.
+    private static bool? SetXml(ReadOnlySpan<byte> data, int length)
+    {
+        int start = 0;
+        long end = length;
+        if (data.Length >= 16 && ReadInt32(data, 0) == 100 && ReadInt32(data, 4) == 105)
+        {
+            int xmlLength = ReadInt32(data, 12);
+            if (xmlLength <= 0 || xmlLength > length - 16) return false;
+            start = 16;
+            end = 16L + xmlLength;
+        }
+
+        if (data.Length < start) return false;
+        bool partial = data.Length < end;
+        var payload = data[start..(int)Math.Min(data.Length, end)];
+        var text = payload;
+        if (text.StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF])) text = text[3..];
+        int first = text.IndexOfAnyExcept(" \t\r\n"u8);
+        if (first < 0) return partial ? null : false;
+        text = text[first..];
+        if (text[0] != (byte)'<') return false;
+        if (text.Length < 2) return partial ? null : false;
+        byte next = text[1];
+        if (!(next is (byte)'?' or (byte)'!' or (byte)'_' || (next | 0x20) is >= (byte)'a' and <= (byte)'z')) return false;
+        if (partial) return null;
+
+        try
+        {
+            using var input = new MemoryStream(payload.ToArray(), writable: false);
+            using var reader = System.Xml.XmlReader.Create(input, new System.Xml.XmlReaderSettings
+            {
+                DtdProcessing = System.Xml.DtdProcessing.Prohibit,
+                XmlResolver = null,
+                IgnoreComments = true,
+                IgnoreProcessingInstructions = true,
+                IgnoreWhitespace = true,
+            });
+            bool sets = false;
+            while (reader.Read())
+            {
+                if (reader.NodeType == System.Xml.XmlNodeType.Element && reader.Depth <= 1 && reader.LocalName == "selectionsets")
+                    sets = true;
+            }
+
+            return sets;
+        }
+        catch (System.Xml.XmlException)
+        {
+            return false;
+        }
     }
 
     private static bool ContainsAscii(ReadOnlySpan<byte> data, int start, int end, string needle)
