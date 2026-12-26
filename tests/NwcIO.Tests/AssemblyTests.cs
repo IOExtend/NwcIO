@@ -1775,6 +1775,76 @@ public class AssemblyTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task OpenNwl_LoadsAComponentStatedThroughALinkItsVolumeOrItsShortNameOnce(bool asynchronous)
+    {
+        string dir = Path.GetFullPath(Path.Join(Path.GetTempPath(), "nwcio-nwl-" + Guid.NewGuid().ToString("N")));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string model = Path.Join(dir, "federated-component.nwc");
+            CreateComponentModel("A.rvt", 1, offsetX: 0).Save(model);
+            var aliases = new List<string>();
+            if (OperatingSystem.IsWindows())
+            {
+                // The volume's own name for the drive, and the verbatim short name
+                if (NwcIO.Internal.IO.FileSystemEntry.VolumeName(Path.GetPathRoot(model)!) is { } volume) aliases.Add(volume + model[3..]);
+                if (ShortPaths.Of(model) is { } shortName) aliases.Add(@"\\?\" + shortName);
+            }
+            else
+            {
+                string link = Path.Join(dir, "link.nwc");
+                File.CreateSymbolicLink(link, model);
+                aliases.Add(link);
+            }
+
+            string nwl = Path.Join(dir, "project.nwl");
+            foreach (string alias in aliases)
+            {
+                File.WriteAllText(nwl, "federated-component.nwc\n" + alias + "\n");
+                var assembly = asynchronous ? await NwcAssembly.OpenNwlAsync(nwl) : NwcAssembly.OpenNwl(nwl);
+                Assert.Single(assembly.Models);
+                Assert.Empty(assembly.UnresolvedXRefs);
+                Assert.Empty(assembly.SkippedXRefs);
+            }
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OpenNwl_ReadsADriveRelativeEntryOfAListOpenedThroughItsVolume(bool asynchronous)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string dir = Path.GetFullPath(Path.Join(Path.GetTempPath(), "nwcio-nwl-" + Guid.NewGuid().ToString("N")));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            if (NwcIO.Internal.IO.FileSystemEntry.VolumeName(Path.GetPathRoot(dir)!) is not { } volume) return;
+            CreateComponentModel("A.rvt", 1, offsetX: 0).Save(Path.Join(dir, "A.nwc"));
+            CreateComponentModel("B.rvt", 2, offsetX: 100).Save(Path.Join(dir, "B.nwc"));
+            string nwl = Path.Join(dir, "project.nwl");
+            File.WriteAllText(nwl, "A.nwc\n" + dir[..2] + "B.nwc\n");
+
+            foreach (string listPath in new[] { nwl, volume + nwl[3..] })
+            {
+                var assembly = asynchronous ? await NwcAssembly.OpenNwlAsync(listPath) : NwcAssembly.OpenNwl(listPath);
+                Assert.Equal(2, assembly.Models.Count);
+                Assert.Empty(assembly.UnresolvedXRefs);
+            }
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task OpenNwl_ResolvesRelativeEntriesUnderAListStatedVerbatim(bool asynchronous)
     {
         if (!OperatingSystem.IsWindows()) return;

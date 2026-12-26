@@ -1,4 +1,5 @@
 using NwcIO.Internal;
+using NwcIO.Internal.IO;
 using NwcIO.Internal.Json;
 
 namespace NwcIO.Model;
@@ -444,8 +445,9 @@ public sealed partial class NwcAssembly
         if (root.Length > 0 && (root[0] == '\\' || root[0] == '/'))
             return JoinUnder(baseRoot, path[root.Length..]);
         // The list's drive, whether its folder is spelled C:\ or \\?\C:\; the entry is still joined to that folder
-        bool sameDrive = DriveOf(root) is { } drive && DriveOf(baseRoot) is { } baseDrive &&
-            char.ToUpperInvariant(drive) == char.ToUpperInvariant(baseDrive);
+        bool sameDrive = DriveOf(root) is { } drive && (DriveOf(baseRoot) is { } baseDrive
+            ? char.ToUpperInvariant(drive) == char.ToUpperInvariant(baseDrive)
+            : NamesVolume(drive, baseRoot));
         return sameDrive ? JoinUnder(baseDirectory, path[root.Length..]) : null;
     }
 
@@ -471,6 +473,15 @@ public sealed partial class NwcAssembly
         int kept = 0;
         while (kept < normalized.Length && kept < parts.Length && normalized[kept] == StandIn + kept) kept++;
         return root + string.Join('\\', parts[..kept].Concat(normalized[kept..]));
+    }
+
+    /// <summary>Whether a drive names the volume of a list opened through the volume's own name (<c>\\?\Volume{…}\</c>),
+    /// as the file system says, without the working directory.</summary>
+    private static bool NamesVolume(char drive, string baseRoot)
+    {
+        if (!baseRoot.StartsWith(@"\\?\", StringComparison.Ordinal) && !baseRoot.StartsWith(@"\\.\", StringComparison.Ordinal)) return false;
+        return FileSystemEntry.VolumeName(drive + @":\") is { } volume &&
+            string.Equals(volume[4..].TrimEnd('\\'), baseRoot[4..].TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
     }
 
     private static char? DriveOf(string root)
@@ -526,6 +537,29 @@ public sealed partial class NwcAssembly
     private sealed class ReferenceLoader(List<NwcDocument> documents, NwcReaderOptions? options, bool asynchronous, CancellationToken cancellationToken)
     {
         private readonly HashSet<string> _loadedPaths = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
+        // The key each loaded file was first known by, under its identity, so a file stated by another spelling (a
+        // volume's name, a short 8.3 name, a link) is the one already loaded, while a path keeps its key when the file
+        // at it is replaced
+        private readonly Dictionary<(ulong Device, ulong File), string> _keysByIdentity = [];
+
+        /// <summary>The key a file is held under: the key of a loaded path, the key of the loaded file it is another
+        /// name of, or <see cref="LoadKey"/>.</summary>
+        private string Key(string path)
+        {
+            string key = LoadKey(path);
+            if (_loadedPaths.Contains(key)) return key;
+            return FileSystemEntry.Identity(path) is { } id && _keysByIdentity.TryGetValue((id.Device, id.File), out string? known) ? known : key;
+        }
+
+        /// <summary>Marks a file loaded under its key, and whether it was not loaded yet.</summary>
+        private bool MarkLoaded(string path, string? key = null)
+        {
+            key ??= Key(path);
+            if (!_loadedPaths.Add(key)) return false;
+            if (FileSystemEntry.Identity(path) is { } id) _keysByIdentity.TryAdd((id.Device, id.File), key);
+            return true;
+        }
         private readonly Dictionary<string, RecordedSource> _recorded = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
         public List<NwcDocument> Documents => documents;
@@ -565,7 +599,7 @@ public sealed partial class NwcAssembly
                 }
                 else if (!IsModelPath(resolved))
                 {
-                    if (_loadedPaths.Add(LoadKey(resolved))) Skipped.Add(xref);
+                    if (MarkLoaded(resolved)) Skipped.Add(xref);
                 }
                 else
                 {
@@ -588,7 +622,7 @@ public sealed partial class NwcAssembly
                 {
                     if (!native) continue;
                     // A native file with no cache beside it is skipped for that reason, not for its extension
-                    if (_loadedPaths.Add(LoadKey(candidate)))
+                    if (MarkLoaded(candidate))
                     {
                         MissingCaches.Add((xref, Path.GetFullPath(cache)));
                         Skipped.Add(xref);
@@ -603,10 +637,10 @@ public sealed partial class NwcAssembly
                     // Passed over, but not unnoticed: the caller sees which file stood in the way and why, by its full path
                     // and once per cache path for each link, even when two of the places the link may point to name it
                     string fullCache = Path.GetFullPath(cache);
-                    if (reportedUnreadable.Add(LoadKey(cache))) UnreadableCaches.Add((xref, fullCache, reason!));
+                    if (reportedUnreadable.Add(Key(cache))) UnreadableCaches.Add((xref, fullCache, reason!));
                     // A file that is no container at all is no cache: the lookup goes on, unless a native file pins it
                     if (!native) continue;
-                    if (_loadedPaths.Add(LoadKey(candidate))) Skipped.Add(xref);
+                    if (MarkLoaded(candidate)) Skipped.Add(xref);
                     return;
                 }
 
@@ -653,7 +687,7 @@ public sealed partial class NwcAssembly
         /// decoded or handed to a placement callback; only a model already loaded is judged from what it recorded.</summary>
         private async ValueTask<(CacheVerdict Verdict, RecordedSource Recorded, string? Reason)> LoadIfMadeFromAsync(string cache, NwcXRef xref)
         {
-            string full = LoadKey(cache);
+            string full = Key(cache);
             if (_loadedPaths.Contains(full) && _recorded.TryGetValue(full, out var loaded))
             {
                 // A model an explicit link opened from a header that stops inside its source record names no source
@@ -690,12 +724,12 @@ public sealed partial class NwcAssembly
         // Load every accepted file once, whatever the stored path spelled like.
         private async ValueTask LoadOnceAsync(string path, Func<string?, bool>? check)
         {
-            string full = LoadKey(path);
+            string full = Key(path);
             if (_loadedPaths.Contains(full)) return;
             var readOptions = check is null ? options : (options ?? NwcReaderOptions.Default).WithSourceCheck(check);
             DateTime fileTime = File.GetLastWriteTimeUtc(path);
             var model = await OpenModel(path, readOptions, asynchronous, cancellationToken).ConfigureAwait(false);
-            _loadedPaths.Add(full);
+            MarkLoaded(path, full);
             _recorded[full] = new RecordedSource(model.FileInfo.SourcePath, model.FileInfo.SourceTimestampUtc, fileTime,
                 model.FileInfo.SourceRecordComplete);
             Documents.Add(model);

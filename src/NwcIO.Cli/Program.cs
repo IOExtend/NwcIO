@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using NwcIO;
+using NwcIO.Internal.IO;
 using NwcIO.Model;
 using NwcIO.Model.Spatial;
 using NwcIO.Model.Viewer;
@@ -1928,12 +1929,7 @@ internal static class Program
 
         if (OperatingSystem.IsWindows() && current.Length >= 3 && char.IsAsciiLetter(current[0]) && current[1] == ':' && current[2] == '\\')
         {
-            char[] volume = new char[64];
-            if (GetVolumeNameForVolumeMountPoint(current[..3], volume, volume.Length))
-            {
-                string name = new string(volume).TrimEnd('\0');
-                if (name.EndsWith('\\')) current = name + current[3..];
-            }
+            if (FileSystemEntry.VolumeName(current[..3]) is { } name) current = name + current[3..];
         }
 
         return current;
@@ -1954,7 +1950,8 @@ internal static class Program
             return false;
         if (a.Links <= 1) return true;
         var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        if (!string.Equals(Path.GetFileName(Path.GetFullPath(first)), Path.GetFileName(Path.GetFullPath(second)), comparison)) return false;
+        // The names of the entries themselves, so a short 8.3 spelling reads as the long name it stands for
+        if (!string.Equals(FileSystemEntry.EntryName(first), FileSystemEntry.EntryName(second), comparison)) return false;
         // The same name in two folders that are one folder, or in folders whose identity cannot be read
         var folderA = FileIdentity(Path.GetDirectoryName(Path.GetFullPath(first)) ?? first);
         var folderB = FileIdentity(Path.GetDirectoryName(Path.GetFullPath(second)) ?? second);
@@ -1962,84 +1959,7 @@ internal static class Program
     }
 
     /// <summary>The identity of an existing file or folder and the file's number of links.</summary>
-    internal static (ulong Device, ulong File, ulong Links)? FileIdentity(string path)
-    {
-        try
-        {
-            if (!File.Exists(path) && !Directory.Exists(path)) return null;
-            if (OperatingSystem.IsWindows())
-            {
-                // Opened for no access and with backup semantics, so a folder opens too
-                using var handle = CreateFile(path, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
-                if (handle.IsInvalid) return null;
-                var info = new byte[52]; // BY_HANDLE_FILE_INFORMATION
-                if (!GetFileInformationByHandle(handle, info)) return null;
-                return (BitConverter.ToUInt32(info, 28), (ulong)BitConverter.ToUInt32(info, 44) << 32 | BitConverter.ToUInt32(info, 48),
-                    BitConverter.ToUInt32(info, 40));
-            }
-
-            var arch = RuntimeInformation.ProcessArchitecture;
-            var buffer = new byte[512]; // larger than struct stat on every platform handled here
-            if (OperatingSystem.IsLinux() && arch is Architecture.X64 or Architecture.Arm64)
-            {
-                // st_dev and st_ino are the first two 64-bit fields on both, with glibc and with musl; st_nlink is a 64-bit
-                // field after them on x64, and a 32-bit one after the 32-bit st_mode on Arm64
-                if (UnixStat(["libc.so.6", "libc"], "stat", path, buffer) is not 0 &&
-                    UnixXStat(["libc.so.6"], arch == Architecture.X64 ? 1 : 0, path, buffer) is not 0) return null;
-                ulong links = arch == Architecture.X64 ? BitConverter.ToUInt64(buffer, 16) : BitConverter.ToUInt32(buffer, 20);
-                return (BitConverter.ToUInt64(buffer, 0), BitConverter.ToUInt64(buffer, 8), links);
-            }
-
-            if (OperatingSystem.IsMacOS())
-            {
-                // The 64-bit-inode struct stat: a 32-bit st_dev, a 16-bit mode and link count, then st_ino at byte 8
-                string entry = arch == Architecture.X64 ? "stat$INODE64" : "stat";
-                if (UnixStat(["/usr/lib/libSystem.B.dylib"], entry, path, buffer) is not 0) return null;
-                return (BitConverter.ToUInt32(buffer, 0), BitConverter.ToUInt64(buffer, 8), BitConverter.ToUInt16(buffer, 6));
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DllNotFoundException or EntryPointNotFoundException)
-        {
-            // A file that cannot be opened, or a platform without the call, gives no identity to compare
-            return null;
-        }
-
-        return null;
-    }
-
-    [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, SetLastError = true)]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFile(
-        string fileName, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate int StatFunction([MarshalAs(UnmanagedType.LPUTF8Str)] string path, [Out] byte[] buffer);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate int XStatFunction(int version, [MarshalAs(UnmanagedType.LPUTF8Str)] string path, [Out] byte[] buffer);
-
-    // -1 when the library or the function is not there, so the caller can try another
-    private static int UnixStat(string[] libraries, string entry, string path, byte[] buffer) =>
-        Export(libraries, entry) is { } function ? Marshal.GetDelegateForFunctionPointer<StatFunction>(function)(path, buffer) : -1;
-
-    private static int UnixXStat(string[] libraries, int version, string path, byte[] buffer) =>
-        Export(libraries, "__xstat") is { } function ? Marshal.GetDelegateForFunctionPointer<XStatFunction>(function)(version, path, buffer) : -1;
-
-    private static IntPtr? Export(string[] libraries, string entry)
-    {
-        foreach (string library in libraries)
-        {
-            if (NativeLibrary.TryLoad(library, out IntPtr handle) && NativeLibrary.TryGetExport(handle, entry, out IntPtr function))
-                return function;
-        }
-
-        return null;
-    }
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool GetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle file, [Out] byte[] information);
+    internal static (ulong Device, ulong File, ulong Links)? FileIdentity(string path) => FileSystemEntry.Identity(path);
 
     /// <summary>A verbatim or device spelling of a drive path (<c>\\?\C:\</c>) or of a share (<c>\\?\UNC\</c>) as the
     /// ordinary path; any other device path, such as a volume's own name, is already fully qualified and is kept, in
@@ -2055,11 +1975,6 @@ internal static class Program
         if (ordinary is not null && Path.GetFullPath(ordinary) == ordinary) return ordinary;
         return @"\\?\" + rest;
     }
-
-    [DllImport("kernel32.dll", EntryPoint = "GetVolumeNameForVolumeMountPointW", CharSet = CharSet.Unicode, SetLastError = true)]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool GetVolumeNameForVolumeMountPoint(string mountPoint, [Out] char[] volumeName, int length);
 
     private static void PrintDiagnostics(IReadOnlyList<NwcDiagnostic> diagnostics, TextWriter err)
     {

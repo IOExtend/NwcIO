@@ -1313,6 +1313,38 @@ public class CliArgumentValidationTests
     }
 
     [Fact]
+    public void NwlInput_RefusesAJsonOutputThatNamesTheListByItsShortName()
+    {
+        // The list has another hard link, so its long and short names are one entry of a file with two links
+        if (!OperatingSystem.IsWindows()) return;
+        string dir = Path.GetFullPath(Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N")));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            WriteModel(Path.Join(dir, "a.nwc"));
+            string list = Path.Join(dir, "federation-list.nwl");
+            File.WriteAllText(list, "a.nwc\n");
+            if (!TryHardLink(list, Path.Join(dir, "copy.nwl")) || ShortPaths.Of(list) is not { } shortName) return;
+            Assert.Equal("federation-list.nwl", NwcIO.Internal.IO.FileSystemEntry.EntryName(shortName));
+            Assert.Equal("copy.nwl", NwcIO.Internal.IO.FileSystemEntry.EntryName(Path.Join(dir, "copy.nwl")));
+            byte[] before = File.ReadAllBytes(list);
+
+            foreach (string[] args in new[] { new[] { list, @"\\?\" + shortName }, new[] { @"\\?\" + shortName, list }, new[] { list, shortName } })
+            {
+                var (exit, _, err) = Run(args);
+                Assert.Equal(1, exit);
+                Assert.Contains("would replace it", err, StringComparison.Ordinal);
+                Assert.Equal(before, File.ReadAllBytes(list));
+                Assert.Single(NwcAssembly.OpenNwl(list).Models);
+            }
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
     public void NwlInput_RefusesAJsonOutputThatNamesTheListThroughProcRoot()
     {
         if (OperatingSystem.IsWindows() || !Directory.Exists("/proc/self/root")) return;
