@@ -107,8 +107,8 @@ internal static class HtmlClashReportExporter
         {
             writer.WriteLine($"      <div class=\"kpi-card\"><div class=\"kpi-val\">{meshCount}</div><div class=\"kpi-label\">Total Meshes</div></div>");
         }
-        writer.WriteLine($"      <div class=\"kpi-card\"><div class=\"kpi-val\">{totalVolume:F4} m³</div><div class=\"kpi-label\">Total Clash Volume</div></div>");
-        writer.WriteLine($"      <div class=\"kpi-card\"><div class=\"kpi-val\">{maxVolume:F4} m³</div><div class=\"kpi-label\">Max Overlap Volume</div></div>");
+        writer.WriteLine(string.Create(CultureInfo.InvariantCulture, $"      <div class=\"kpi-card\"><div class=\"kpi-val\">{totalVolume:F4} m³</div><div class=\"kpi-label\">Total Clash Volume</div></div>"));
+        writer.WriteLine(string.Create(CultureInfo.InvariantCulture, $"      <div class=\"kpi-card\"><div class=\"kpi-val\">{maxVolume:F4} m³</div><div class=\"kpi-label\">Max Overlap Volume</div></div>"));
         writer.WriteLine("    </section>");
 
         // Discipline Matrix Section (if at least 2 models)
@@ -203,9 +203,9 @@ internal static class HtmlClashReportExporter
             writer.WriteLine($"              <td class=\"col-guid\"><strong>#{clash.MeshA.Id}</strong><br /><code class=\"guid\">{clash.IfcGuidA}</code></td>");
             writer.WriteLine($"              <td class=\"col-model\"><span class=\"model-pill b\">{WebUtility.HtmlEncode(clash.ModelBName)}</span></td>");
             writer.WriteLine($"              <td class=\"col-guid\"><strong>#{clash.MeshB.Id}</strong><br /><code class=\"guid\">{clash.IfcGuidB}</code></td>");
-            writer.WriteLine($"              <td class=\"col-center\">({clash.Center.X:F3}, {clash.Center.Y:F3}, {clash.Center.Z:F3})</td>");
-            writer.WriteLine($"              <td class=\"col-vol\" data-val=\"{clash.Volume.ToString("G", CultureInfo.InvariantCulture)}\"><strong>{clash.Volume:F4}</strong></td>");
-            writer.WriteLine($"              <td class=\"col-box\"><small>[{box.Min.X:F2}, {box.Min.Y:F2}, {box.Min.Z:F2}] &rarr; [{box.Max.X:F2}, {box.Max.Y:F2}, {box.Max.Z:F2}]</small></td>");
+            writer.WriteLine(string.Create(CultureInfo.InvariantCulture, $"              <td class=\"col-center\">({clash.Center.X:F3}, {clash.Center.Y:F3}, {clash.Center.Z:F3})</td>"));
+            writer.WriteLine(string.Create(CultureInfo.InvariantCulture, $"              <td class=\"col-vol\" data-val=\"{clash.Volume.ToString("G", CultureInfo.InvariantCulture)}\"><strong>{clash.Volume:F4}</strong></td>"));
+            writer.WriteLine(string.Create(CultureInfo.InvariantCulture, $"              <td class=\"col-box\"><small>[{box.Min.X:F2}, {box.Min.Y:F2}, {box.Min.Z:F2}] &rarr; [{box.Max.X:F2}, {box.Max.Y:F2}, {box.Max.Z:F2}]</small></td>"));
             writer.WriteLine("            </tr>");
         }
 

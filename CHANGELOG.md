@@ -18,6 +18,8 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 ### Fixed
 
 - `NwcSpatialIndex.Raycast` and `RaycastAll` find meshes when an axis-aligned ray runs in a face of a bounding box; the slab test computed 0 × ∞ there and skipped the box.
+- `NwcClashGrouper.GroupByProximity` writes the cluster distance in group descriptions with a decimal point under every regional setting, like the clash XML and BCF output.
+- The HTML clash report writes volumes, clash centres and bounding boxes with a decimal point under every regional setting; under a culture such as ru-RU a centre read `(1,500, 2,000, 3,000)`, which could not be told apart from six numbers.
 - `NwcClashGrouper.GroupByProximity` writes the cluster distance in group descriptions with a decimal point under every regional setting, like the rest of the clash XML, BCF and HTML output.
 - A TimeLiner stream with a binary header and damaged XML no longer makes `NwcDocument.Open` throw `XmlException`; the document opens without the schedule and reports a `timeliner-unreadable` error diagnostic with the stream index, so `Strict` still rejects the file. So are a TimeLiner header that is cut short, a declared payload length that runs past the stream and a framed payload that is neither XML nor a legacy CSV schedule, and a framed schedule is recognised by its tag even when its XML names an `LcRevit` class.
 - Read the declared length unit from Revit root partitions (#366).
