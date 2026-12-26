@@ -645,6 +645,23 @@ public class HierarchyParserTests
     }
 
     [Fact]
+    public void Read_ShallowStream_AllocatesOnlyASmallFrameBuffer()
+    {
+        var w = new LcGraphWriter();
+        w.New(53);
+        w.Int(7);
+        var bytes = w.ToArray();
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var reader = new LcObjectReader(bytes, "Test");
+        object body = reader.ReadPointer([53], _ => reader.ReadInt32())!;
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(7, body);
+        Assert.InRange(allocated, 0, 2048);
+    }
+
+    [Fact]
     public void Read_DeepChain_NamesOnlyTheInnerObjects()
     {
         var w = Begin();

@@ -23,7 +23,8 @@ internal sealed class LcObjectReader
     private int _depth;
 
     // The new objects whose bodies are being read, outermost first; _depth entries are live.
-    private readonly (int ClassId, int Id, int BodyPosition)[] _open = new (int, int, int)[MaxNestingDepth];
+    // Grows with nesting so a shallow stream does not reserve space for the depth cap.
+    private (int ClassId, int Id, int BodyPosition)[] _open = [];
 
     // Replaces _objects when the caller names classes whose bodies can be read again.
     private readonly CompactObjects? _compact;
@@ -383,6 +384,11 @@ internal sealed class LcObjectReader
 
         int index = ObjectCount;
         int bodyPosition = Position;
+        if (_depth == _open.Length)
+        {
+            Array.Resize(ref _open, Math.Min(MaxNestingDepth, Math.Max(4, _open.Length * 2)));
+        }
+
         _open[_depth] = (newClass, Next, bodyPosition);
         Add(newClass);
         _depth++;
