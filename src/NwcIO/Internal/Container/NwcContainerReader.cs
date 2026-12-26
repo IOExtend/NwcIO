@@ -50,9 +50,10 @@ internal static class NwcContainerReader
         long maxTotalDecompressedBytes,
         bool deferPayloads,
         Func<NwcContainer, T> parse,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<LcRawStream, ValueTask>? inspectFirstStream = null)
         => ReadCore(input, maxDecompressedStreamBytes, maxTotalDecompressedBytes, deferPayloads,
-            container => ValueTask.FromResult(parse(container)), asynchronous: false, cancellationToken).GetSynchronousResult();
+            container => ValueTask.FromResult(parse(container)), asynchronous: false, cancellationToken, inspectFirstStream).GetSynchronousResult();
 
     internal static ValueTask<T> ReadAsync<T>(
         Stream input,
@@ -60,9 +61,10 @@ internal static class NwcContainerReader
         long maxTotalDecompressedBytes,
         bool deferPayloads,
         Func<NwcContainer, ValueTask<T>> parse,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<LcRawStream, ValueTask>? inspectFirstStream = null)
         => ReadCore(input, maxDecompressedStreamBytes, maxTotalDecompressedBytes, deferPayloads,
-            parse, asynchronous: true, cancellationToken);
+            parse, asynchronous: true, cancellationToken, inspectFirstStream);
 
     private static async ValueTask<T> ReadCore<T>(
         Stream input,
@@ -71,7 +73,8 @@ internal static class NwcContainerReader
         bool deferPayloads,
         Func<NwcContainer, ValueTask<T>> parse,
         bool asynchronous,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<LcRawStream, ValueTask>? inspectFirstStream = null)
     {
         if (maxDecompressedStreamBytes <= 0)
         {
@@ -86,7 +89,7 @@ internal static class NwcContainerReader
         if (input.CanSeek)
         {
             return await ReadSeekable(new BufferedInput(input, asynchronous, cancellationToken),
-                maxDecompressedStreamBytes, maxTotalDecompressedBytes, deferPayloads, parse).ConfigureAwait(false);
+                maxDecompressedStreamBytes, maxTotalDecompressedBytes, deferPayloads, parse, inspectFirstStream).ConfigureAwait(false);
         }
 
         string path = Path.Combine(Path.GetTempPath(), $"nwcio-{Guid.NewGuid():N}.tmp");
@@ -127,7 +130,7 @@ internal static class NwcContainerReader
 
         copy.Position = 0;
         return await ReadSeekable(new BufferedInput(copy, asynchronous, cancellationToken),
-            maxDecompressedStreamBytes, maxTotalDecompressedBytes, deferPayloads, parse).ConfigureAwait(false);
+            maxDecompressedStreamBytes, maxTotalDecompressedBytes, deferPayloads, parse, inspectFirstStream).ConfigureAwait(false);
     }
 
     public static NwcContainer ReadFile(string path) =>
@@ -144,7 +147,8 @@ internal static class NwcContainerReader
         long maxDecompressedStreamBytes,
         long maxTotalDecompressedBytes,
         bool deferPayloads,
-        Func<NwcContainer, ValueTask<T>> parse)
+        Func<NwcContainer, ValueTask<T>> parse,
+        Func<LcRawStream, ValueTask>? inspectFirstStream)
     {
         if (source.Length < 16 || !(await source.PeekAsync(0, SectionMarker.Length).ConfigureAwait(false)).Span.StartsWith(SectionMarker))
         {
@@ -181,6 +185,12 @@ internal static class NwcContainerReader
                         GapBefore = candidate - pos,
                         SectionIndex = sections.Count - 1,
                     });
+                    if (streams.Count == 1 && inspectFirstStream is not null)
+                    {
+                        // Lets a caller reject the file from its first stream, before the rest is inflated.
+                        await inspectFirstStream(streams[0]).ConfigureAwait(false);
+                    }
+
                     pos = candidate + stream.CompressedLength;
                     break;
                 }

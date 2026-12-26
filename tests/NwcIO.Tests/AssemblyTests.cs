@@ -763,6 +763,106 @@ public class AssemblyTests
     }
 
     [Fact]
+    public async Task OpenNwf_RejectsAMismatchedCacheBeforeInflatingItsOtherStreams()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-cache-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            // A cache recording A.dwg whose mesh stream is far larger than the limit, and a small valid model
+            var vertices = Enumerable.Range(0, 60000).Select(i => new Vector3d(i, i % 7, i % 13)).ToArray();
+            new NwcDocumentBuilder().SetFileInfo("A.dwg")
+                .AddMesh(new NwcMesh
+                {
+                    Id = 1,
+                    Vertices = vertices,
+                    Indices = Enumerable.Range(0, 59997).ToArray(),
+                    BoundingBox = new BoundingBox3d(new(0, 0, 0), new(60000, 7, 13)),
+                })
+                .Build().Save(Path.Join(dir, "A.nwc"));
+            CreateComponentModel("B.rvt", 2, offsetX: 100).Save(Path.Join(dir, "B.nwc"));
+            string nwf = Path.Join(dir, "fed.nwf");
+            WriteNwfWithXRefs(nwf, "A.rvt", "B.rvt");
+            var options = new NwcReaderOptions { MaxDecompressedStreamBytes = 64 * 1024 };
+            Assert.Throws<InvalidDataException>(() => NwcDocument.Open(Path.Join(dir, "A.nwc"), options));
+
+            foreach (bool keepCatalog in new[] { true, false })
+            {
+                options.KeepStreamCatalog = keepCatalog;
+                foreach (var assembly in new[] { NwcAssembly.OpenNwf(nwf, options), await NwcAssembly.OpenNwfAsync(nwf, options) })
+                {
+                    Assert.Equal([nwf, Path.Join(dir, "B.nwc")], assembly.Models.Select(model => model.GetLoadedPath()));
+                    Assert.Single(assembly.Diagnostics, d => d.Code == "NwfCacheSourceMismatch");
+                }
+            }
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task OpenNwf_ReadsALinkToAnObjFileThroughItsCache()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-cache-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            CreateComponentModel("C:/old/part.obj", 1, offsetX: 0).Save(Path.Join(dir, "part.nwc"));
+            File.WriteAllText(Path.Join(dir, "wood.png"), "texture");
+            CreateComponentModel("wood.png", 2, offsetX: 100).Save(Path.Join(dir, "wood.nwc"));
+            string nwf = Path.Join(dir, "fed.nwf");
+            WriteNwfWithXRefs(nwf, "part.obj", "wood.png");
+
+            foreach (var assembly in new[] { NwcAssembly.OpenNwf(nwf), await NwcAssembly.OpenNwfAsync(nwf) })
+            {
+                Assert.Equal([nwf, Path.Join(dir, "part.nwc")], assembly.Models.Select(model => model.GetLoadedPath()));
+                Assert.Equal("wood.png", Assert.Single(assembly.SkippedXRefs).EffectivePath);
+            }
+
+            File.WriteAllText(Path.Join(dir, "part.obj"), "v 0 0 0");
+            Assert.Equal([nwf, Path.Join(dir, "part.nwc")], NwcAssembly.OpenNwf(nwf).Models.Select(model => model.GetLoadedPath()));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OpenNwf_UsesTheRecordedSourceTimeWhateverLinkReadTheCacheFirst(bool mismatchedLinkFirst)
+    {
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-cache-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            static DateTime Utc(int year) => new(year, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            string cache = Path.Join(dir, "A.nwc");
+            string native = Path.Join(dir, "A.rvt");
+            CreateComponentModel("A.rvt", 1, offsetX: 0, sourceTimestampUtc: Utc(2022)).Save(cache);
+            File.WriteAllText(native, "native");
+            File.SetLastWriteTimeUtc(native, Utc(2023));
+            File.SetLastWriteTimeUtc(cache, Utc(2024));
+            string nwf = Path.Join(dir, "fed.nwf");
+            WriteNwfWithXRefs(nwf, mismatchedLinkFirst ? ["A.dwg", "A.rvt"] : ["A.rvt", "A.dwg"]);
+
+            foreach (var assembly in new[] { NwcAssembly.OpenNwf(nwf), await NwcAssembly.OpenNwfAsync(nwf) })
+            {
+                Assert.Equal([nwf, cache], assembly.Models.Select(model => model.GetLoadedPath()));
+                Assert.Single(assembly.Diagnostics, d => d.Code == "NwfCacheOlderThanSource");
+                Assert.Single(assembly.Diagnostics, d => d.Code == "NwfCacheSourceMismatch");
+            }
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
     public void OpenNwf_DoesNotCallACacheMadeFromAnotherSourceOlderThanTheNativeFile()
     {
         string dir = Path.Join(Path.GetTempPath(), "nwcio-cache-" + Guid.NewGuid().ToString("N"));
