@@ -19,7 +19,6 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="NwcIO.Tests" />
-    <InternalsVisibleTo Include="NwcIO.Cli" />
     <InternalsVisibleTo Include="NwcIO.Scene.Tests" />
   </ItemGroup>
 

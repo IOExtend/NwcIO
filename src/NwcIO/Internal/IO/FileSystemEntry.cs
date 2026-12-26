@@ -1,7 +1,11 @@
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
+#if NWCIO_CLI
+namespace NwcIO.Cli.Internal;
+#else
 namespace NwcIO.Internal.IO;
+#endif
 
 /// <summary>What the file system says about a path, beyond its spelling: which file or folder it names, the volume a
 /// drive names, and the name of the directory entry it reaches. Each answer is null where the file system cannot give

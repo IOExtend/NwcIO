@@ -487,6 +487,33 @@ public class AssemblyTests
     }
 
     [Fact]
+    public void OpenNwf_LoadsAComponentLinkedByTwoNamesOfOneFileOnce()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-nwf-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string model = Path.Join(dir, "a.nwc");
+            CreateComponentModel("A.rvt", 1, offsetX: 0).Save(model);
+            if (!CliArgumentValidationTests.TryHardLink(model, Path.Join(dir, "b.nwc"))) return;
+            string nwf = Path.Join(dir, "fed.nwf");
+            WriteNwfWithXRefs(nwf, "a.nwc", "b.nwc");
+
+            // The federation itself and the one component
+            Assert.Equal(2, NwcAssembly.OpenNwf(nwf).Models.Count);
+
+            // Two files with the same content are two components
+            File.Delete(Path.Join(dir, "b.nwc"));
+            File.Copy(model, Path.Join(dir, "b.nwc"));
+            Assert.Equal(3, NwcAssembly.OpenNwf(nwf).Models.Count);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
     public void OpenNwf_ReportsAFilePassedOverOnceWhenTwoPlacesNameIt()
     {
         string dir = Path.Join(Path.GetTempPath(), "nwcio-cache-" + Guid.NewGuid().ToString("N"));

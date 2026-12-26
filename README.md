@@ -47,7 +47,7 @@ Add the library to a .NET project:
 dotnet add package NwcIO
 ```
 
-The library targets .NET 8 and .NET 10. It uses managed code without native dependencies or Windows-only APIs and supports Windows, Linux, and macOS.
+The library targets .NET 8 and .NET 10. It uses managed code with no third-party native dependencies and supports Windows, Linux, and macOS. Opening a federation (`.nwf`, `.nwl`) makes optional operating system calls to tell that two paths name one file; they are made only on the platform they belong to, and where one is not available the paths are compared as spelled.
 
 ## Command line
 

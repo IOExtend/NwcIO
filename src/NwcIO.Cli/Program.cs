@@ -3,7 +3,7 @@ using System.Globalization;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using NwcIO;
-using NwcIO.Internal.IO;
+using NwcIO.Cli.Internal;
 using NwcIO.Model;
 using NwcIO.Model.Spatial;
 using NwcIO.Model.Viewer;
