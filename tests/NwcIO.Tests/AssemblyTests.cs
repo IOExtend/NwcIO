@@ -477,6 +477,78 @@ public class AssemblyTests
         }
     }
 
+    /// <summary>Checks that one cache found by name was passed over and reported with its path, and returns the warning.</summary>
+    private static NwcDiagnostic AssertPassedOver(NwcAssembly assembly, string cache)
+    {
+        var warning = Assert.Single(assembly.Diagnostics, d => d.Code == "NwfCacheUnreadable");
+        Assert.Equal(NwcDiagnosticSeverity.Warning, warning.Severity);
+        Assert.Contains($"'{cache}'", warning.Message, StringComparison.Ordinal);
+        return warning;
+    }
+
+    [Fact]
+    public async Task OpenNwf_ReadsACacheThatRecordsOnlyTheWritersPlaceholderSource()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-cache-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            // Made without a source, the cache records the writer's placeholder Model.rvt, which is no source at all
+            NwcDocument WithoutSource(int meshId) => new NwcDocumentBuilder()
+                .AddMesh(new NwcMesh
+                {
+                    Id = meshId,
+                    Vertices = [new(0, 0, 0), new(1, 0, 0), new(0, 1, 0)],
+                    Indices = [0, 1, 2],
+                    BoundingBox = new BoundingBox3d(new(0, 0, 0), new(1, 1, 0)),
+                })
+                .Build();
+            string cache = Path.Join(dir, "A.nwc");
+            WithoutSource(1).Save(cache);
+            var saved = NwcDocument.Open(cache).FileInfo;
+            Assert.Equal(("Model.rvt", "LcOpRevitExport"), (saved.SourcePath, saved.LoaderPlugin));
+
+            string nwf = Path.Join(dir, "fed.nwf");
+            WriteNwfWithXRefs(nwf, "Z:/old/A.rvt");
+            string explicitFirst = Path.Join(dir, "explicit.nwf");
+            WriteNwfWithXRefs(explicitFirst, "A.nwc", "Z:/old/A.rvt");
+            foreach (var assembly in new[]
+            {
+                NwcAssembly.OpenNwf(nwf), await NwcAssembly.OpenNwfAsync(nwf), NwcAssembly.OpenNwf(nwf, new NwcReaderOptions { Strict = true }),
+                NwcAssembly.OpenNwf(explicitFirst), await NwcAssembly.OpenNwfAsync(explicitFirst),
+            })
+            {
+                Assert.Equal(cache, assembly.Models[^1].GetLoadedPath());
+                Assert.Equal(2, assembly.Models.Count);
+                Assert.Empty(assembly.SkippedXRefs);
+                Assert.DoesNotContain(assembly.Diagnostics, d => d.Code.StartsWith("NwfCache", StringComparison.Ordinal));
+            }
+
+            // Without a recorded source time, a placeholder cache is judged by its file time against a native file
+            string native = Path.Join(dir, "A.rvt");
+            File.WriteAllText(native, "native");
+            File.SetLastWriteTimeUtc(cache, DateTime.UtcNow.AddHours(-2));
+            File.SetLastWriteTimeUtc(native, DateTime.UtcNow.AddHours(-1));
+            WriteNwfWithXRefs(nwf, native);
+            var stale = Assert.Single(NwcAssembly.OpenNwf(nwf).Diagnostics, d => d.Code.StartsWith("NwfCache", StringComparison.Ordinal));
+            Assert.Equal("NwfCacheOlderThanSource", stale.Code);
+
+            // The same name with another loader, or with a folder, is a recorded source like any other
+            foreach (var (source, loader) in new[] { ("Model.rvt", "LcOpOtherExport"), ("C:/Projects/Model.rvt", "LcOpRevitExport") })
+            {
+                new NwcDocumentBuilder().SetFileInfo(source, loader).AddMesh(WithoutSource(1).Meshes[0]).Build().Save(cache);
+                WriteNwfWithXRefs(nwf, "Z:/old/A.rvt");
+                var assembly = NwcAssembly.OpenNwf(nwf);
+                Assert.Single(assembly.Models);
+                Assert.Equal("NwfCacheSourceMismatch", Assert.Single(assembly.Diagnostics, d => d.Code.StartsWith("NwfCache", StringComparison.Ordinal)).Code);
+            }
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
     private static void WriteNwfWithXRefs(string nwfPath, params string[] effectivePaths)
     {
         string table = string.Join(",", effectivePaths.Select(p =>
@@ -933,6 +1005,7 @@ public class AssemblyTests
             {
                 Assert.Equal([nwf, Path.Join(dir, "A.nwc"), Path.Join(dir, "B.nwc")], assembly.Models.Select(model => model.GetLoadedPath()));
                 Assert.Single(assembly.Models[1].Meshes);
+                AssertPassedOver(assembly, Path.Join(dir, "Arch", "A.nwc"));
             }
 
             // A native file beside the empty file pins the lookup there, so the link is skipped and the rest loads
@@ -941,6 +1014,7 @@ public class AssemblyTests
             {
                 Assert.Equal([nwf, Path.Join(dir, "B.nwc")], assembly.Models.Select(model => model.GetLoadedPath()));
                 Assert.Equal("Z:/old/Arch/A.rvt", Assert.Single(assembly.SkippedXRefs).OriginalPath);
+                AssertPassedOver(assembly, Path.Join(dir, "Arch", "A.nwc"));
             }
 
             // An explicit link to the damaged file is opened as before: what cannot be read still fails the open
@@ -1175,6 +1249,7 @@ public class AssemblyTests
                     {
                         Assert.Equal([nwf, nearest, Path.Join(dir, "A.nwc")], assembly.Models.Select(model => model.GetLoadedPath()));
                         Assert.Single(assembly.Models[2].Meshes);
+                        Assert.Contains("whole record of its source", AssertPassedOver(assembly, nearest).Message, StringComparison.Ordinal);
                     }
                 }
             }

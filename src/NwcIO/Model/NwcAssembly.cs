@@ -1,5 +1,6 @@
 using NwcIO.Internal;
 using NwcIO.Internal.Json;
+using NwcIO.Internal.Parsing;
 
 namespace NwcIO.Model;
 
@@ -357,11 +358,16 @@ public sealed partial class NwcAssembly
         var skipped = loader.Skipped;
         var staleCaches = loader.StaleCaches;
         var mismatchedCaches = loader.MismatchedCaches;
+        var unreadableCaches = loader.UnreadableCaches;
         assembly.UnresolvedXRefs = unresolved;
         assembly.SkippedXRefs = skipped;
-        if (unresolved.Count > 0 || skipped.Count > 0 || staleCaches.Count > 0 || mismatchedCaches.Count > 0)
+        if (unresolved.Count > 0 || skipped.Count > 0 || staleCaches.Count > 0 || mismatchedCaches.Count > 0 || unreadableCaches.Count > 0)
         {
             var diagnostics = assembly.Diagnostics.ToList();
+            diagnostics.AddRange(unreadableCaches.Select(x => new NwcDiagnostic(
+                NwcDiagnosticSeverity.Warning,
+                "NwfCacheUnreadable",
+                $"NWF reference '{x.XRef.EffectivePath}' was not read from '{x.Cache}': {x.Reason}")));
             diagnostics.AddRange(mismatchedCaches.Select(x => new NwcDiagnostic(
                 NwcDiagnosticSeverity.Warning,
                 "NwfCacheSourceMismatch",
@@ -407,6 +413,8 @@ public sealed partial class NwcAssembly
 
     private enum CacheVerdict { Loaded, Rejected, NotAContainer }
 
+    private const string IncompleteSourceReason = "Its header does not hold a whole record of its source.";
+
     /// <summary>
     /// Loads the references of a federation, each file once, through the Navisworks cache of a native file where
     /// needed, and collects what did not load.
@@ -421,6 +429,7 @@ public sealed partial class NwcAssembly
         public List<NwcXRef> Skipped { get; } = [];
         public List<(NwcXRef XRef, string Cache, string Source)> StaleCaches { get; } = [];
         public List<(NwcXRef XRef, string Cache, string Source)> MismatchedCaches { get; } = [];
+        public List<(NwcXRef XRef, string Cache, string Reason)> UnreadableCaches { get; } = [];
 
         public async ValueTask AddAsync(NwcXRef xref, string baseDirectory)
         {
@@ -457,9 +466,11 @@ public sealed partial class NwcAssembly
                     return;
                 }
 
-                var (verdict, recorded) = await LoadIfMadeFromAsync(cache, xref).ConfigureAwait(false);
+                var (verdict, recorded, reason) = await LoadIfMadeFromAsync(cache, xref).ConfigureAwait(false);
                 if (verdict == CacheVerdict.NotAContainer)
                 {
+                    // Passed over, but not unnoticed: the caller sees which file stood in the way and why
+                    UnreadableCaches.Add((xref, cache, reason!));
                     // A file that is no container at all is no cache: the lookup goes on, unless a native file pins it
                     if (!native) continue;
                     if (_loadedPaths.Add(Path.GetFullPath(candidate))) Skipped.Add(xref);
@@ -507,15 +518,15 @@ public sealed partial class NwcAssembly
         /// <summary>Loads a cache found by name if the link's source check accepts it. A cache that is not loaded yet
         /// is opened with this link's check every time, so its current header is checked before its geometry is
         /// decoded or handed to a placement callback; only a model already loaded is judged from what it recorded.</summary>
-        private async ValueTask<(CacheVerdict Verdict, RecordedSource Recorded)> LoadIfMadeFromAsync(string cache, NwcXRef xref)
+        private async ValueTask<(CacheVerdict Verdict, RecordedSource Recorded, string? Reason)> LoadIfMadeFromAsync(string cache, NwcXRef xref)
         {
             string full = Path.GetFullPath(cache);
             if (_loadedPaths.Contains(full) && _recorded.TryGetValue(full, out var loaded))
             {
                 // A model an explicit link opened from a header that stops inside its source record names no source
                 // this link can be checked against: it stays in the assembly, and the lookup goes on past it
-                if (!loaded.Complete) return (CacheVerdict.NotAContainer, loaded);
-                return (ContradictsLink(loaded.Path, xref) ? CacheVerdict.Rejected : CacheVerdict.Loaded, loaded);
+                if (!loaded.Complete) return (CacheVerdict.NotAContainer, loaded, IncompleteSourceReason);
+                return (ContradictsLink(loaded.Path, xref) ? CacheVerdict.Rejected : CacheVerdict.Loaded, loaded, null);
             }
 
             // A file found by name that cannot be read as far as the source in its header is no cache of anything:
@@ -529,17 +540,17 @@ public sealed partial class NwcAssembly
                     sourceRead = true;
                     return !ContradictsLink(path, xref);
                 }).ConfigureAwait(false);
-                return (CacheVerdict.Loaded, _recorded[full]);
+                return (CacheVerdict.Loaded, _recorded[full], null);
             }
             catch (Exception ex) when (!sourceRead && ex is InvalidDataException or IOException or UnauthorizedAccessException)
             {
                 // Also a file that is locked, unreadable or gone by the time it is opened: it is passed over like one
                 // that is no cache, while an error after its source was accepted still fails the open
-                return (CacheVerdict.NotAContainer, default);
+                return (CacheVerdict.NotAContainer, default, ex.Message);
             }
             catch (NwcSourceRejectedException rejected)
             {
-                return (CacheVerdict.Rejected, new RecordedSource(rejected.SourcePath, rejected.SourceTimestampUtc));
+                return (CacheVerdict.Rejected, new RecordedSource(rejected.SourcePath, rejected.SourceTimestampUtc), null);
             }
         }
 
@@ -552,8 +563,11 @@ public sealed partial class NwcAssembly
             DateTime fileTime = File.GetLastWriteTimeUtc(path);
             var model = await OpenModel(path, readOptions, asynchronous, cancellationToken).ConfigureAwait(false);
             _loadedPaths.Add(full);
-            _recorded[full] = new RecordedSource(model.FileInfo.SourcePath, model.FileInfo.SourceTimestampUtc, fileTime,
-                model.FileInfo.SourceRecordComplete);
+            // The writer's placeholder source and its write time record no real source file
+            var info = model.FileInfo;
+            _recorded[full] = PartitionHeaderParser.IsWriterPlaceholder(info)
+                ? new RecordedSource(null, null, fileTime, info.SourceRecordComplete)
+                : new RecordedSource(info.SourcePath, info.SourceTimestampUtc, fileTime, info.SourceRecordComplete);
             Documents.Add(model);
         }
     }

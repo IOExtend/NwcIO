@@ -30,6 +30,26 @@ internal static class PartitionHeaderParser
         return 8 + 4 + path + 3 + 4 + 4 + 16;
     }
 
+    /// <summary>The source and loader that NwcIO writes into a header when it is given no source.</summary>
+    internal const string PlaceholderSource = "Model.rvt";
+    internal const string PlaceholderLoader = "LcOpRevitExport";
+
+    /// <summary>Whether a header holds the source and loader that NwcIO writes when it is given no source, so it
+    /// records no real source file. A Navisworks export records the source with its folder.</summary>
+    public static bool IsWriterPlaceholder(NwcFileInfo info) =>
+        info.SourcePath == PlaceholderSource && info.LoaderPlugin == PlaceholderLoader;
+
+    /// <summary>How many bytes from the start the source record and a loader name as long as the placeholder's take.</summary>
+    public static long PlaceholderBytes(byte[] prefix) => SourceBytes(prefix) + 4 + ((PlaceholderLoader.Length + 3) & ~3);
+
+    /// <summary>The source a header records for the check against a link: its source path, or null when it records
+    /// none or only the writer's placeholder. <paramref name="data"/> must hold the whole source record, and the loader
+    /// name too when the path is the placeholder's.</summary>
+    public static string? CheckedSource(byte[] data, NwcFileInfo source) =>
+        source.SourcePath == PlaceholderSource && IsWriterPlaceholder(Parse(data, readWriterUnit: false, sourceOnly: false, out _))
+            ? null
+            : source.SourcePath;
+
     private static NwcFileInfo Parse(byte[] data, bool readWriterUnit, bool sourceOnly, out bool sourceComplete)
     {
         sourceComplete = false;
