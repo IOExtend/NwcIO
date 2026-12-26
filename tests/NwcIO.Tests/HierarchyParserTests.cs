@@ -635,6 +635,48 @@ public class HierarchyParserTests
     public void Read_SlotFamilyDefect_Throws(string defect, string rule) => AssertRule(rule, Defective(defect));
 
     [Fact]
+    public void Read_ErrorNamesTheObjectsBeingRead()
+    {
+        var message = Assert.Throws<InvalidDataException>(() => HierarchyParser.Read(Defective("payloadPastEnd185"), "Model")).Message;
+
+        Assert.Equal(
+            "LcOpNwdLogicalHierarchy at byte 232, in class 185 object 106 (body from byte 172), inside class 200 object 105, inside class 22 object 103 and 1 outer object: 1000 bytes pass the end of the data",
+            message);
+    }
+
+    [Fact]
+    public void Read_ShallowStream_AllocatesOnlyASmallFrameBuffer()
+    {
+        var w = new LcGraphWriter();
+        w.New(53);
+        w.Int(7);
+        var bytes = w.ToArray();
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var reader = new LcObjectReader(bytes, "Test");
+        object body = reader.ReadPointer([53], _ => reader.ReadInt32())!;
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(7, body);
+        Assert.InRange(allocated, 0, 2048);
+    }
+
+    [Fact]
+    public void Read_DeepChain_NamesOnlyTheInnerObjects()
+    {
+        var w = Begin();
+        for (int i = 0; i < 2000; i++)
+        {
+            Group(w, 1);
+        }
+
+        Leaf(w, 0, _ => { });
+        var message = Assert.Throws<InvalidDataException>(() => HierarchyParser.Read(End(w), "Model")).Message;
+
+        Assert.Matches(@", inside class \d+ object \d+, inside class \d+ object \d+ and 253 outer objects: nesting deeper than 256$", message);
+    }
+
+    [Fact]
     public void Read_DeepChain_ThrowsBeforeStackExhaustion()
     {
         var w = Begin();
