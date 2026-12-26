@@ -676,9 +676,29 @@ internal static class Program
                 return ProcessLoadedAssembly(NwcAssembly.Create("Federation", docs), "Federation", outputPath);
             }
 
-            bool isNwl = inputPath.EndsWith(".nwl", StringComparison.OrdinalIgnoreCase);
-            if (isNwl || inputPath.EndsWith(".nwf.xml", StringComparison.OrdinalIgnoreCase))
+            // A folder whose name ends like a list is read as a folder
+            bool isNwl = !isDirectory && inputPath.EndsWith(".nwl", StringComparison.OrdinalIgnoreCase);
+            if (isNwl || (!isDirectory && inputPath.EndsWith(".nwf.xml", StringComparison.OrdinalIgnoreCase)))
             {
+                // The list or manifest is read before any output is written, so an output naming it would replace it
+                string inputFull = Path.GetFullPath(inputPath);
+                var pathComparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                foreach (string? destination in new[]
+                {
+                    outputPath, explicitScenePath, explicitGlbPath, explicitObjPath, explicitIfcPath, explicitNwcPath, explicitBcfPath,
+                    explicitViewpointsBcfPath, explicitViewpointsXmlPath, explicitClashHtmlPath, explicitProfilerPath, explicitClashXmlPath,
+                    explicitClashBcfPath, explicitNwfXmlPath, explicitHtmlViewerPath, explicitTimeLinerXmlPath, explicitClashMatrixJsonPath,
+                    explicitClashMatrixMdPath, explicitClashMatrixBcfPath, explicitTimeLinerMsProjectPath, explicitTimeLinerPrimaveraPath,
+                })
+                {
+                    if (!string.IsNullOrEmpty(destination) && destination != "-" &&
+                        string.Equals(Path.GetFullPath(destination), inputFull, pathComparison))
+                    {
+                        @err.WriteLine($"Error: Output '{destination}' is the input '{inputPath}' and would replace it.");
+                        return 1;
+                    }
+                }
+
                 var manifestAssembly = isNwl
                     ? NwcAssembly.OpenNwl(inputPath, readerOptions)
                     : NwcAssembly.OpenManifest(inputPath, readerOptions);
@@ -686,13 +706,21 @@ internal static class Program
                     outputPath ??= inputPath[..^(isNwl ? ".nwl" : ".nwf.xml").Length] + ".glb";
                 if (!printReport)
                 {
-                    // The report prints these itself; without it a missing model would be silent.
+                    // The report prints these itself; without it a missing model would be silent. A cache that was
+                    // passed over or read although older than its source is reported with its own reason, in place of
+                    // the generic line for the same entry.
+                    var cacheWarnings = manifestAssembly.Diagnostics.Where(d => d.Code.StartsWith("NwfCache", StringComparison.Ordinal)).ToList();
+                    foreach (var diagnostic in cacheWarnings)
+                    {
+                        @err.WriteLine($"Warning: {diagnostic.Message}");
+                    }
                     foreach (var xref in manifestAssembly.UnresolvedXRefs)
                     {
                         @err.WriteLine($"Warning: unresolved reference, component model missing: '{xref.EffectivePath}'");
                     }
                     foreach (var xref in manifestAssembly.SkippedXRefs)
                     {
+                        if (cacheWarnings.Any(d => d.Message.Contains($"'{xref.EffectivePath}' was not read from", StringComparison.Ordinal))) continue;
                         @err.WriteLine($"Warning: skipped unsupported reference (not .nwc/.nwd): '{xref.EffectivePath}'");
                     }
                 }

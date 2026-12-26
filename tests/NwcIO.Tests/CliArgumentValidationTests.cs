@@ -1024,4 +1024,85 @@ public class CliArgumentValidationTests
             Directory.Delete(dir, true);
         }
     }
+
+    [Theory]
+    [InlineData("positional")]
+    [InlineData("scene")]
+    [InlineData("relative")]
+    public void NwlInput_RefusesAnOutputThatIsTheList(string target)
+    {
+        string dir = Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Join(dir, "sub"));
+        try
+        {
+            WriteModel(Path.Join(dir, "a.nwc"));
+            string list = Path.Join(dir, "fed.nwl");
+            File.WriteAllText(list, "a.nwc\n");
+            byte[] before = File.ReadAllBytes(list);
+            string alias = Path.Join(dir, "sub", "..", "fed.nwl");
+
+            var (exit, _, err) = target switch
+            {
+                "positional" => Run([list, list]),
+                "scene" => Run([list, "--scene", list]),
+                _ => Run([list, alias]),
+            };
+
+            Assert.Equal(1, exit);
+            Assert.Contains("would replace it", err, StringComparison.Ordinal);
+            Assert.Equal(before, File.ReadAllBytes(list));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void NwlInput_ReadsAFolderNamedLikeAListAsAFolder()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N"));
+        string folder = Path.Join(dir, "models.nwl");
+        Directory.CreateDirectory(folder);
+        try
+        {
+            WriteModel(Path.Join(folder, "a.nwc"));
+            string output = Path.Join(dir, "out.glb");
+
+            var (exit, stdout, err) = Run([folder, output]);
+
+            Assert.True(exit == 0, stdout + err);
+            Assert.True(File.Exists(output), stdout + err);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void NwlInput_NamesTheCacheThatKeptANativeEntryOut()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            WriteModel(Path.Join(dir, "a.nwc"));
+            // b.nwc records test.rvt, so it is no cache of b.rvt
+            WriteModel(Path.Join(dir, "b.nwc"));
+            string list = Path.Join(dir, "fed.nwl");
+            File.WriteAllText(list, "a.nwc\nb.rvt\n");
+
+            var (exit, stdout, err) = Run([list]);
+
+            Assert.True(exit == 0, stdout + err);
+            Assert.Contains("'b.rvt' was not read from", err, StringComparison.Ordinal);
+            Assert.Contains("which was made from 'test.rvt'", err, StringComparison.Ordinal);
+            Assert.DoesNotContain("not .nwc/.nwd", err, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
 }

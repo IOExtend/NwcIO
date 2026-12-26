@@ -1543,6 +1543,83 @@ public class AssemblyTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OpenNwl_ReadsAnEntryOnlyAtThePathItStates(bool asynchronous)
+    {
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Join(dir, "models"));
+        try
+        {
+            // A model with the same name beside the list is another model, not the missing one
+            CreateComponentModel("part.rvt", 9, offsetX: 900).Save(Path.Join(dir, "part.nwc"));
+            CreateComponentModel("A.rvt", 1, offsetX: 0).Save(Path.Join(dir, "A.nwc"));
+            CreateComponentModel("A.rvt", 2, offsetX: 100).Save(Path.Join(dir, "models", "A.nwc"));
+            string missingAbsolute = Path.Join(Path.GetTempPath(), "nwcio-nwl-gone-" + Guid.NewGuid().ToString("N"), "part.nwc");
+            string nwl = Path.Join(dir, "project.nwl");
+            File.WriteAllText(nwl, string.Join("\n", "models/part.nwc", missingAbsolute, "models/A.rvt", "A.nwc"));
+
+            var assembly = asynchronous ? await NwcAssembly.OpenNwlAsync(nwl) : NwcAssembly.OpenNwl(nwl);
+
+            // The native entry is read through the cache beside it, not through the one beside the list
+            Assert.Equal([Path.Join(dir, "models", "A.nwc"), Path.Join(dir, "A.nwc")], assembly.Models.Select(model => model.GetLoadedPath()));
+            Assert.Equal([2, 1], assembly.Models.Select(model => Assert.Single(model.Meshes).Id));
+            Assert.Equal(["models/part.nwc", missingAbsolute], assembly.UnresolvedXRefs.Select(x => x.EffectivePath));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("\r")]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    public void OpenNwl_ReadsLinesEndedByAnyNewline(string newline)
+    {
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            CreateComponentModel("A.rvt", 1, offsetX: 0).Save(Path.Join(dir, "A.nwc"));
+            CreateComponentModel("B.rvt", 2, offsetX: 100).Save(Path.Join(dir, "B.nwc"));
+            string nwl = Path.Join(dir, "project.nwl");
+            File.WriteAllText(nwl, "A.nwc" + newline + "B.nwc" + newline);
+
+            Assert.Equal(2, NwcAssembly.OpenNwl(nwl).Models.Count);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void OpenNwl_SkipsANestedListOrFederationWhetherOrNotItExists()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            CreateComponentModel("A.rvt", 1, offsetX: 0).Save(Path.Join(dir, "A.nwc"));
+            File.WriteAllText(Path.Join(dir, "here.nwl"), "A.nwc");
+            string nwl = Path.Join(dir, "project.nwl");
+            File.WriteAllText(nwl, "A.nwc\nhere.nwl\ngone.nwl\ngone.nwf\n");
+
+            var assembly = NwcAssembly.OpenNwl(nwl);
+
+            Assert.Single(assembly.Models);
+            Assert.Equal(["here.nwl", "gone.nwl", "gone.nwf"], assembly.SkippedXRefs.Select(x => x.EffectivePath));
+            Assert.Empty(assembly.UnresolvedXRefs);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
     [Fact]
     public void OpenNwl_ReportsProgressForEveryLine()
     {

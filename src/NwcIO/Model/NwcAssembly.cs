@@ -392,9 +392,10 @@ public sealed partial class NwcAssembly
         int processed,
         int total,
         bool asynchronous,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool statedPathsOnly = false)
     {
-        var loader = new ReferenceLoader(loadedDocs, options, asynchronous, cancellationToken);
+        var loader = new ReferenceLoader(loadedDocs, options, asynchronous, cancellationToken) { StatedPathsOnly = statedPathsOnly };
         foreach (var xref in references)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -441,6 +442,18 @@ public sealed partial class NwcAssembly
         private readonly Dictionary<string, RecordedSource> _recorded = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
         public List<NwcDocument> Documents => documents;
+
+        /// <summary>Read each entry only at the path it states, absolute or relative to the base directory, as a list
+        /// file's entries are, rather than also at the shorter suffixes an NWF link of a moved project may need; a list
+        /// cannot name another federation, so a .nwf or .nwl entry is skipped without a lookup.</summary>
+        public bool StatedPathsOnly { get; init; }
+
+        private IEnumerable<string> Candidates(NwcXRef xref, string baseDirectory)
+        {
+            if (!StatedPathsOnly) return xref.CandidatePaths(baseDirectory);
+            string path = Path.DirectorySeparatorChar == '\\' ? xref.EffectivePath : xref.EffectivePath.Replace('\\', '/');
+            return [Path.IsPathRooted(path) ? path : Path.Join(baseDirectory, path)];
+        }
         public List<NwcXRef> Unresolved { get; } = [];
         public List<NwcXRef> Skipped { get; } = [];
         public List<(NwcXRef XRef, string Cache, string Source)> StaleCaches { get; } = [];
@@ -448,9 +461,16 @@ public sealed partial class NwcAssembly
 
         public async ValueTask AddAsync(NwcXRef xref, string baseDirectory)
         {
+            if (StatedPathsOnly && ExtensionOf(xref.EffectivePath).ToLowerInvariant() is ".nwf" or ".nwl")
+            {
+                Skipped.Add(xref);
+                return;
+            }
+
             if (!IsNativeSource(xref))
             {
-                if (!xref.TryResolve(baseDirectory, out string resolved))
+                string? resolved = Candidates(xref, baseDirectory).FirstOrDefault(File.Exists);
+                if (resolved is null)
                 {
                     Unresolved.Add(xref);
                 }
@@ -470,7 +490,7 @@ public sealed partial class NwcAssembly
             // first, an existing native file pins the lookup to the cache in its folder (or is skipped without one);
             // otherwise a cache with its name there is read if it was made from the linked file.
             (string Cache, string Source)? rejected = null;
-            foreach (string candidate in xref.CandidatePaths(baseDirectory))
+            foreach (string candidate in Candidates(xref, baseDirectory))
             {
                 string cache = CachePath(candidate);
                 bool native = File.Exists(candidate);

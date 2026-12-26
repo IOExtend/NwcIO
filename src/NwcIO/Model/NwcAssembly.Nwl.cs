@@ -9,11 +9,13 @@ public sealed partial class NwcAssembly
     /// Opens a Navisworks list file (.nwl): one model file name per line, absolute or relative to the list.
     /// </summary>
     /// <remarks>
-    /// Blank lines are ignored and <c>%NAME%</c> environment variables are expanded. A line that names a native
-    /// file (.rvt, .dwg, ...) is read through its Navisworks cache, the file with the same name and the .nwc
-    /// extension, as in <see cref="OpenNwf(string, NwcReaderOptions?)"/>. A list cannot name another .nwf or .nwl;
-    /// such lines, like other files that are not models, are reported in <see cref="SkippedXRefs"/>, and missing
-    /// files in <see cref="UnresolvedXRefs"/>, each with a <c>NwfSkippedXref</c> or <c>NwfUnresolvedXref</c> warning.
+    /// Lines may end with LF, CRLF or CR; blank lines are ignored and <c>%NAME%</c> environment variables are expanded.
+    /// Each entry is read only at the path it states, absolute or relative to the list; unlike an NWF link, it is not
+    /// looked for at shorter suffixes of that path. A line that names a native file (.rvt, .dwg, ...) is read through
+    /// its Navisworks cache beside it, the file with the same name and the .nwc extension, checked as in
+    /// <see cref="OpenNwf(string, NwcReaderOptions?)"/>. A list cannot name another .nwf or .nwl; such lines, whether
+    /// or not the file exists, and other files that are not models are reported in <see cref="SkippedXRefs"/>, and
+    /// missing files in <see cref="UnresolvedXRefs"/>, each with a <c>NwfSkippedXref</c> or <c>NwfUnresolvedXref</c> warning.
     /// The file is read as UTF-8 unless it starts with a byte order mark.
     /// </remarks>
     /// <exception cref="FileNotFoundException">The list does not exist, or none of its lines loads a model.</exception>
@@ -59,8 +61,8 @@ public sealed partial class NwcAssembly
         var baseDir = Path.GetDirectoryName(Path.GetFullPath(nwlPath)) ?? ".";
         var loadedDocs = new List<NwcDocument>();
         progress?.Report(new NwcProgress("load-models", 0, references.Count));
-        var loaded = await LoadReferences(references, baseDir, loadedDocs, options, progress, 0, references.Count, asynchronous, cancellationToken)
-            .ConfigureAwait(false);
+        var loaded = await LoadReferences(references, baseDir, loadedDocs, options, progress, 0, references.Count, asynchronous, cancellationToken,
+            statedPathsOnly: true).ConfigureAwait(false);
 
         if (loadedDocs.Count == 0)
         {
@@ -77,7 +79,9 @@ public sealed partial class NwcAssembly
     internal static List<NwcXRef> ParseNwl(string text)
     {
         var references = new List<NwcXRef>();
-        foreach (string raw in text.Split('\n'))
+        using var reader = new StringReader(text);
+        // ReadLine ends a line at LF, CRLF or a bare CR
+        while (reader.ReadLine() is { } raw)
         {
             string line = raw.Trim();
             if (line.Length == 0) continue;
