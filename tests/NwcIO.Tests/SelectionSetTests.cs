@@ -175,9 +175,9 @@ public class SelectionSetTests
     public void Open_KeepsAGuidTableWhosePayloadHoldsSetXml()
     {
         int length = 8 + 105 * 16;
-        foreach (string xml in new[] { "<selectionsets><selectionset name='s'/></selectionsets>", "<exchange><selectionsets><selectionset name='s'/></selectionsets></exchange>" })
+        string[] payloads = ["<selectionsets><selectionset name='s'/></selectionsets>", "<exchange><selectionsets><selectionset name='s'/></selectionsets></exchange>"];
+        foreach (byte[] text in payloads.Select(Encoding.UTF8.GetBytes))
         {
-            byte[] text = Encoding.UTF8.GetBytes(xml);
             byte[] guids = [.. Words(100, 105, 1, length - 16), .. text, .. Enumerable.Repeat((byte)' ', length - 16 - text.Length)];
             using var input = new MemoryStream(NwcContainerWriter.Write([guids]));
             var document = NwcDocument.Open(input, new NwcReaderOptions { Strict = true });
