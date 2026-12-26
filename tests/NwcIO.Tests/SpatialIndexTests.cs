@@ -201,6 +201,19 @@ public class SpatialIndexTests
         Assert.Single(index.RaycastAll(new Vector3d(x, 0.25, 0), new Vector3d(0, 0, 1)));
     }
 
+    [Theory]
+    [InlineData(0.0, true)]
+    [InlineData(1.0, true)]
+    [InlineData(1.001, false)]
+    public void BoundingBox_IntersectsRay_AlongAnAxisOnTheFace(double x, bool expected)
+    {
+        var box = new BoundingBox3d(new Vector3d(0, 0, 5), new Vector3d(1, 1, 6));
+        var invDir = new Vector3d(double.PositiveInfinity, double.PositiveInfinity, 1);
+
+        Assert.Equal(expected, box.IntersectsRay(new Vector3d(x, 0.25, 0), invDir, double.PositiveInfinity, out double t));
+        if (expected) Assert.Equal(5.0, t);
+    }
+
     [Fact]
     public void Raycast_AlongAnAxisBesideTheBox_Misses()
     {
