@@ -60,9 +60,11 @@ internal static class StreamClassifier
             return NwcStreamKind.PartitionHeader;
         }
 
-        // 4D TimeLiner schedules framed by the exact [100][106] tag, ahead of the text heuristics below, since the
-        // schedule's XML can name an LcRevit class or any other signature.
-        if (ReadInt32(data, 0) == 100 && ReadInt32(data, 4) == 106)
+        // A 4D TimeLiner frame [100][106][count][length] whose length fits and whose payload starts as XML or CSV
+        // text, ahead of the text heuristics below, since the schedule's XML can name an LcRevit class. The tag alone
+        // is not enough here: a TOC with 100 records in 106 chunks or a GUID table starting [100][106] has it too, and
+        // those keep their own checks below.
+        if (IsTimeLinerFrame(data, length))
         {
             return NwcStreamKind.TimeLiner;
         }
@@ -179,8 +181,9 @@ internal static class StreamClassifier
             return NwcStreamKind.SelectionSets;
         }
 
-        // 4D TimeLiner schedules without the frame: the legacy CSV header
-        if (ContainsAscii(data, 0, Math.Min(data.Length, 128), "Task ID,Task Name"))
+        // 4D TimeLiner schedules (tag 100 + 106 or CSV header)
+        if ((ReadInt32(data, 0) == 100 && ReadInt32(data, 4) == 106) ||
+            ContainsAscii(data, 0, Math.Min(data.Length, 128), "Task ID,Task Name"))
         {
             return NwcStreamKind.TimeLiner;
         }
@@ -215,6 +218,14 @@ internal static class StreamClassifier
         double.IsFinite(BinaryPrimitives.ReadDoubleLittleEndian(data[(offset + 12)..])) &&
         double.IsFinite(BinaryPrimitives.ReadDoubleLittleEndian(data[(offset + 20)..])) &&
         double.IsFinite(BinaryPrimitives.ReadDoubleLittleEndian(data[(offset + 28)..]));
+
+    private static bool IsTimeLinerFrame(ReadOnlySpan<byte> data, int length)
+    {
+        if (data.Length < 17 || ReadInt32(data, 0) != 100 || ReadInt32(data, 4) != 106) return false;
+        int payloadLength = ReadInt32(data, 12);
+        if (payloadLength <= 0 || payloadLength > length - 16) return false;
+        return TimeLinerParser.LooksLikePayload(data.Slice(16, Math.Min(payloadLength, data.Length - 16)));
+    }
 
     private static int ReadInt32(ReadOnlySpan<byte> data, int offset) =>
         offset + 4 <= data.Length ? BinaryPrimitives.ReadInt32LittleEndian(data[offset..]) : 0;

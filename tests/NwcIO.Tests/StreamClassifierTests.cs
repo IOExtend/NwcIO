@@ -21,6 +21,62 @@ public class StreamClassifierTests
         Assert.Equal(NwcStreamKind.Unknown, StreamClassifier.ClassifyPrefix(prefix, data.Length - 1));
     }
 
+    // [100][106] is the TimeLiner tag, but also the start of a TOC with 100 records in 106 chunks and of a GUID
+    // table with 106 entries. Each keeps its kind, and a real schedule of the same length is still a schedule.
+    [Fact]
+    public void ClassifyPrefix_TimeLinerTagCollisions_KeepTheirKinds()
+    {
+        var toc = new byte[8 + 4 * 106 + 4 * 100];
+        BinaryPrimitives.WriteInt32LittleEndian(toc, 100);
+        BinaryPrimitives.WriteInt32LittleEndian(toc.AsSpan(4), 106);
+        for (int offset = 8; offset < toc.Length; offset += 4)
+            BinaryPrimitives.WriteInt32LittleEndian(toc.AsSpan(offset), 36);
+
+        var guids = new byte[8 + 16 * 106];
+        BinaryPrimitives.WriteInt32LittleEndian(guids, 100);
+        BinaryPrimitives.WriteInt32LittleEndian(guids.AsSpan(4), 106);
+        for (int i = 0; i < 106; i++)
+            new Guid(i + 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11).TryWriteBytes(guids.AsSpan(8 + 16 * i));
+
+        Assert.Equal(NwcStreamKind.Toc, Classify(toc));
+        Assert.Equal(NwcStreamKind.Guids, Classify(guids));
+        Assert.Equal(NwcStreamKind.TimeLiner, Classify(PaddedTimeLinerFrame(toc.Length)));
+        Assert.Equal(NwcStreamKind.TimeLiner, Classify(PaddedTimeLinerFrame(guids.Length)));
+    }
+
+    [Fact]
+    public void ClassifyPrefix_TimeLinerFrameWhoseXmlNamesARevitClass_IsTimeLiner()
+    {
+        var xml = System.Text.Encoding.UTF8.GetBytes("<exchange name='LcRevit coordination'><tasks><task");
+        var frame = new byte[16 + xml.Length];
+        BinaryPrimitives.WriteInt32LittleEndian(frame, 100);
+        BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(4), 106);
+        BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(8), 1);
+        BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(12), xml.Length);
+        xml.CopyTo(frame, 16);
+
+        Assert.Equal(NwcStreamKind.TimeLiner, Classify(frame));
+    }
+
+    // The prefix first, as the reader does, then the whole stream when the prefix cannot decide.
+    private static NwcStreamKind? Classify(byte[] data) =>
+        StreamClassifier.ClassifyPrefix(data.AsSpan(0, Math.Min(data.Length, StreamClassifier.PrefixLength)), data.Length)
+        ?? StreamClassifier.ClassifyPrefix(data, data.Length);
+
+    // XML schedule framed as the writer does, padded with spaces to the given stream length.
+    private static byte[] PaddedTimeLinerFrame(int length)
+    {
+        var frame = new byte[length];
+        BinaryPrimitives.WriteInt32LittleEndian(frame, 100);
+        BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(4), 106);
+        BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(8), 0);
+        BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(12), length - 16);
+        var xml = "<timeliner><tasks/></timeliner>"u8;
+        xml.CopyTo(frame.AsSpan(16));
+        frame.AsSpan(16 + xml.Length).Fill((byte)' ');
+        return frame;
+    }
+
     [Fact]
     public void ClassifyPrefix_SavedViewAtLastSupportedOffset_ReturnsSavedViews()
     {

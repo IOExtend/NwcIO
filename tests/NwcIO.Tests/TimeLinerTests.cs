@@ -439,6 +439,30 @@ public class TimeLinerTests
     }
 
     [Fact]
+    public void Open_ReportsAFramedPayloadThatIsNeitherXmlNorCsv()
+    {
+        using var xml = new MemoryStream();
+        var start = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        NwcTimeLinerXmlSerializer.Write(new NwcTimeLinerSchedule("Slab", [new NwcTimeLinerTask("T1", "Pour slab", start, start.AddDays(1))]), xml);
+        byte[] full = xml.ToArray();
+
+        // only the byte order mark is left
+        byte[] bom = [0xEF, 0xBB, 0xBF];
+        AssertReportedAndStrictThrows(TimeLinerFrame(bom, bom.Length));
+
+        // the XML lost its opening '<'
+        byte[] noMarker = (byte[])full.Clone();
+        int open = Array.IndexOf(noMarker, (byte)'<');
+        noMarker[open] = (byte)'x';
+        AssertReportedAndStrictThrows(TimeLinerFrame(noMarker, noMarker.Length));
+
+        // control: the same schedule as it was written
+        var document = OpenStreams(TimeLinerFrame(full, full.Length));
+        Assert.Single(document.TimeLiner!.Tasks);
+        Assert.DoesNotContain(document.Diagnostics, d => d.Code == "timeliner-unreadable");
+    }
+
+    [Fact]
     public void Open_ReadsAnEmptyTimeLinerFrameAsNoSchedule()
     {
         var document = OpenStreams(TimeLinerFrame([], 0));

@@ -18,7 +18,7 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 ### Fixed
 
 - `NwcSpatialIndex.Raycast` and `RaycastAll` find meshes when an axis-aligned ray runs in a face of a bounding box; the slab test computed 0 × ∞ there and skipped the box.
-- A TimeLiner stream with a binary header and damaged XML no longer makes `NwcDocument.Open` throw `XmlException`; the document opens without the schedule and reports a `timeliner-unreadable` error diagnostic with the stream index, so `Strict` still rejects the file. So are a TimeLiner header that is cut short and a declared payload length that runs past the stream, and a framed schedule is recognised by its tag even when its XML names an `LcRevit` class.
+- A TimeLiner stream with a binary header and damaged XML no longer makes `NwcDocument.Open` throw `XmlException`; the document opens without the schedule and reports a `timeliner-unreadable` error diagnostic with the stream index, so `Strict` still rejects the file. So are a TimeLiner header that is cut short, a declared payload length that runs past the stream and a framed payload that is neither XML nor a legacy CSV schedule, and a framed schedule is recognised by its tag even when its XML names an `LcRevit` class.
 - Read the declared length unit from Revit root partitions (#366).
 - Read parametric disks and cylinder sides with subdivision codes 1 to 7 instead of only 3. Codes 1 to 3 give 8, 16 and 32 segments, and codes 4 to 7 give 32, 64, 128 and 256. A different count in the file is still rejected (#310).
 - Read cylinder sides whose stored box follows the line between their two centers instead of the stored cross-section basis, instead of rejecting them as `bounding box differs from the record's` (#310).
