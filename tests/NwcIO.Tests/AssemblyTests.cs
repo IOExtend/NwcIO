@@ -1152,7 +1152,6 @@ public class AssemblyTests
         string dir = Path.Join(Path.GetTempPath(), "nwcio-cache-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path.Join(dir, "Arch"));
         string nearest = Path.Join(dir, "Arch", "A.nwc");
-        FileStream? held = null;
         try
         {
             CreateComponentModel("A.rvt", 3, offsetX: 50).Save(nearest);
@@ -1163,21 +1162,11 @@ public class AssemblyTests
 
             // Locked by another process on Windows, or unreadable elsewhere; a user who can read it anyway (root)
             // cannot make the case
-            if (OperatingSystem.IsWindows())
-            {
-                held = new FileStream(nearest, FileMode.Open, FileAccess.Read, FileShare.None);
-            }
-            else
+            using var held = OperatingSystem.IsWindows() ? new FileStream(nearest, FileMode.Open, FileAccess.Read, FileShare.None) : null;
+            if (!OperatingSystem.IsWindows())
             {
                 File.SetUnixFileMode(nearest, UnixFileMode.None);
-                try
-                {
-                    File.OpenRead(nearest).Dispose();
-                    return;
-                }
-                catch (UnauthorizedAccessException)
-                {
-                }
+                if (CanRead(nearest)) return;
             }
 
             foreach (var assembly in new[] { NwcAssembly.OpenNwf(nwf), await NwcAssembly.OpenNwfAsync(nwf) })
@@ -1192,9 +1181,21 @@ public class AssemblyTests
         }
         finally
         {
-            held?.Dispose();
             if (!OperatingSystem.IsWindows() && File.Exists(nearest)) File.SetUnixFileMode(nearest, UnixFileMode.UserRead | UnixFileMode.UserWrite);
             Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    private static bool CanRead(string path)
+    {
+        try
+        {
+            File.OpenRead(path).Dispose();
+            return true;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
         }
     }
 
