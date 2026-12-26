@@ -24,6 +24,26 @@ public class TimeLinerXmlTests
         "</schedule>";
 
     [Fact]
+    public void Write_ChecksTaskDepthWithoutAllocatingPerFlatTask()
+    {
+        var schedule = new NwcTimeLinerSchedule("Flat");
+        for (int i = 0; i < 20_000; i++)
+            schedule.Tasks.Add(new NwcTimeLinerTask($"t{i}", $"t{i}", DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddDays(1)));
+        using var stream = new MemoryStream(32 << 20);
+        NwcTimeLinerXmlSerializer.Write(schedule, stream);
+        long written = stream.Length;
+
+        stream.SetLength(0);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        NwcTimeLinerXmlSerializer.Write(schedule, stream);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(written, stream.Length);
+        // A depth check with a stack of its own grew with the number of top-level tasks, about 50 bytes a task
+        Assert.True(allocated < 810L * schedule.Tasks.Count, $"writing {schedule.Tasks.Count} tasks allocated {allocated} bytes");
+    }
+
+    [Fact]
     public void Read_RejectsTasksNestedPastTheLimitInsteadOfOverflowingTheStack()
     {
         using var deepest = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(NestedTasks(NwcTimeLinerXmlSerializer.MaxTaskDepth)));

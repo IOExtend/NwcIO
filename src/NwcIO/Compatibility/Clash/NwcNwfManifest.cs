@@ -154,6 +154,32 @@ public sealed class NwcNwfManifest
         xml.WriteEndElement();
     }
 
+    /// <summary>Reads only the model references of a manifest file, so the sections a model list does not use, such
+    /// as selection sets, cannot stop it.</summary>
+    internal static List<string> ReadModelPaths(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        using var fs = File.OpenRead(path);
+        var root = XDocument.Load(fs).Root ?? throw new InvalidDataException("Invalid XML manifest: root element missing.");
+        return ModelPathsOf(root);
+    }
+
+    private static List<string> ModelPathsOf(XElement root)
+    {
+        var paths = new List<string>();
+        var modelsElem = root.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("Models", StringComparison.OrdinalIgnoreCase));
+        if (modelsElem is not null)
+        {
+            foreach (var m in modelsElem.Elements().Where(e => e.Name.LocalName.Equals("Model", StringComparison.OrdinalIgnoreCase)))
+            {
+                string? p = (string?)m.Attribute("path");
+                if (!string.IsNullOrEmpty(p)) paths.Add(p);
+            }
+        }
+
+        return paths;
+    }
+
     /// <summary>
     /// Reads a federation project manifest from a stream.
     /// </summary>
@@ -219,15 +245,7 @@ public sealed class NwcNwfManifest
             }
         }
 
-        var modelsElem = root.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("Models", StringComparison.OrdinalIgnoreCase));
-        if (modelsElem is not null)
-        {
-            foreach (var m in modelsElem.Elements().Where(e => e.Name.LocalName.Equals("Model", StringComparison.OrdinalIgnoreCase)))
-            {
-                string? p = (string?)m.Attribute("path");
-                if (!string.IsNullOrEmpty(p)) manifest.ModelPaths.Add(p);
-            }
-        }
+        manifest.ModelPaths.AddRange(ModelPathsOf(root));
 
         var ctElem = root.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("ClashDetective", StringComparison.OrdinalIgnoreCase));
         if (ctElem is not null)
