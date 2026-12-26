@@ -1158,6 +1158,86 @@ public class CliArgumentValidationTests
         }
     }
 
+    private static bool TryHardLink(string target, string link)
+    {
+        try
+        {
+            var start = OperatingSystem.IsWindows()
+                ? new System.Diagnostics.ProcessStartInfo("cmd.exe", ["/c", "mklink", "/H", link, target])
+                : new System.Diagnostics.ProcessStartInfo("ln", [target, link]);
+            start.RedirectStandardOutput = true;
+            start.RedirectStandardError = true;
+            using var process = System.Diagnostics.Process.Start(start)!;
+            process.WaitForExit();
+            return process.ExitCode == 0 && File.Exists(link);
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            return false;
+        }
+    }
+
+    [Theory]
+    [InlineData("nwf-xml")]
+    [InlineData("html")]
+    [InlineData("json")]
+    public void NwlInput_RefusesAnOutputThatIsAHardLinkToTheList(string export)
+    {
+        string dir = Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            WriteModel(Path.Join(dir, "a.nwc"));
+            string list = Path.Join(dir, "fed.nwl");
+            File.WriteAllText(list, "a.nwc\n");
+            byte[] before = File.ReadAllBytes(list);
+            string extension = export == "nwf-xml" ? ".nwf.xml" : "." + export;
+            string link = Path.Join(dir, "link" + extension);
+            if (!TryHardLink(list, link)) return; // this file system or account may not make hard links
+
+            string[] args = export == "nwf-xml" ? [list, Path.Join(dir, "out.glb"), "--nwf-xml", link] : [list, link];
+            var (exit, _, err) = Run(args);
+            Assert.Equal(1, exit);
+            Assert.Contains("would replace it", err, StringComparison.Ordinal);
+            Assert.Equal(before, File.ReadAllBytes(list));
+
+            // A file of its own at that name is written
+            File.Delete(link);
+            File.WriteAllText(link, "old");
+            var (ok, stdout, okErr) = Run(args);
+            Assert.True(ok == 0, stdout + okErr);
+            Assert.NotEqual("old", File.ReadAllText(link));
+            Assert.Equal(before, File.ReadAllBytes(list));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void IsSameFile_TellsAHardLinkFromACopy()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "cli-same-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string file = Path.Join(dir, "a.txt");
+            File.WriteAllText(file, "a");
+            string copy = Path.Join(dir, "copy.txt");
+            File.Copy(file, copy);
+            Assert.False(NwcIO.Cli.Program.IsSameFile(file, copy));
+            Assert.False(NwcIO.Cli.Program.IsSameFile(file, Path.Join(dir, "missing.txt")));
+            string link = Path.Join(dir, "link.txt");
+            if (!TryHardLink(file, link)) return;
+            Assert.True(NwcIO.Cli.Program.IsSameFile(file, link));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
     [Fact]
     public void NwlInput_RefusesAnOutputThatNamesTheListThroughItsVolume()
     {

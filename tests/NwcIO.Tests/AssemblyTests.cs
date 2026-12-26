@@ -1772,6 +1772,40 @@ public class AssemblyTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OpenNwl_ResolvesRelativeEntriesUnderAListStatedVerbatim(bool asynchronous)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Join(dir, "sub"));
+        Directory.CreateDirectory(Path.Join(dir, "x"));
+        try
+        {
+            CreateComponentModel("A.rvt", 1, offsetX: 0).Save(Path.Join(dir, "sub", "model.nwc"));
+            string nwl = Path.Join(dir, "project.nwl");
+            foreach (string entry in new[] { "sub/model.nwc", "sub\\model.nwc", "./sub/model.nwc", "x/../sub/model.nwc", ".\\x\\..\\sub\\model.nwc" })
+            {
+                File.WriteAllText(nwl, entry + "\n");
+                foreach (string listPath in new[] { nwl, @"\\?\" + Path.GetFullPath(nwl) })
+                {
+                    var assembly = asynchronous ? await NwcAssembly.OpenNwlAsync(listPath) : NwcAssembly.OpenNwl(listPath);
+                    Assert.Single(assembly.Models);
+                    Assert.Empty(assembly.UnresolvedXRefs);
+                }
+            }
+
+            string verbatim = @"\\?\" + Path.GetFullPath(dir);
+            Assert.Equal(verbatim + @"\sub\model.nwc", NwcAssembly.JoinUnder(verbatim, "x/.././sub//model.nwc"));
+            Assert.Equal(Path.Join(dir, "sub/model.nwc"), NwcAssembly.JoinUnder(dir, "sub/model.nwc"));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
     [Fact]
     public void LoadKey_ReadsAVerbatimDriveOrSharePathAsThatPath()
     {

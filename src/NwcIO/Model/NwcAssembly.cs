@@ -437,16 +437,44 @@ public sealed partial class NwcAssembly
     internal static string? StatedPath(string path, string baseDirectory)
     {
         if (Path.IsPathFullyQualified(path)) return path;
-        if (!Path.IsPathRooted(path)) return Path.Join(baseDirectory, path);
+        if (!Path.IsPathRooted(path)) return JoinUnder(baseDirectory, path);
 
         string baseRoot = Path.GetPathRoot(Path.GetFullPath(baseDirectory)) ?? "";
         string root = Path.GetPathRoot(path) ?? "";
         if (root.Length > 0 && (root[0] == '\\' || root[0] == '/'))
-            return Path.Join(baseRoot, path[root.Length..]);
+            return JoinUnder(baseRoot, path[root.Length..]);
         // The list's drive, whether its folder is spelled C:\ or \\?\C:\; the entry is still joined to that folder
         bool sameDrive = DriveOf(root) is { } drive && DriveOf(baseRoot) is { } baseDrive &&
             char.ToUpperInvariant(drive) == char.ToUpperInvariant(baseDrive);
-        return sameDrive ? Path.Join(baseDirectory, path[root.Length..]) : null;
+        return sameDrive ? JoinUnder(baseDirectory, path[root.Length..]) : null;
+    }
+
+    /// <summary>A relative path joined to a folder. Under a verbatim or device folder on Windows (<c>\\?\</c>,
+    /// <c>\\.\</c>), which the file system takes as spelled, its separators and <c>.</c> and <c>..</c> segments are
+    /// resolved first, as they are for an ordinary folder.</summary>
+    internal static string JoinUnder(string baseDirectory, string relative)
+    {
+        if (!OperatingSystem.IsWindows() ||
+            (!baseDirectory.StartsWith(@"\\?\", StringComparison.Ordinal) && !baseDirectory.StartsWith(@"\\.\", StringComparison.Ordinal)))
+            return Path.Join(baseDirectory, relative);
+
+        string root = (Path.GetPathRoot(baseDirectory) ?? baseDirectory).TrimEnd('\\') + "\\";
+        var parts = baseDirectory.Length > root.Length
+            ? baseDirectory[root.Length..].Split('\\', StringSplitOptions.RemoveEmptyEntries).ToList()
+            : [];
+        foreach (string segment in relative.Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (segment == ".") continue;
+            if (segment == "..")
+            {
+                if (parts.Count > 0) parts.RemoveAt(parts.Count - 1);
+                continue;
+            }
+
+            parts.Add(segment);
+        }
+
+        return root + string.Join('\\', parts);
     }
 
     private static char? DriveOf(string root)

@@ -696,8 +696,9 @@ internal static class Program
                     explicitClashMatrixMdPath, explicitClashMatrixBcfPath, explicitTimeLinerMsProjectPath, explicitTimeLinerPrimaveraPath,
                 })
                 {
+                    // Also another entry of the same file, such as a hard link, as some exports write into the file in place
                     if (!string.IsNullOrEmpty(destination) && destination != "-" &&
-                        string.Equals(CanonicalPath(destination), inputFull, pathComparison))
+                        (string.Equals(CanonicalPath(destination), inputFull, pathComparison) || IsSameFile(inputPath, destination)))
                     {
                         @err.WriteLine($"Error: Output '{destination}' is the input '{inputPath}' and would replace it.");
                         return 1;
@@ -1930,6 +1931,32 @@ internal static class Program
         }
 
         return current;
+    }
+
+    /// <summary>Whether two existing paths open one file, such as two hard links to it: with the first held open for
+    /// exclusive use, the second cannot be opened for exclusive use although it could be a moment before. A path that
+    /// cannot be opened at all is not taken for the same file.</summary>
+    internal static bool IsSameFile(string first, string second)
+    {
+        if (!File.Exists(first) || !File.Exists(second)) return false;
+        try
+        {
+            using (new FileStream(second, FileMode.Open, FileAccess.Read, FileShare.None)) { }
+            using var held = new FileStream(first, FileMode.Open, FileAccess.Read, FileShare.None);
+            try
+            {
+                using (new FileStream(second, FileMode.Open, FileAccess.Read, FileShare.None)) { }
+                return false;
+            }
+            catch (IOException)
+            {
+                return true;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     /// <summary>A verbatim or device spelling of a drive path (<c>\\?\C:\</c>) or of a share (<c>\\?\UNC\</c>) as the
