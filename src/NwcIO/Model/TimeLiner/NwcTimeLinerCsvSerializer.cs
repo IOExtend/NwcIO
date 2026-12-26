@@ -64,38 +64,6 @@ public static class NwcTimeLinerCsvSerializer
         return Read(reader);
     }
 
-    // Whether the text reads as a CSV schedule: its first record names the Task ID and Task Name columns (quoted or
-    // not, in any letter case), or a record holds the five leading task fields with a planned start or end that
-    // reads as a date, as a task row does, and whose ID is not markup. Damaged XML, even a comment line with commas, and binary
-    // bytes have neither.
-    internal static bool LooksLikeSchedule(TextReader reader)
-    {
-        var records = new CsvRecordReader(reader);
-        var header = records.Read(out _, out _);
-        if (header is null) return false;
-        if (header.Count >= 2 &&
-            header[0].Trim().Equals("Task ID", StringComparison.OrdinalIgnoreCase) &&
-            header[1].Trim().Equals("Task Name", StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
-        // The reader takes the first record as the header, so task rows are the ones after it, however many blank
-        // rows come between
-        for (var record = records.Read(out _, out _); record is not null; record = records.Read(out _, out _))
-        {
-            if (record.Count >= 5 && !record[0].TrimStart().StartsWith('<') && (IsDate(record[3]) || IsDate(record[4])))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private static bool IsDate(string text) =>
-        DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out _);
-
     public static NwcTimeLinerSchedule Read(TextReader reader)
     {
         ArgumentNullException.ThrowIfNull(reader);

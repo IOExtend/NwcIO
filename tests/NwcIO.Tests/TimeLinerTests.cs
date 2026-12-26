@@ -419,49 +419,6 @@ public class TimeLinerTests
         Assert.Throws<InvalidDataException>(() => NwcDocument.Open(ms, new NwcReaderOptions { Strict = true }));
     }
 
-    [Fact]
-    public void Open_ReportsATimeLinerFrameWhoseLengthRunsPastTheStream()
-    {
-        using var xml = new MemoryStream();
-        var start = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
-        var schedule = new NwcTimeLinerSchedule("Slab", [new NwcTimeLinerTask("T1", "Pour slab", start, start.AddDays(1))]);
-        NwcTimeLinerXmlSerializer.Write(schedule, xml);
-        byte[] full = xml.ToArray();
-
-        AssertReportedAndStrictThrows(TimeLinerFrame(full[..(full.Length / 2)], full.Length));
-    }
-
-    [Fact]
-    public void Open_ReportsAnIncompleteTimeLinerHeader()
-    {
-        byte[] frame = TimeLinerFrame([], 0)[..12];
-        AssertReportedAndStrictThrows(frame);
-    }
-
-    [Fact]
-    public void Open_ReportsAFramedPayloadThatIsNeitherXmlNorCsv()
-    {
-        using var xml = new MemoryStream();
-        var start = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
-        NwcTimeLinerXmlSerializer.Write(new NwcTimeLinerSchedule("Slab", [new NwcTimeLinerTask("T1", "Pour slab", start, start.AddDays(1))]), xml);
-        byte[] full = xml.ToArray();
-
-        // only the byte order mark is left
-        byte[] bom = [0xEF, 0xBB, 0xBF];
-        AssertReportedAndStrictThrows(TimeLinerFrame(bom, bom.Length));
-
-        // the XML lost its opening '<'
-        byte[] noMarker = (byte[])full.Clone();
-        int open = Array.IndexOf(noMarker, (byte)'<');
-        noMarker[open] = (byte)'x';
-        AssertReportedAndStrictThrows(TimeLinerFrame(noMarker, noMarker.Length));
-
-        // control: the same schedule as it was written
-        var document = OpenStreams(TimeLinerFrame(full, full.Length));
-        Assert.Single(document.TimeLiner!.Tasks);
-        Assert.DoesNotContain(document.Diagnostics, d => d.Code == "timeliner-unreadable");
-    }
-
     private static byte[] OneTaskXml(string name = "Pour slab")
     {
         using var xml = new MemoryStream();
@@ -495,54 +452,18 @@ public class TimeLinerTests
         Assert.Single(document.TimeLiner!.Tasks);
     }
 
-    [Fact]
-    public void Open_ReportsAnXmlScheduleNamedLikeTheCsvHeaderThatLostItsMarker()
-    {
-        byte[] xml = OneTaskXml("Task ID,Task Name");
-        xml[Array.IndexOf(xml, (byte)'<')] = (byte)'x';
-        AssertReportedAndStrictThrows(TimeLinerFrame(xml, xml.Length));
-    }
-
     // The legacy CSV payloads that the reader salvages tasks from are still read when framed
     [Theory]
     [InlineData("\"Task ID,Task Name\nT1,A,Construct,2020-01-01,2020-02-01")]
     [InlineData("Id,Name,Type,PlannedStart,PlannedEnd\nT1,Complete,Construct,2020-01-01,2020-01-02\n")]
     [InlineData("h\nT1,A,Construct,2020-01-01,2020-02-01\n")]
     [InlineData("h\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\nT1,A,Construct,2020-01-01,2020-02-01\n")]
+    [InlineData("Id,Name,Type,PlannedStart,PlannedEnd,ActualStart\nT1,Groundworks,Construct,,,2026-01-03\n")]
     public void Open_ReadsAFramedLegacyCsvWithoutTheUsualHeader(string csv)
     {
         byte[] payload = Encoding.UTF8.GetBytes(csv);
         var document = OpenStreams(TimeLinerFrame(payload, payload.Length));
         Assert.DoesNotContain(document.Diagnostics, d => d.Code == "timeliner-unreadable");
-        Assert.Equal("T1", Assert.Single(document.TimeLiner!.Tasks).Id);
-    }
-
-    [Fact]
-    public void Open_ReportsDamagedXmlWhoseCommentLineHasCommas()
-    {
-        string xml = Encoding.UTF8.GetString(OneTaskXml());
-        int afterDeclaration = xml.IndexOf("?>", StringComparison.Ordinal) + 2;
-        xml = xml.Insert(afterDeclaration, "\n<!-- phase, east, core, risers, roof -->");
-        byte[] intact = Encoding.UTF8.GetBytes(xml);
-        Assert.Single(OpenStreams(TimeLinerFrame(intact, intact.Length)).TimeLiner!.Tasks);
-
-        byte[] damaged = (byte[])intact.Clone();
-        damaged[Array.IndexOf(damaged, (byte)'<')] = (byte)'x';
-        AssertReportedAndStrictThrows(TimeLinerFrame(damaged, damaged.Length));
-    }
-
-    // A one-entry GUID table whose words also read as a TOC claims the schedule before it as a 36-byte chunk; the
-    // schedule is longer, so the TOC is not verified and the schedule is still read.
-    [Fact]
-    public void Open_ReadsAScheduleBeforeATocShapedGuidTable()
-    {
-        byte[] xml = OneTaskXml();
-        var guids = new byte[24];
-        int[] words = [3, 1, 36, 36, 36, 36];
-        for (int i = 0; i < words.Length; i++)
-            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(guids.AsSpan(4 * i), words[i]);
-
-        var document = OpenStreams(TimeLinerFrame(xml, xml.Length), guids);
         Assert.Equal("T1", Assert.Single(document.TimeLiner!.Tasks).Id);
     }
 

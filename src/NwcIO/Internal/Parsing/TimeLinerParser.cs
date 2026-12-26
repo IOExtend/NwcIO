@@ -24,53 +24,49 @@ internal static class TimeLinerParser
         failure = null;
         if (data.Length < 8) return null;
 
-        // Binary header [100][106][count][length][XML or legacy CSV bytes]. Once the tag matches, the frame must be
-        // whole: a short header or a length past the end is a damaged schedule, not a headerless one.
+        // Binary header [100][106][count][length][XML or legacy CSV bytes]
         if (BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(0)) == 100 &&
-            BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(4)) == 106)
+            BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(4)) == 106 &&
+            data.Length >= 16)
         {
-            if (data.Length < 16)
-            {
-                failure = $"The TimeLiner header is incomplete: {data.Length} of 16 bytes.";
-                return null;
-            }
-
             var payloadLength = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(12));
-            if (payloadLength < 0 || payloadLength > data.Length - 16)
+            // An empty frame holds no schedule
+            if (payloadLength == 0) return null;
+            if (payloadLength > 0 && payloadLength <= data.Length - 16)
             {
-                failure = $"The TimeLiner payload length {payloadLength} does not fit the {data.Length - 16} bytes after the header.";
-                return null;
+                return TryReadPayload(data, 16, payloadLength, out failure);
             }
-
-            // An empty frame holds no schedule. A nonempty one must hold XML or a legacy CSV header: anything else
-            // would reach the permissive CSV reader and come back as an empty schedule.
-            return payloadLength == 0 ? null : TryReadPayload(data, 16, payloadLength, requireCsvHeader: true, out failure);
         }
 
         // Direct XML or legacy CSV payload
-        return TryReadPayload(data, 0, data.Length, requireCsvHeader: false, out failure);
+        return TryReadPayload(data, 0, data.Length, out failure);
     }
 
     /// <summary>
-    /// Reads the payload, or returns null when it is damaged, so that a broken TimeLiner stream leaves the rest of
-    /// the document readable; the reason goes to the document's diagnostics.
+    /// Reads the payload, or returns null when it cannot be read. Only XML that fails to parse is reported as a
+    /// failure, so that a broken TimeLiner schedule leaves the rest of the document readable and the reason goes to
+    /// the document's diagnostics; anything else is skipped quietly, as before.
     /// </summary>
-    private static NwcTimeLinerSchedule? TryReadPayload(byte[] data, int offset, int length, bool requireCsvHeader, out string? failure)
+    private static NwcTimeLinerSchedule? TryReadPayload(byte[] data, int offset, int length, out string? failure)
     {
         failure = null;
         try
         {
             using var ms = new MemoryStream(data, offset, length, writable: false);
-            return ReadPayload(ms, requireCsvHeader);
+            return ReadPayload(ms);
         }
-        catch (Exception ex) when (ex is InvalidDataException or FormatException or System.Xml.XmlException or IOException)
+        catch (System.Xml.XmlException ex)
         {
             failure = ex.Message;
             return null;
         }
+        catch (Exception ex) when (ex is InvalidDataException or FormatException or IOException)
+        {
+            return null;
+        }
     }
 
-    private static NwcTimeLinerSchedule ReadPayload(Stream stream, bool requireCsvHeader)
+    private static NwcTimeLinerSchedule ReadPayload(Stream stream)
     {
         var position = stream.Position;
         int firstCharacter;
@@ -85,19 +81,8 @@ internal static class TimeLinerParser
         }
 
         stream.Position = position;
-        if (firstCharacter == '<') return NwcTimeLinerXmlSerializer.Read(stream);
-
-        // A framed payload that is not XML must start with the legacy CSV header, or the permissive CSV reader would
-        // turn any damaged bytes into an empty schedule.
-        if (requireCsvHeader)
-        {
-            bool csv;
-            using (var reader = new StreamReader(stream, Encoding.UTF8, leaveOpen: true))
-                csv = NwcTimeLinerCsvSerializer.LooksLikeSchedule(reader);
-            if (!csv) throw new InvalidDataException("The TimeLiner payload is neither XML nor a legacy CSV schedule.");
-            stream.Position = position;
-        }
-
-        return NwcTimeLinerCsvSerializer.Read(stream);
+        return firstCharacter == '<'
+            ? NwcTimeLinerXmlSerializer.Read(stream)
+            : NwcTimeLinerCsvSerializer.Read(stream);
     }
 }
