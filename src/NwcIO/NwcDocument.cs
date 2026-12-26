@@ -180,20 +180,24 @@ public sealed partial class NwcDocument
     }
 
     /// <summary>
-    /// Checks the recorded source as soon as the first stream is inflated when it is the partition header, so a file
-    /// made from another source is rejected before later streams are inflated or their limits apply.
+    /// Checks the recorded source as soon as the partition header is inflated, whichever stream it is and whatever its
+    /// size, so a file made from another source is rejected before later streams are inflated or their limits apply.
+    /// Only the source path and time at the start of the header are read.
     /// </summary>
-    private static Func<LcRawStream, ValueTask>? SourceCheck(NwcReaderOptions options) =>
+    private static Func<LcRawStream, ValueTask<bool>>? SourceCheck(NwcReaderOptions options) =>
         options.AcceptSourcePath is not { } accept
             ? null
-            : async first =>
+            : async stream =>
             {
-                // A partition header is small; a large first stream is something else and is checked later.
-                if (first.DecompressedLength > 64 * 1024) return;
-                var loaded = await first.LoadAsync().ConfigureAwait(false);
-                if (StreamClassifier.ClassifyPrefix(loaded.Data, loaded.Data.Length) != NwcStreamKind.PartitionHeader) return;
-                var header = PartitionHeaderParser.Parse(loaded);
-                if (!accept(header.SourcePath)) throw new NwcSourceRejectedException(header.SourcePath, header.SourceTimestampUtc);
+                // A deferred stream was classified from its prefix when it was inflated; a stream whose prefix left
+                // the kind open is a table of contents, not a header.
+                NwcStreamKind? kind = stream.RequiresAsyncRead || stream.DeferredLength > 0
+                    ? stream.VerifiedPrefixKind
+                    : StreamClassifier.ClassifyPrefix(stream.Data, stream.Data.Length);
+                if (kind != NwcStreamKind.PartitionHeader) return false;
+                var source = PartitionHeaderParser.ParseSource(await stream.GetDataAsync().ConfigureAwait(false));
+                if (!accept(source.SourcePath)) throw new NwcSourceRejectedException(source.SourcePath, source.SourceTimestampUtc);
+                return true;
             };
 
     private static async ValueTask<NwcDocument> ParseContainer(

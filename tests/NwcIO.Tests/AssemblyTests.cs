@@ -802,6 +802,127 @@ public class AssemblyTests
         }
     }
 
+    [Theory]
+    [InlineData("prepended")]
+    [InlineData("large")]
+    public async Task OpenNwf_RejectsAMismatchedCacheWhoseHeaderIsNotSmallOrFirst(string layout)
+    {
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-cache-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            // A cache recording A.dwg whose mesh stream is far larger than the limit, its header either after a small
+            // unrelated stream or padded with export options to between 64 and 80 KiB
+            var vertices = Enumerable.Range(0, 60000).Select(i => new Vector3d(i, i % 7, i % 13)).ToArray();
+            byte[] saved = new NwcDocumentBuilder().SetFileInfo("A.dwg")
+                .AddMesh(new NwcMesh
+                {
+                    Id = 1,
+                    Vertices = vertices,
+                    Indices = Enumerable.Range(0, 59997).ToArray(),
+                    BoundingBox = new BoundingBox3d(new(0, 0, 0), new(60000, 7, 13)),
+                })
+                .Build().ToByteArray();
+            var streams = NwcIO.Internal.Container.NwcContainerReader.Read(saved).Streams.Select(stream => stream.Data).ToList();
+            Assert.Equal(7, BitConverter.ToInt64(streams[0]));
+            if (layout == "prepended")
+            {
+                streams.Insert(0, Enumerable.Repeat((byte)0xAB, 32).ToArray());
+            }
+            else
+            {
+                byte[] option = [.. BitConverter.GetBytes(100), .. Enumerable.Repeat((byte)'a', 100)];
+                streams[0] = [.. streams[0], .. Enumerable.Range(0, 70 * 1024 / option.Length).SelectMany(_ => option)];
+                Assert.InRange(streams[0].Length, 64 * 1024 + 1, 80 * 1024);
+            }
+
+            File.WriteAllBytes(Path.Join(dir, "A.nwc"), NwcIO.Internal.Container.NwcContainerWriter.Write(streams));
+            CreateComponentModel("B.rvt", 2, offsetX: 100).Save(Path.Join(dir, "B.nwc"));
+            string nwf = Path.Join(dir, "fed.nwf");
+            WriteNwfWithXRefs(nwf, "A.rvt", "B.rvt");
+
+            foreach (long limit in new[] { 80L * 1024, NwcIO.Internal.Container.NwcContainerReader.DefaultMaxDecompressedStreamBytes })
+            {
+                foreach (bool keepCatalog in new[] { true, false })
+                {
+                    var options = new NwcReaderOptions { MaxDecompressedStreamBytes = limit, KeepStreamCatalog = keepCatalog };
+                    foreach (var assembly in new[] { NwcAssembly.OpenNwf(nwf, options), await NwcAssembly.OpenNwfAsync(nwf, options) })
+                    {
+                        Assert.Equal([nwf, Path.Join(dir, "B.nwc")], assembly.Models.Select(model => model.GetLoadedPath()));
+                        Assert.Single(assembly.Diagnostics, d => d.Code == "NwfCacheSourceMismatch");
+                    }
+                }
+            }
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task OpenNwf_ChecksTheCurrentHeaderOfACacheReplacedBetweenTwoLinks()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-cache-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string cache = Path.Join(dir, "A.nwc");
+            string nwf = Path.Join(dir, "fed.nwf");
+            WriteNwfWithXRefs(nwf, "A.dwg", "A.rvt");
+            var replacement = CreateComponentModel("C:/other/Other.ifc", 2, offsetX: 100);
+            foreach (bool asynchronous in new[] { false, true })
+            {
+                CreateComponentModel("A.rvt", 1, offsetX: 0).Save(cache);
+                // After the DWG link rejected the cache that records A.rvt, it is replaced by one from another source
+                var progress = new CallbackProgress(report =>
+                {
+                    if (report.Phase == "load-models" && report.Completed == 2) replacement.Save(cache);
+                });
+                int placements = 0;
+                var options = new NwcReaderOptions { OnMeshPlacement = (_, _, _) => placements++ };
+                var assembly = asynchronous
+                    ? await NwcAssembly.OpenNwfAsync(nwf, options, progress)
+                    : NwcAssembly.OpenNwf(nwf, options, progress, default);
+
+                Assert.Equal([nwf], assembly.Models.Select(model => model.GetLoadedPath()));
+                Assert.Equal(0, placements);
+                Assert.Equal(2, assembly.Diagnostics.Count(d => d.Code == "NwfCacheSourceMismatch"));
+                Assert.Contains(assembly.Diagnostics, d => d.Code == "NwfCacheSourceMismatch" && d.Message.Contains("Other.ifc", StringComparison.Ordinal));
+            }
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void OpenNwf_NamesTheCacheOfTheNativeFileThatStoppedTheSearch()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-cache-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Join(dir, "Arch"));
+        try
+        {
+            // The linked subfolder holds only a mismatched cache; the folder of the nwf holds the native file and its
+            // own mismatched cache, which is the one that keeps the link from loading
+            CreateComponentModel("Arch.dwg", 1, offsetX: 0).Save(Path.Join(dir, "Arch", "A.nwc"));
+            CreateComponentModel("Root.dwg", 2, offsetX: 100).Save(Path.Join(dir, "A.nwc"));
+            File.WriteAllText(Path.Join(dir, "A.rvt"), "native");
+            string nwf = Path.Join(dir, "fed.nwf");
+            WriteNwfWithXRefs(nwf, "Z:/old/Arch/A.rvt");
+
+            var assembly = NwcAssembly.OpenNwf(nwf);
+            var mismatch = Assert.Single(assembly.Diagnostics, d => d.Code == "NwfCacheSourceMismatch");
+            Assert.Contains("Root.dwg", mismatch.Message, StringComparison.Ordinal);
+            Assert.Equal([nwf], assembly.Models.Select(model => model.GetLoadedPath()));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
     [Fact]
     public async Task OpenNwf_ReadsALinkToAnObjFileThroughItsCache()
     {
@@ -1240,5 +1361,10 @@ public class AssemblyTests
         {
             Directory.Delete(dir, true);
         }
+    }
+
+    private sealed class CallbackProgress(Action<NwcProgress> report) : IProgress<NwcProgress>
+    {
+        public void Report(NwcProgress value) => report(value);
     }
 }
