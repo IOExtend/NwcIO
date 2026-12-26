@@ -87,12 +87,13 @@ public class SelectionSetTests
         static byte[] Manifest(int depth) =>
             Encoding.UTF8.GetBytes("<NavisworksProject><Sets>" + NestedFolders(depth) + "</Sets></NavisworksProject>");
 
-        byte[] deep = Manifest(16_000);
+        using var deep = new MemoryStream(Manifest(16_000));
         long before = GC.GetAllocatedBytesForCurrentThread();
-        Assert.Throws<InvalidDataException>(() => NwcIO.Model.Clash.NwcNwfManifest.Read(new MemoryStream(deep)));
+        Assert.Throws<InvalidDataException>(() => NwcIO.Model.Clash.NwcNwfManifest.Read(deep));
         Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 200L * 1024 * 1024);
 
-        var shallow = NwcIO.Model.Clash.NwcNwfManifest.Read(new MemoryStream(Manifest(3)));
+        using var shallowInput = new MemoryStream(Manifest(3));
+        var shallow = NwcIO.Model.Clash.NwcNwfManifest.Read(shallowInput);
         var folder = Assert.IsType<NwcSelectionSetFolder>(Assert.Single(shallow.Sets));
         Assert.Equal("f", folder.Name);
     }
