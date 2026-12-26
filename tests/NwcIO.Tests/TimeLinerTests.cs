@@ -470,7 +470,7 @@ public class TimeLinerTests
         return xml.ToArray();
     }
 
-    public static TheoryData<string> ReadableFramedPayloads => ["utf-16le", "utf-16be", "spaces", "quoted-csv"];
+    public static TheoryData<string> ReadableFramedPayloads => ["utf-16le", "utf-16be", "spaces", "quoted-csv", "csv-letter-case"];
 
     [Theory]
     [MemberData(nameof(ReadableFramedPayloads))]
@@ -484,6 +484,8 @@ public class TimeLinerTests
             "utf-16le" => [.. Encoding.Unicode.GetPreamble(), .. Encoding.Unicode.GetBytes("\n" + xmlText)],
             "utf-16be" => [.. Encoding.BigEndianUnicode.GetPreamble(), .. Encoding.BigEndianUnicode.GetBytes("\n" + xmlText)],
             "spaces" => Encoding.UTF8.GetBytes(new string(' ', 128) + xmlText),
+            "csv-letter-case" => Encoding.UTF8.GetBytes("Task Id,Task name,Task Type,Planned Start,Planned End,Actual Start,Actual End,Planned Cost,ActualCost,Attached Set,Progress\r\n"
+                + "A1,Groundworks,Construct,2026-09-01 00:00:00,2026-09-15 00:00:00,,,,,,\r\n"),
             _ => Encoding.UTF8.GetBytes("\"Task ID\",\"Task Name\",Task Type,Planned Start,Planned End,Actual Start,Actual End,Planned Cost,ActualCost,Attached Set,Progress\r\n"
                 + "A1,Groundworks,Construct,2026-09-01 00:00:00,2026-09-15 00:00:00,,,,,,\r\n"),
         };

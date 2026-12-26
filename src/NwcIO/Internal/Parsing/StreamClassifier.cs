@@ -25,7 +25,8 @@ internal static class StreamClassifier
             stream.Kind = stream.VerifiedPrefixKind ?? Classify(await stream.GetDataAsync().ConfigureAwait(false));
         }
 
-        // Post-pass: TOC catalogs preceding geometry chunks in Section 0
+        // Post-pass: TOC catalogs preceding geometry chunks in Section 0. A chunk it lists is geometry even when it
+        // starts with the TimeLiner tag, as a mesh record split before triangle indices 100, 106 can.
         var toc = streams.FirstOrDefault(s => s.Kind == NwcStreamKind.Toc);
         if (toc is not null && toc.DecompressedLength >= 8)
         {
@@ -33,7 +34,7 @@ internal static class StreamClassifier
             int start = Math.Max(0, toc.Index - chunkCount);
             for (int i = start; i < toc.Index; i++)
             {
-                if (streams[i].SectionIndex == toc.SectionIndex && streams[i].Kind == NwcStreamKind.Unknown)
+                if (streams[i].SectionIndex == toc.SectionIndex && streams[i].Kind is NwcStreamKind.Unknown or NwcStreamKind.TimeLiner)
                 {
                     streams[i].Kind = NwcStreamKind.Geometry;
                 }
@@ -63,15 +64,16 @@ internal static class StreamClassifier
         // A 4D TimeLiner frame [100][106][count][length] comes ahead of the text heuristics below, since the
         // schedule's XML can name an LcRevit class, and goes to the parser even when damaged, so that it is reported.
         // A TOC with 100 records in 106 chunks and a GUID table of 106 entries start with the same two words: when the
-        // stream also has that shape, it is a schedule only if it is a whole, readable frame, and otherwise keeps the
-        // checks below.
+        // stream also has that shape, it is a schedule when it is a whole frame (its declared length is the rest of
+        // the stream) whose payload opens with an XML declaration, damaged or not, or a whole frame that reads; otherwise
+        // it keeps the checks below.
         if (ReadInt32(data, 0) == 100 && ReadInt32(data, 4) == 106)
         {
             bool? sharesShape = HasTocOrGuidTableShape(data, length);
             if (sharesShape is null) return null;
             if (sharesShape == false) return NwcStreamKind.TimeLiner;
             if (data.Length < length) return null;
-            if (IsWholeReadableTimeLinerFrame(data[..length])) return NwcStreamKind.TimeLiner;
+            if (IsWholeTimeLinerFrame(data[..length])) return NwcStreamKind.TimeLiner;
         }
 
         // Scene tree / property records: starts with [100][86] or contains a node class signature.
@@ -247,10 +249,22 @@ internal static class StreamClassifier
         return (length - 8) % 16 == 0 && (length - 8) / 16 == 106;
     }
 
-    // As the writer frames a schedule: the declared length is exactly the rest of the stream and the payload reads.
-    private static bool IsWholeReadableTimeLinerFrame(ReadOnlySpan<byte> data) =>
-        data.Length >= 16 && ReadInt32(data, 12) == data.Length - 16 &&
-        TimeLinerParser.Parse(data.ToArray(), out var failure) is not null && failure is null;
+    // As the writer frames a schedule: the declared length is exactly the rest of the stream, and the payload opens
+    // with an XML declaration (so a damaged schedule is still found and reported) or reads as a schedule.
+    private static bool IsWholeTimeLinerFrame(ReadOnlySpan<byte> data)
+    {
+        if (data.Length < 16 || ReadInt32(data, 12) != data.Length - 16) return false;
+        ReadOnlySpan<byte> payload = data[16..];
+        if (payload.StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF])) payload = payload[3..];
+        if (payload.StartsWith("<?xml"u8) ||
+            payload.StartsWith((ReadOnlySpan<byte>)[0xFF, 0xFE, (byte)'<', 0, (byte)'?', 0, (byte)'x', 0]) ||
+            payload.StartsWith((ReadOnlySpan<byte>)[0xFE, 0xFF, 0, (byte)'<', 0, (byte)'?', 0, (byte)'x']))
+        {
+            return true;
+        }
+
+        return TimeLinerParser.Parse(data.ToArray(), out var failure) is not null && failure is null;
+    }
 
     private static int ReadInt32(ReadOnlySpan<byte> data, int offset) =>
         offset + 4 <= data.Length ? BinaryPrimitives.ReadInt32LittleEndian(data[offset..]) : 0;
