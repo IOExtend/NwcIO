@@ -41,20 +41,24 @@ internal static class StreamClassifier
         }
     }
 
-    /// <summary>The catalog of a container's geometry records, read for the streams that ask about it, at most once.</summary>
+    /// <summary>The catalog of a container's geometry records, read for the streams that ask about it, at most once, with
+    /// each record's header read at most once too.</summary>
     internal sealed class GeometryRecords(IReadOnlyList<LcRawStream> streams)
     {
         private readonly LcRawStream? _toc = streams.FirstOrDefault(s => s.Kind == NwcStreamKind.Toc);
         private byte[]? _header;
         private byte[]? _catalog;
+        private long[]? _chunkStart;
+        private readonly Dictionary<long, bool> _opensWithGeometry = [];
 
         /// <summary>Whether the catalog puts this stream's set data inside a geometry record: the mesh reader's chunks (the
         /// streams before the catalog, by index), its record lengths, and a record that starts before the stream, reaches
-        /// past the bytes the set reader takes (a framed stream's declared XML, or the whole stream) and opens with a
-        /// geometry header. Such a stream may be the rest of a record whose mesh name reads as set XML, or a set stream that
-        /// a catalog miscounts; the bytes cannot tell which. A stream outside the mesh reader's chunks is told from the
-        /// catalog's first bytes, and the catalog is read whole once, for the first stream inside them.</summary>
-        internal async ValueTask<bool> ContainsAsync(int index)
+        /// past the bytes the set reader takes (a framed stream's declared XML, or the whole stream up to the white space
+        /// that may end it) and opens with a geometry header. Such a stream may be the rest of a record whose mesh name reads
+        /// as set XML, or a set stream that a catalog miscounts; the bytes cannot tell which. A stream outside the mesh
+        /// reader's chunks is told from the catalog's first bytes, and the catalog is read whole once, for the first stream
+        /// inside them.</summary>
+        internal async ValueTask<bool> ContainsAsync(int index, byte[] data)
         {
             if (_toc is null || _toc.DecompressedLength < 16) return false;
             _header ??= await _toc.GetRangeAsync(0, 8).ConfigureAwait(false);
@@ -70,41 +74,52 @@ internal static class StreamClassifier
             if (index <= first || index >= end) return false;
 
             _catalog ??= await _toc.GetDataAsync().ConfigureAwait(false);
-            return await InsideGeometryRecordAsync(streams, _catalog, records, chunks, first, end, index).ConfigureAwait(false);
+            int lengths = 8 + 4 * chunks;
+            if (lengths > _catalog.Length || records > (_catalog.Length - lengths) / 4) return false;
+            if (_chunkStart is null)
+            {
+                _chunkStart = new long[end - first + 1];
+                for (int c = first; c < end; c++) _chunkStart[c - first + 1] = _chunkStart[c - first] + streams[c].DecompressedLength;
+            }
+
+            long from = _chunkStart[index - first];
+            long to = from + SetDataLength(data);
+
+            // The record that holds the stream's first byte, as the mesh reader cuts the records
+            long position = 0, total = _chunkStart[^1];
+            for (int r = 0; r < records && position < total; r++)
+            {
+                long length = Math.Min(ReadInt32(_catalog, lengths + 4 * r), total - position);
+                if (length < 0) return false;
+                if (position + length > from)
+                {
+                    if (position >= from || position + length < to || length < 24) return false;
+                    if (!_opensWithGeometry.TryGetValue(position, out bool opens))
+                    {
+                        opens = await OpensWithGeometryHeaderAsync(streams, first, _chunkStart, position).ConfigureAwait(false);
+                        _opensWithGeometry[position] = opens;
+                    }
+
+                    return opens;
+                }
+
+                position += length;
+            }
+
+            return false;
         }
     }
 
-    private static async ValueTask<bool> InsideGeometryRecordAsync(
-        IReadOnlyList<LcRawStream> streams, byte[] catalog, int records, int chunks, int first, int end, int index)
+    // The bytes of a set stream the set reader takes: a framed stream's header and declared XML, or the whole stream but
+    // the white space after its document
+    private static long SetDataLength(byte[] data)
     {
-        int lengths = 8 + 4 * chunks;
-        if (lengths > catalog.Length || records > (catalog.Length - lengths) / 4) return false;
-        var chunkStart = new long[end - first + 1];
-        for (int c = first; c < end; c++) chunkStart[c - first + 1] = chunkStart[c - first] + streams[c].DecompressedLength;
-        long from = chunkStart[index - first], to = chunkStart[index - first + 1];
-
-        // The bytes the set reader takes: a framed stream's declared XML, or the whole stream
-        byte[] frame = await streams[index].GetRangeAsync(0, 16).ConfigureAwait(false);
-        if (frame.Length == 16 && ReadInt32(frame, 0) == 100 && ReadInt32(frame, 4) == 105 &&
-            ReadInt32(frame, 12) is > 0 and int xmlLength && xmlLength <= to - from - 16)
-            to = from + 16 + xmlLength;
-
-        // The record that holds the stream's first byte, as the mesh reader cuts the records
-        long position = 0, total = chunkStart[^1];
-        for (int r = 0; r < records && position < total; r++)
-        {
-            long length = Math.Min(ReadInt32(catalog, lengths + 4 * r), total - position);
-            if (length < 0) return false;
-            if (position + length > from)
-            {
-                if (position >= from || position + length < to || length < 24) return false;
-                return await OpensWithGeometryHeaderAsync(streams, first, chunkStart, position).ConfigureAwait(false);
-            }
-
-            position += length;
-        }
-
-        return false;
+        if (data.Length >= 16 && ReadInt32(data, 0) == 100 && ReadInt32(data, 4) == 105 &&
+            ReadInt32(data, 12) is > 0 and int xmlLength && xmlLength <= data.Length - 16)
+            return 16 + xmlLength;
+        int length = data.Length;
+        while (length > 0 && data[length - 1] is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n') length--;
+        return length;
     }
 
     // Whether the record at this offset of the chunks opens like the geometry records the mesh reader decodes; each
