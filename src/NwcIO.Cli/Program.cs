@@ -680,8 +680,9 @@ internal static class Program
             bool isNwl = !isDirectory && inputPath.EndsWith(".nwl", StringComparison.OrdinalIgnoreCase);
             if (isNwl || (!isDirectory && inputPath.EndsWith(".nwf.xml", StringComparison.OrdinalIgnoreCase)))
             {
-                // The list or manifest is read before any output is written, so an output naming it would replace it
-                string inputFull = Path.GetFullPath(inputPath);
+                // The list or manifest is read before any output is written, so an output naming it would replace it;
+                // paths are compared after verbatim prefixes are dropped and links and junctions are followed
+                string inputFull = CanonicalPath(inputPath);
                 var pathComparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
                 foreach (string? destination in new[]
                 {
@@ -692,7 +693,7 @@ internal static class Program
                 })
                 {
                     if (!string.IsNullOrEmpty(destination) && destination != "-" &&
-                        string.Equals(Path.GetFullPath(destination), inputFull, pathComparison))
+                        string.Equals(CanonicalPath(destination), inputFull, pathComparison))
                     {
                         @err.WriteLine($"Error: Output '{destination}' is the input '{inputPath}' and would replace it.");
                         return 1;
@@ -1880,6 +1881,43 @@ internal static class Program
         {
             @err.WriteLine($"Grouped clashes into {grps} groups using mode '{mode}'.");
         }
+    }
+
+    /// <summary>The path with verbatim or device prefixes dropped and every symbolic link or junction along it followed,
+    /// so two spellings of one directory entry compare equal. A distinct hard link stays a distinct entry.</summary>
+    internal static string CanonicalPath(string path, int depth = 0)
+    {
+        string full = Path.GetFullPath(path);
+        if (OperatingSystem.IsWindows())
+        {
+            if (full.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) full = @"\\" + full[8..];
+            else if (full.StartsWith(@"\\?\", StringComparison.Ordinal) || full.StartsWith(@"\\.\", StringComparison.Ordinal)) full = full[4..];
+            full = Path.GetFullPath(full);
+        }
+
+        if (depth > 8) return full;
+        string root = Path.GetPathRoot(full) ?? "";
+        string current = root;
+        var parts = full[root.Length..].Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < parts.Length; i++)
+        {
+            current = Path.Join(current, parts[i]);
+            try
+            {
+                FileSystemInfo info = Directory.Exists(current) ? new DirectoryInfo(current) : new FileInfo(current);
+                if (info.Exists && info.LinkTarget is not null && info.ResolveLinkTarget(returnFinalTarget: true) is { } target)
+                {
+                    // The target's own folders may be links too
+                    current = CanonicalPath(target.FullName, depth + 1);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A part that cannot be inspected is compared as it is spelled
+            }
+        }
+
+        return current;
     }
 
     private static void PrintDiagnostics(IReadOnlyList<NwcDiagnostic> diagnostics, TextWriter err)

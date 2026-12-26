@@ -48,34 +48,43 @@ public sealed partial class NwcAssembly
     {
         ArgumentNullException.ThrowIfNull(nwlPath);
         if (asynchronous) cancellationToken.ThrowIfCancellationRequested();
-        if (!File.Exists(nwlPath))
+
+        // One absolute path for the list, taken first, so the list that is read and the folder its entries are found in
+        // stay the same even if the working directory changes while it is read
+        string listPath = Path.GetFullPath(nwlPath);
+        if (!File.Exists(listPath))
         {
             throw new FileNotFoundException($"NWL file not found: {nwlPath}", nwlPath);
         }
 
         string text = asynchronous
-            ? await File.ReadAllTextAsync(nwlPath, Encoding.UTF8, cancellationToken).ConfigureAwait(false)
-            : File.ReadAllText(nwlPath, Encoding.UTF8);
+            ? await File.ReadAllTextAsync(listPath, Encoding.UTF8, cancellationToken).ConfigureAwait(false)
+            : File.ReadAllText(listPath, Encoding.UTF8);
         var references = ParseNwl(text);
 
-        var baseDir = Path.GetDirectoryName(Path.GetFullPath(nwlPath)) ?? ".";
+        var baseDir = Path.GetDirectoryName(listPath) ?? ".";
         var loadedDocs = new List<NwcDocument>();
         progress?.Report(new NwcProgress("load-models", 0, references.Count));
         var loaded = await LoadReferences(references, baseDir, loadedDocs, options, progress, 0, references.Count, asynchronous, cancellationToken,
             statedPathsOnly: true).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
 
         if (loadedDocs.Count == 0)
         {
-            throw new FileNotFoundException($"No .nwc or .nwd models listed in '{nwlPath}' could be loaded.", nwlPath);
+            // Say why each entry did not load, so a list whose only model was kept out by its cache explains itself
+            var reasons = loaded.Describe("NWL entry").Take(MaxReasonsInError).ToList();
+            string detail = reasons.Count == 0 ? "" : " " + string.Join(" ", reasons);
+            throw new FileNotFoundException($"No .nwc or .nwd models listed in '{nwlPath}' could be loaded.{detail}", nwlPath);
         }
 
-        cancellationToken.ThrowIfCancellationRequested();
         var assembly = Create(Path.GetFileNameWithoutExtension(nwlPath), loadedDocs);
         loaded.ApplyTo(assembly, "NWL entry");
         return assembly;
     }
 
     /// <summary>The entries of a .nwl list: one per line that is not blank, trimmed, with environment variables expanded.</summary>
+    private const int MaxReasonsInError = 10;
+
     internal static List<NwcXRef> ParseNwl(string text)
     {
         var references = new List<NwcXRef>();

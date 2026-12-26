@@ -358,27 +358,35 @@ public sealed partial class NwcAssembly
         {
             assembly.UnresolvedXRefs = Unresolved;
             assembly.SkippedXRefs = Skipped;
-            if (Unresolved.Count == 0 && Skipped.Count == 0 && StaleCaches.Count == 0 && MismatchedCaches.Count == 0) return;
+            var added = Diagnostics(kind).ToList();
+            if (added.Count == 0) return;
+            assembly.Diagnostics = [.. assembly.Diagnostics, .. added];
+        }
 
-            var diagnostics = assembly.Diagnostics.ToList();
-            diagnostics.AddRange(MismatchedCaches.Select(x => new NwcDiagnostic(
+        /// <summary>One sentence for each reference that did not load as it should, a skipped reference whose cache
+        /// mismatch already says why left out.</summary>
+        public IEnumerable<string> Describe(string kind) =>
+            Diagnostics(kind)
+                .Where(d => d.Code != "NwfSkippedXref" || !MismatchedCaches.Any(m => d.Message.EndsWith($"'{m.XRef.EffectivePath}'.", StringComparison.Ordinal)))
+                .Select(d => d.Message);
+
+        private IEnumerable<NwcDiagnostic> Diagnostics(string kind) =>
+            MismatchedCaches.Select(x => new NwcDiagnostic(
                 NwcDiagnosticSeverity.Warning,
                 "NwfCacheSourceMismatch",
-                $"{kind} '{x.XRef.EffectivePath}' was not read from '{x.Cache}', which was made from '{x.Source}'.")));
-            diagnostics.AddRange(StaleCaches.Select(x => new NwcDiagnostic(
+                $"{kind} '{x.XRef.EffectivePath}' was not read from '{x.Cache}', which was made from '{x.Source}'."))
+            .Concat(StaleCaches.Select(x => new NwcDiagnostic(
                 NwcDiagnosticSeverity.Warning,
                 "NwfCacheOlderThanSource",
-                $"{kind} '{x.XRef.EffectivePath}' was read from '{x.Cache}', which is older than '{x.Source}'.")));
-            diagnostics.AddRange(Unresolved.Select(x => new NwcDiagnostic(
+                $"{kind} '{x.XRef.EffectivePath}' was read from '{x.Cache}', which is older than '{x.Source}'.")))
+            .Concat(Unresolved.Select(x => new NwcDiagnostic(
                 NwcDiagnosticSeverity.Warning,
                 "NwfUnresolvedXref",
-                $"Unresolved {kind}: '{x.EffectivePath}'.")));
-            diagnostics.AddRange(Skipped.Select(x => new NwcDiagnostic(
+                $"Unresolved {kind}: '{x.EffectivePath}'.")))
+            .Concat(Skipped.Select(x => new NwcDiagnostic(
                 NwcDiagnosticSeverity.Warning,
                 "NwfSkippedXref",
                 $"Skipped unsupported {kind}: '{x.EffectivePath}'.")));
-            assembly.Diagnostics = diagnostics;
-        }
     }
 
     /// <summary>Loads each reference once, through the Navisworks cache of a native file where needed, reporting
@@ -409,6 +417,24 @@ public sealed partial class NwcAssembly
         return new LoadedReferences(loader.Unresolved, loader.Skipped, loader.StaleCaches, loader.MismatchedCaches);
     }
 
+
+    /// <summary>Where a list entry points: a fully qualified path as it stands, and any other path within the folder of
+    /// the list. A Windows path that is rooted but not fully qualified is anchored to that folder too, never to the
+    /// process's working directory: <c>\\models\\a.nwc</c> to the root of its drive, and <c>C:a.nwc</c> to the folder when
+    /// it is on drive C; null for a drive-relative path on another drive, which is reported as unresolved.</summary>
+    internal static string? StatedPath(string path, string baseDirectory)
+    {
+        if (Path.IsPathFullyQualified(path)) return path;
+        if (!Path.IsPathRooted(path)) return Path.Join(baseDirectory, path);
+
+        string baseRoot = Path.GetPathRoot(Path.GetFullPath(baseDirectory)) ?? "";
+        string root = Path.GetPathRoot(path) ?? "";
+        if (root.Length > 0 && (root[0] == '\\' || root[0] == '/'))
+            return Path.Join(baseRoot, path[root.Length..]);
+        bool sameDrive = root.Length >= 2 && baseRoot.Length >= 2 &&
+            char.ToUpperInvariant(root[0]) == char.ToUpperInvariant(baseRoot[0]) && baseRoot[1] == ':';
+        return sameDrive ? Path.Join(baseDirectory, path[root.Length..]) : null;
+    }
 
     private static bool IsModelPath(string path) =>
         path.EndsWith(".nwc", StringComparison.OrdinalIgnoreCase) ||
@@ -452,7 +478,7 @@ public sealed partial class NwcAssembly
         {
             if (!StatedPathsOnly) return xref.CandidatePaths(baseDirectory);
             string path = Path.DirectorySeparatorChar == '\\' ? xref.EffectivePath : xref.EffectivePath.Replace('\\', '/');
-            return [Path.IsPathRooted(path) ? path : Path.Join(baseDirectory, path)];
+            return StatedPath(path, baseDirectory) is { } stated ? [stated] : [];
         }
         public List<NwcXRef> Unresolved { get; } = [];
         public List<NwcXRef> Skipped { get; } = [];

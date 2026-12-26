@@ -1058,6 +1058,84 @@ public class CliArgumentValidationTests
         }
     }
 
+    [Theory]
+    [InlineData("link")]
+    [InlineData("verbatim")]
+    public void NwlInput_RefusesAnOutputThatIsTheListByAnotherSpelling(string spelling)
+    {
+        string dir = Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N"));
+        string real = Path.Join(dir, "real");
+        Directory.CreateDirectory(real);
+        try
+        {
+            WriteModel(Path.Join(real, "a.nwc"));
+            string list = Path.Join(real, "fed.nwl");
+            File.WriteAllText(list, "a.nwc\n");
+            byte[] before = File.ReadAllBytes(list);
+            string other;
+            if (spelling == "link")
+            {
+                string alias = Path.Join(dir, "alias");
+                try
+                {
+                    Directory.CreateSymbolicLink(alias, real);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    return; // this account may not create links
+                }
+
+                other = Path.Join(alias, "fed.nwl");
+            }
+            else
+            {
+                if (!OperatingSystem.IsWindows()) return;
+                other = @"\\?\" + list;
+            }
+
+            foreach (string[] args in new[] { new[] { list, other }, new[] { other, list }, new[] { list, "--scene", other } })
+            {
+                var (exit, _, err) = Run(args);
+                Assert.Equal(1, exit);
+                Assert.Contains("would replace it", err, StringComparison.Ordinal);
+                Assert.Equal(before, File.ReadAllBytes(list));
+            }
+
+            // A distinct destination beside the list is still written
+            var (ok, stdout, okErr) = Run([list, Path.Join(dir, "out.glb")]);
+            Assert.True(ok == 0, stdout + okErr);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void NwlInput_SaysWhyNoListedModelLoaded()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            // b.nwc records test.rvt, so it is no cache of b.rvt, and nothing else is listed
+            WriteModel(Path.Join(dir, "b.nwc"));
+            string list = Path.Join(dir, "fed.nwl");
+            File.WriteAllText(list, "b.rvt\n");
+
+            foreach (string[] args in new[] { new[] { list }, new[] { list, "--report" } })
+            {
+                var (exit, _, err) = Run(args);
+                Assert.Equal(2, exit);
+                Assert.Contains("which was made from 'test.rvt'", err, StringComparison.Ordinal);
+            }
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
     [Fact]
     public void NwlInput_ReadsAFolderNamedLikeAListAsAFolder()
     {
