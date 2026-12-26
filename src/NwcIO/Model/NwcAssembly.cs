@@ -403,7 +403,7 @@ public sealed partial class NwcAssembly
 
     /// <summary>The source file a cache records, when that file was last changed, if the header says, and the time of
     /// the cache file that was read.</summary>
-    private readonly record struct RecordedSource(string? Path, DateTime? TimestampUtc, DateTime FileTimeUtc = default);
+    private readonly record struct RecordedSource(string? Path, DateTime? TimestampUtc, DateTime FileTimeUtc = default, bool Complete = true);
 
     private enum CacheVerdict { Loaded, Rejected, NotAContainer }
 
@@ -512,6 +512,9 @@ public sealed partial class NwcAssembly
             string full = Path.GetFullPath(cache);
             if (_loadedPaths.Contains(full) && _recorded.TryGetValue(full, out var loaded))
             {
+                // A model an explicit link opened from a header that stops inside its source record names no source
+                // this link can be checked against: it stays in the assembly, and the lookup goes on past it
+                if (!loaded.Complete) return (CacheVerdict.NotAContainer, loaded);
                 return (ContradictsLink(loaded.Path, xref) ? CacheVerdict.Rejected : CacheVerdict.Loaded, loaded);
             }
 
@@ -528,8 +531,10 @@ public sealed partial class NwcAssembly
                 }).ConfigureAwait(false);
                 return (CacheVerdict.Loaded, _recorded[full]);
             }
-            catch (InvalidDataException) when (!sourceRead)
+            catch (Exception ex) when (!sourceRead && ex is InvalidDataException or IOException or UnauthorizedAccessException)
             {
+                // Also a file that is locked, unreadable or gone by the time it is opened: it is passed over like one
+                // that is no cache, while an error after its source was accepted still fails the open
                 return (CacheVerdict.NotAContainer, default);
             }
             catch (NwcSourceRejectedException rejected)
@@ -547,7 +552,8 @@ public sealed partial class NwcAssembly
             DateTime fileTime = File.GetLastWriteTimeUtc(path);
             var model = await OpenModel(path, readOptions, asynchronous, cancellationToken).ConfigureAwait(false);
             _loadedPaths.Add(full);
-            _recorded[full] = new RecordedSource(model.FileInfo.SourcePath, model.FileInfo.SourceTimestampUtc, fileTime);
+            _recorded[full] = new RecordedSource(model.FileInfo.SourcePath, model.FileInfo.SourceTimestampUtc, fileTime,
+                model.FileInfo.SourceRecordComplete);
             Documents.Add(model);
         }
     }
