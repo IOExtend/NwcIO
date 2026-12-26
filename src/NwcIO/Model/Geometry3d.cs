@@ -207,7 +207,16 @@ public readonly record struct BoundingBox3d(Vector3d Min, Vector3d Max)
     /// <summary>
     /// Tests for ray-AABB intersection using the fast slab method.
     /// </summary>
-    public bool IntersectsRay(Vector3d origin, Vector3d invDir, double maxDistance, out double tMin)
+    public bool IntersectsRay(Vector3d origin, Vector3d invDir, double maxDistance, out double tMin) =>
+        IsParallelToAnAxis(invDir)
+            ? IntersectsParallelRay(origin, invDir, maxDistance, out tMin)
+            : IntersectsObliqueRay(origin, invDir, maxDistance, out tMin);
+
+    /// <summary>
+    /// <see cref="IntersectsRay(Vector3d, Vector3d, double, out double)"/> for a ray with no infinite component of
+    /// <paramref name="invDir"/>: the plain slab test, with no parallel-axis case to handle.
+    /// </summary>
+    internal bool IntersectsObliqueRay(Vector3d origin, Vector3d invDir, double maxDistance, out double tMin)
     {
         if (IntersectsRay(origin, invDir, maxDistance, out double tNear, out double tFar))
         {
@@ -223,7 +232,13 @@ public readonly record struct BoundingBox3d(Vector3d Min, Vector3d Max)
     /// Like <see cref="IntersectsRay(Vector3d, Vector3d, double, out double)"/>, but <paramref name="tEntry"/> is the
     /// distance at which the ray enters the box: 0 when the origin is inside it, never the exit distance.
     /// </summary>
-    internal bool IntersectsRayEntry(Vector3d origin, Vector3d invDir, double maxDistance, out double tEntry)
+    internal bool IntersectsRayEntry(Vector3d origin, Vector3d invDir, double maxDistance, out double tEntry) =>
+        IsParallelToAnAxis(invDir)
+            ? IntersectsParallelRayEntry(origin, invDir, maxDistance, out tEntry)
+            : IntersectsObliqueRayEntry(origin, invDir, maxDistance, out tEntry);
+
+    /// <summary>The entry distance of <see cref="IntersectsObliqueRay(Vector3d, Vector3d, double, out double)"/>.</summary>
+    internal bool IntersectsObliqueRayEntry(Vector3d origin, Vector3d invDir, double maxDistance, out double tEntry)
     {
         if (IntersectsRay(origin, invDir, maxDistance, out double tNear, out _))
         {
@@ -233,6 +248,70 @@ public readonly record struct BoundingBox3d(Vector3d Min, Vector3d Max)
 
         tEntry = double.PositiveInfinity;
         return false;
+    }
+
+    /// <summary>True when the ray is parallel to an axis: <paramref name="invDir"/> has an infinite component.</summary>
+    internal static bool IsParallelToAnAxis(Vector3d invDir) =>
+        double.IsInfinity(invDir.X) || double.IsInfinity(invDir.Y) || double.IsInfinity(invDir.Z);
+
+    /// <summary>
+    /// Like <see cref="IntersectsRay(Vector3d, Vector3d, double, out double)"/>, for a ray parallel to an axis (an
+    /// infinite component of <paramref name="invDir"/>). The plain slab test gives 0 × ∞ = NaN there when the
+    /// origin lies on a face, and misses; this one keeps a parallel ray whose origin is in the slab, faces included.
+    /// Kept apart from the plain test so that oblique rays do no extra work.
+    /// </summary>
+    internal bool IntersectsParallelRay(Vector3d origin, Vector3d invDir, double maxDistance, out double tMin)
+    {
+        if (IntersectsParallelRay(origin, invDir, maxDistance, out double tNear, out double tFar))
+        {
+            tMin = tNear >= 0 ? tNear : tFar;
+            return true;
+        }
+
+        tMin = double.PositiveInfinity;
+        return false;
+    }
+
+    /// <summary>The entry distance of <see cref="IntersectsParallelRay(Vector3d, Vector3d, double, out double)"/>.</summary>
+    internal bool IntersectsParallelRayEntry(Vector3d origin, Vector3d invDir, double maxDistance, out double tEntry)
+    {
+        if (IntersectsParallelRay(origin, invDir, maxDistance, out double tNear, out _))
+        {
+            tEntry = Math.Max(tNear, 0);
+            return true;
+        }
+
+        tEntry = double.PositiveInfinity;
+        return false;
+    }
+
+    private bool IntersectsParallelRay(Vector3d origin, Vector3d invDir, double maxDistance, out double tNear, out double tFar)
+    {
+        tNear = double.NegativeInfinity;
+        tFar = double.PositiveInfinity;
+        if (!Slab(Min.X, Max.X, origin.X, invDir.X, ref tNear, ref tFar)
+            || !Slab(Min.Y, Max.Y, origin.Y, invDir.Y, ref tNear, ref tFar)
+            || !Slab(Min.Z, Max.Z, origin.Z, invDir.Z, ref tNear, ref tFar))
+        {
+            return false;
+        }
+
+        return tNear <= tFar && tFar >= 0 && tNear <= maxDistance;
+    }
+
+    /// <summary>
+    /// Narrows the ray's interval to one axis of the box. A ray parallel to the axis (an infinite inverse) stays in
+    /// the slab when its origin does, faces included.
+    /// </summary>
+    private static bool Slab(double min, double max, double origin, double inverse, ref double tNear, ref double tFar)
+    {
+        if (double.IsInfinity(inverse)) return origin >= min && origin <= max;
+
+        double t1 = (min - origin) * inverse;
+        double t2 = (max - origin) * inverse;
+        tNear = Math.Max(tNear, Math.Min(t1, t2));
+        tFar = Math.Min(tFar, Math.Max(t1, t2));
+        return true;
     }
 
     private bool IntersectsRay(Vector3d origin, Vector3d invDir, double maxDistance, out double tNear, out double tFar)
