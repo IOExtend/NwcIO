@@ -233,6 +233,105 @@ public class SelectionSetTests
     }
 
     [Fact]
+    public void Open_TellsAGeometryChunkFromASetStreamByTheCatalogsRecordBoundaries()
+    {
+        static byte[] Words(params int[] words) => words.SelectMany(BitConverter.GetBytes).ToArray();
+        static byte[] Framed(string xml)
+        {
+            byte[] text = Encoding.UTF8.GetBytes(xml);
+            return [.. Words(100, 105, 1, text.Length), .. text];
+        }
+
+        var triangle = new NwcMesh { Id = 3, Vertices = [new(0, 0, 0), new(1, 0, 0), new(0, 1, 0)], Indices = [0, 1, 2] };
+        NwcIO.Internal.Container.NwcStreamSerializer.BuildGeometryAndTocStreams([triangle], out byte[] record, out _);
+
+        // A set stream that starts a record of its own, by a catalog of two chunks and two records, stays a set stream
+        foreach (int depth in new[] { 1, NwcXmlSetSerializer.MaxFolderDepth + 1 })
+        {
+            byte[] set = Framed(NestedFolders(depth));
+            byte[] catalog = Words(2, 2, record.Length, set.Length, record.Length, set.Length);
+            using var input = new MemoryStream(NwcContainerWriter.Write([record, set, catalog]));
+            var document = NwcDocument.Open(input);
+            Assert.Equal(3, Assert.Single(document.Meshes).Id);
+            if (depth == 1)
+            {
+                Assert.Single(document.SelectionSets);
+                using var saved = new MemoryStream();
+                document.Save(saved);
+                saved.Position = 0;
+                Assert.Single(NwcDocument.Open(saved).SelectionSets);
+            }
+            else
+            {
+                Assert.Single(document.Diagnostics, d => d.Code == "selection-sets-unreadable");
+            }
+        }
+
+        // A record split after 16 bytes and again at its XML name: no chunk after the first starts a record, so both
+        // continue the geometry, though the first is too short to be taken for a geometry header
+        string name = NestedFolders(NwcXmlSetSerializer.MaxFolderDepth + 1);
+        name += new string(' ', (4 - Encoding.UTF8.GetByteCount(name) % 4) % 4);
+        var named = new NwcMesh { Id = 7, Name = name, Vertices = [new(0, 0, 0), new(1, 0, 0), new(0, 1, 0)], Indices = [0, 1, 2] };
+        NwcIO.Internal.Container.NwcStreamSerializer.BuildGeometryAndTocStreams([named], out byte[] namedRecord, out _);
+        int at = namedRecord.AsSpan().IndexOf(Encoding.UTF8.GetBytes("<exchange>"));
+        byte[][] chunks = [namedRecord[..16], namedRecord[16..at], namedRecord[at..]];
+        byte[] splitCatalog = Words([1, 3, .. chunks.Select(c => c.Length), namedRecord.Length]);
+        using (var input = new MemoryStream(NwcContainerWriter.Write([.. chunks, splitCatalog])))
+        {
+            var document = NwcDocument.Open(input, new NwcReaderOptions { Strict = true });
+            var read = Assert.Single(document.Meshes);
+            Assert.Equal(7, read.Id);
+            Assert.Equal([0, 1, 2], read.Indices);
+        }
+    }
+
+    [Fact]
+    public void Classify_KeepsAGuidTableWhoseFramedPayloadOnlyStartsLikeSetXml()
+    {
+        static byte[] Words(params int[] words) => words.SelectMany(BitConverter.GetBytes).ToArray();
+        int length = 8 + 105 * 16;
+        byte[] start = Encoding.ASCII.GetBytes("<exchange><selectionsets/>");
+
+        // [100][105] also opens a GUID table of 105 entries; its claimed payload is set-like text, then binary
+        byte[] guids = [.. Words(100, 105, 1, length - 16), .. start, .. Enumerable.Repeat((byte)0xFF, length - 16 - start.Length)];
+        Assert.Equal(NwcIO.Internal.Container.NwcStreamKind.Guids, NwcIO.Internal.Parsing.StreamClassifier.ClassifyPrefix(guids, guids.Length));
+        using (var input = new MemoryStream(NwcContainerWriter.Write([guids])))
+        {
+            var document = NwcDocument.Open(input, new NwcReaderOptions { Strict = true });
+            Assert.Equal(105, document.Guids.Count);
+            Assert.Empty(document.SelectionSets);
+        }
+
+        // Complete set XML of the same byte count is still a set stream
+        string xml = "<exchange><selectionsets><selectionset name=\"s\"/></selectionsets></exchange>";
+        xml += new string(' ', length - 16 - Encoding.UTF8.GetByteCount(xml));
+        byte[] sets = [.. Words(100, 105, 1, length - 16), .. Encoding.UTF8.GetBytes(xml)];
+        Assert.Equal(length, sets.Length);
+        Assert.Equal(NwcIO.Internal.Container.NwcStreamKind.SelectionSets, NwcIO.Internal.Parsing.StreamClassifier.ClassifyPrefix(sets, sets.Length));
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void Open_FindsSetXmlBehindACommentLongerThanAnySniff(bool framed, bool keepCatalog)
+    {
+        string Commented(int depth) => "<!--LcRevitExport " + new string('x', 70 * 1024) + "-->" + NestedFolders(depth);
+        NwcDocument Open(string xml, bool strict)
+        {
+            var options = new NwcReaderOptions { Strict = strict, KeepStreamCatalog = keepCatalog };
+            if (framed) return OpenFramedSets(xml, options);
+            using var file = new MemoryStream(NwcContainerWriter.Write([Encoding.UTF8.GetBytes(xml)]));
+            return NwcDocument.Open(file, options);
+        }
+
+        Assert.Single(Open(Commented(NwcXmlSetSerializer.MaxFolderDepth), strict: true).SelectionSets);
+        Assert.Single(Open(Commented(NwcXmlSetSerializer.MaxFolderDepth + 1), strict: false).Diagnostics, d => d.Code == "selection-sets-unreadable");
+        Assert.Throws<InvalidDataException>(() => Open(Commented(NwcXmlSetSerializer.MaxFolderDepth + 1), strict: true));
+    }
+
+    [Fact]
     public void ManifestRead_ChecksSetDepthWithoutReindentingTheSetTree()
     {
         static byte[] Manifest(int depth) =>

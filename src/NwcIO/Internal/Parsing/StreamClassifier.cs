@@ -29,22 +29,53 @@ internal static class StreamClassifier
         var toc = streams.FirstOrDefault(s => s.Kind == NwcStreamKind.Toc);
         if (toc is not null && toc.DecompressedLength >= 8)
         {
-            int chunkCount = ReadInt32(await toc.GetDataAsync().ConfigureAwait(false), 4);
+            byte[] catalog = await toc.GetDataAsync().ConfigureAwait(false);
+            int chunkCount = ReadInt32(catalog, 4);
             int start = Math.Max(0, toc.Index - chunkCount);
-            bool startsWithGeometry = streams[start].Kind == NwcStreamKind.Geometry;
+            var recordStarts = RecordStarts(catalog, toc.Index - chunkCount);
+            long offset = 0;
             for (int i = start; i < toc.Index; i++)
             {
-                // A later chunk of a geometry record can start like set XML, as a mesh name may. It is taken for geometry
-                // only when the catalog's first chunk opens with a geometry record header, so a set stream before a
-                // stream that only looks like a catalog stays a set stream
-                bool setIsGeometry = i > start && startsWithGeometry;
+                // A chunk that starts inside a record, by the catalog's chunk sizes and record lengths, continues that
+                // geometry record even when it reads like set XML, as a mesh name may; a chunk that starts a record is
+                // judged by its own bytes, so a set stream there stays a set stream
+                bool continuation = recordStarts is not null && i > start && !recordStarts.Contains(offset);
                 if (streams[i].SectionIndex == toc.SectionIndex &&
-                    (streams[i].Kind == NwcStreamKind.Unknown || (setIsGeometry && streams[i].Kind == NwcStreamKind.SelectionSets)))
+                    (streams[i].Kind == NwcStreamKind.Unknown || (continuation && streams[i].Kind == NwcStreamKind.SelectionSets)))
                 {
                     streams[i].Kind = NwcStreamKind.Geometry;
                 }
+
+                if (recordStarts is not null) offset += ReadInt32(catalog, 8 + 4 * (i - start));
             }
         }
+    }
+
+    /// <summary>Where each record starts in the catalog's chunks, from [recCount][chunkCount][chunk sizes][record lengths];
+    /// null when the catalog does not describe the streams before it, or its sizes are not all positive.</summary>
+    private static HashSet<long>? RecordStarts(byte[] catalog, int firstChunk)
+    {
+        if (firstChunk < 0 || catalog.Length < 8) return null;
+        long records = ReadInt32(catalog, 0);
+        long chunks = ReadInt32(catalog, 4);
+        if (records <= 0 || chunks <= 0 || 8 + 4 * (records + chunks) > catalog.Length) return null;
+        for (long c = 0; c < chunks; c++)
+        {
+            if (ReadInt32(catalog, (int)(8 + 4 * c)) <= 0) return null;
+        }
+
+        var starts = new HashSet<long>();
+        long position = 0;
+        for (long r = 0; r < records; r++)
+        {
+            starts.Add(position);
+            int recordLength = ReadInt32(catalog, (int)(8 + 4 * (chunks + r)));
+            if (recordLength <= 0) return null;
+            position += recordLength;
+        }
+
+        starts.Add(position);
+        return starts;
     }
 
     public static NwcStreamKind Classify(LcRawStream stream) => stream.VerifiedPrefixKind ?? Classify(stream.Data);
@@ -256,8 +287,10 @@ internal static class StreamClassifier
     }
 
     // Selection-set XML: [100][105][count][length] with a length the stream holds, or no frame, then within that payload
-    // an optional BOM and white space and a tag that starts with a name, and an XML reader must confirm a <selectionsets>
-    // root or a <selectionsets> child of the root. Null when a stored prefix ends before the reader can tell.
+    // an optional BOM and white space and a tag that starts with a name, and the whole payload must be well-formed XML
+    // with a <selectionsets> root or a <selectionsets> child of the root, as the set reader needs it. Null when a stored
+    // prefix ends before the payload does, so the whole stream decides; a stream of another kind whose start only looks
+    // like set XML, such as a GUID table or a chunk of a geometry record named like a tag, fails the parse.
     private static bool? SetXml(ReadOnlySpan<byte> data, int length)
     {
         int start = 0;
@@ -282,14 +315,11 @@ internal static class StreamClassifier
         if (text.Length < 2) return partial ? null : false;
         byte next = text[1];
         if (!(next is (byte)'?' or (byte)'!' or (byte)'_' || (next | 0x20) is >= (byte)'a' and <= (byte)'z')) return false;
+        if (partial) return null;
 
-        // The reader looks at most this far; what it cannot settle there is no set XML
-        const int ReadLimit = 64 * 1024;
-        bool cut = payload.Length > ReadLimit;
-        var slice = payload[..Math.Min(payload.Length, ReadLimit)];
         try
         {
-            using var input = new MemoryStream(slice.ToArray(), writable: false);
+            using var input = new MemoryStream(payload.ToArray(), writable: false);
             using var reader = System.Xml.XmlReader.Create(input, new System.Xml.XmlReaderSettings
             {
                 DtdProcessing = System.Xml.DtdProcessing.Prohibit,
@@ -298,29 +328,14 @@ internal static class StreamClassifier
                 IgnoreProcessingInstructions = true,
                 IgnoreWhitespace = true,
             });
-            if (reader.MoveToContent() != System.Xml.XmlNodeType.Element) return false;
-            if (reader.LocalName == "selectionsets") return true;
-            if (reader.IsEmptyElement) return false;
-            int depth = reader.Depth;
-            reader.Read();
-            while (reader.Depth > depth)
+            bool sets = false;
+            while (reader.Read())
             {
-                if (reader.NodeType == System.Xml.XmlNodeType.Element && reader.Depth == depth + 1)
-                {
-                    if (reader.LocalName == "selectionsets") return true;
-                    reader.Skip();
-                    continue;
-                }
-
-                if (!reader.Read()) break;
+                if (reader.NodeType == System.Xml.XmlNodeType.Element && reader.Depth <= 1 && reader.LocalName == "selectionsets")
+                    sets = true;
             }
 
-            return false;
-        }
-        catch (System.Xml.XmlException) when (partial && !cut)
-        {
-            // The stored prefix ended before the reader could tell; the whole stream decides
-            return null;
+            return sets;
         }
         catch (System.Xml.XmlException)
         {
