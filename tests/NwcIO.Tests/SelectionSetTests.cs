@@ -62,6 +62,41 @@ public class SelectionSetTests
         Assert.Empty(OpenFramedSets(NestedFolders(20_000)).SelectionSets);
     }
 
+    [Fact]
+    public void Open_ReportsSetFoldersNestedPastTheLimitInsteadOfDroppingThemQuietly()
+    {
+        // A shallow set beside a branch one level too deep: the stream's sets are not read, and the document says so
+        string tooDeep = NestedFolders(NwcXmlSetSerializer.MaxFolderDepth + 1)
+            .Replace("<selectionsets>", "<selectionsets><selectionset name=\"shallow\"/>", StringComparison.Ordinal);
+        var document = OpenFramedSets(tooDeep);
+        Assert.Empty(document.SelectionSets);
+        var diagnostic = Assert.Single(document.Diagnostics, d => d.Code == "selection-sets-unreadable");
+        Assert.Equal(NwcDiagnosticSeverity.Error, diagnostic.Severity);
+        Assert.Equal(0, diagnostic.StreamIndex);
+        Assert.Throws<InvalidDataException>(() => OpenFramedSets(tooDeep, new NwcReaderOptions { Strict = true }));
+
+        // Folders at the limit read as before, and a stream that is no set XML is still skipped quietly
+        var deepest = OpenFramedSets(NestedFolders(NwcXmlSetSerializer.MaxFolderDepth), new NwcReaderOptions { Strict = true });
+        Assert.Single(deepest.SelectionSets);
+        Assert.DoesNotContain(OpenFramedSets("<selectionsets><x").Diagnostics, d => d.Code == "selection-sets-unreadable");
+    }
+
+    [Fact]
+    public void ManifestRead_ChecksSetDepthWithoutReindentingTheSetTree()
+    {
+        static byte[] Manifest(int depth) =>
+            Encoding.UTF8.GetBytes("<NavisworksProject><Sets>" + NestedFolders(depth) + "</Sets></NavisworksProject>");
+
+        byte[] deep = Manifest(16_000);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Throws<InvalidDataException>(() => NwcIO.Model.Clash.NwcNwfManifest.Read(new MemoryStream(deep)));
+        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 200L * 1024 * 1024);
+
+        var shallow = NwcIO.Model.Clash.NwcNwfManifest.Read(new MemoryStream(Manifest(3)));
+        var folder = Assert.IsType<NwcSelectionSetFolder>(Assert.Single(shallow.Sets));
+        Assert.Equal("f", folder.Name);
+    }
+
     private static NwcSelectionSetFolder FolderChain(int depth)
     {
         var top = new NwcSelectionSetFolder("f");
@@ -236,7 +271,7 @@ public class SelectionSetTests
         }
     }
 
-    private static NwcDocument OpenFramedSets(string xml)
+    private static NwcDocument OpenFramedSets(string xml, NwcReaderOptions? options = null)
     {
         using var payload = new MemoryStream();
         using var writer = new BinaryWriter(payload);
@@ -247,7 +282,7 @@ public class SelectionSetTests
         writer.Write(text.Length);
         writer.Write(text);
         using var file = new MemoryStream(NwcContainerWriter.Write([payload.ToArray()]));
-        return NwcDocument.Open(file);
+        return NwcDocument.Open(file, options);
     }
 
     private static NwcDocument CreateSampleDocumentWithTree()

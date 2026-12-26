@@ -343,7 +343,16 @@ public sealed partial class NwcDocument
         {
             foreach (var s in container.Streams.Where(s => s.Kind == NwcStreamKind.SelectionSets))
             {
-                selectionSets.AddRange(SelectionSetParser.Parse(await s.LoadAsync().ConfigureAwait(false)));
+                selectionSets.AddRange(SelectionSetParser.Parse(await s.LoadAsync().ConfigureAwait(false), out string? failure));
+                if (failure is not null)
+                {
+                    // An error, so that a strict open rejects the file and a save does not drop the sets unnoticed
+                    diagnostics.Add(new NwcDiagnostic(
+                        NwcDiagnosticSeverity.Error,
+                        "selection-sets-unreadable",
+                        $"The selection sets of a stream were not read: {failure}",
+                        s.Index));
+                }
             }
         }
 
