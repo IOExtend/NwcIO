@@ -1691,6 +1691,159 @@ public class AssemblyTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task OpenNwl_SaysThatANativeEntryHasNoCacheBesideIt(bool asynchronous)
+    {
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            File.WriteAllBytes(Path.Join(dir, "B.rvt"), [1, 2, 3]);
+            CreateComponentModel("A.rvt", 1, offsetX: 0).Save(Path.Join(dir, "A.nwc"));
+            string nwl = Path.Join(dir, "project.nwl");
+            File.WriteAllText(nwl, "A.nwc\nB.rvt\n");
+
+            var assembly = asynchronous ? await NwcAssembly.OpenNwlAsync(nwl) : NwcAssembly.OpenNwl(nwl);
+            Assert.Single(assembly.Models);
+            Assert.Equal("B.rvt", Assert.Single(assembly.SkippedXRefs).EffectivePath);
+            var warning = Assert.Single(assembly.Diagnostics, d => d.Code == "NwfCacheMissing");
+            Assert.Contains($"'{Path.Join(dir, "B.nwc")}', which does not exist", warning.Message, StringComparison.Ordinal);
+
+            // With nothing else listed, the error says the same, not that the entry is unsupported
+            File.WriteAllText(nwl, "B.rvt\n");
+            var error = await Assert.ThrowsAsync<FileNotFoundException>(async () =>
+            {
+                if (asynchronous) await NwcAssembly.OpenNwlAsync(nwl);
+                else NwcAssembly.OpenNwl(nwl);
+            });
+            Assert.Contains("'B.rvt' was not read from", error.Message, StringComparison.Ordinal);
+            Assert.Contains("which does not exist beside the native file", error.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("Skipped unsupported NWL entry", error.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void OpenNwf_SaysThatANativeLinkHasNoCacheBesideIt()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-nwf-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            File.WriteAllBytes(Path.Join(dir, "B.rvt"), [1, 2, 3]);
+            CreateComponentModel("A.rvt", 1, offsetX: 0).Save(Path.Join(dir, "A.nwc"));
+            string nwf = Path.Join(dir, "project.nwf");
+            WriteNwfWithXRefs(nwf, Path.Join(dir, "A.nwc"), Path.Join(dir, "B.rvt"));
+
+            var assembly = NwcAssembly.OpenNwf(nwf);
+            Assert.Equal(Path.Join(dir, "A.nwc"), assembly.Models[^1].GetLoadedPath());
+            Assert.Single(assembly.SkippedXRefs);
+            Assert.Single(assembly.Diagnostics, d => d.Code == "NwfCacheMissing");
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OpenNwl_LoadsAComponentStatedByTwoSpellingsOnce(bool asynchronous)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string model = Path.Join(dir, "A.nwc");
+            CreateComponentModel("A.rvt", 1, offsetX: 0).Save(model);
+            string nwl = Path.Join(dir, "project.nwl");
+            File.WriteAllText(nwl, "A.nwc\n" + @"\\?\" + model + "\n");
+
+            var assembly = asynchronous ? await NwcAssembly.OpenNwlAsync(nwl) : NwcAssembly.OpenNwl(nwl);
+            Assert.Single(assembly.Models);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void LoadKey_ReadsAVerbatimDriveOrSharePathAsThatPath()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string model = Path.Join(Path.GetTempPath(), "nwcio-key", "A.nwc");
+        Assert.Equal(Path.GetFullPath(model), NwcAssembly.LoadKey(@"\\?\" + model));
+        Assert.Equal(Path.GetFullPath(model), NwcAssembly.LoadKey(@"\\.\" + model));
+        Assert.Equal(@"\\server\share\A.nwc", NwcAssembly.LoadKey(@"\\?\UNC\server\share\A.nwc"));
+        // A volume's own name is already fully qualified and keeps its namespace
+        const string volume = @"\\?\Volume{00000000-0000-0000-0000-000000000000}\A.nwc";
+        Assert.Equal(volume, NwcAssembly.LoadKey(volume));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OpenNwl_ReadsADriveRelativeNativeEntryThroughTheCacheItsNameRecords(bool asynchronous)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            CreateComponentModel("model.rvt", 1, offsetX: 0).Save(Path.Join(dir, "model.nwc"));
+            string drive = Path.GetPathRoot(Path.GetFullPath(dir))![..2];
+            string nwl = Path.Join(dir, "project.nwl");
+            File.WriteAllText(nwl, drive + "model.rvt\n");
+
+            var assembly = asynchronous ? await NwcAssembly.OpenNwlAsync(nwl) : NwcAssembly.OpenNwl(nwl);
+            Assert.Single(assembly.Models);
+            Assert.DoesNotContain(assembly.Diagnostics, d => d.Code == "NwfCacheSourceMismatch");
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OpenNwl_ReadsADriveRelativeEntryOfAListStatedVerbatim(bool asynchronous)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            CreateComponentModel("A.rvt", 1, offsetX: 0).Save(Path.Join(dir, "A.nwc"));
+            string drive = Path.GetPathRoot(Path.GetFullPath(dir))![..2];
+            string nwl = Path.Join(dir, "project.nwl");
+            File.WriteAllText(nwl, drive + "A.nwc\n");
+
+            foreach (string listPath in new[] { nwl, @"\\?\" + Path.GetFullPath(nwl) })
+            {
+                var assembly = asynchronous ? await NwcAssembly.OpenNwlAsync(listPath) : NwcAssembly.OpenNwl(listPath);
+                Assert.Single(assembly.Models);
+                Assert.Empty(assembly.UnresolvedXRefs);
+            }
+
+            string verbatimDir = @"\\?\" + Path.GetFullPath(dir);
+            Assert.Equal(Path.Join(verbatimDir, "A.nwc"), NwcAssembly.StatedPath(drive + "A.nwc", verbatimDir));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task OpenNwl_ReportsCancellationAtTheLastEntryBeforeAnEmptyResult(bool asynchronous)
     {
         string dir = Path.Join(Path.GetTempPath(), "nwcio-nwl-" + Guid.NewGuid().ToString("N"));

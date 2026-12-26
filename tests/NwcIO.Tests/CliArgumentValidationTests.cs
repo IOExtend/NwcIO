@@ -1111,6 +1111,123 @@ public class CliArgumentValidationTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void NwlInput_RefusesADefaultOutputThatLinksToTheList(bool linked)
+    {
+        string dir = Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            WriteModel(Path.Join(dir, "a.nwc"));
+            string list = Path.Join(dir, "fed.nwl");
+            File.WriteAllText(list, "a.nwc\n");
+            byte[] before = File.ReadAllBytes(list);
+            string defaultGlb = Path.Join(dir, "fed.glb");
+            if (linked)
+            {
+                try
+                {
+                    File.CreateSymbolicLink(defaultGlb, list);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    return; // this account may not create links
+                }
+            }
+
+            var (exit, stdout, err) = Run([list]);
+            if (linked)
+            {
+                Assert.Equal(1, exit);
+                Assert.Contains("would replace it", err, StringComparison.Ordinal);
+                Assert.Equal(before, File.ReadAllBytes(list));
+            }
+            else
+            {
+                // A default beside the list that is a file of its own is written as before
+                Assert.True(exit == 0, stdout + err);
+                Assert.True(new FileInfo(defaultGlb).Length > 0);
+                Assert.Equal(before, File.ReadAllBytes(list));
+            }
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void NwlInput_RefusesAnOutputThatNamesTheListThroughItsVolume()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string dir = Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            WriteModel(Path.Join(dir, "a.nwc"));
+            string list = Path.GetFullPath(Path.Join(dir, "fed.nwl"));
+            File.WriteAllText(list, "a.nwc\n");
+            byte[] before = File.ReadAllBytes(list);
+            string volume = NwcIO.Cli.Program.CanonicalPath(list);
+            Assert.StartsWith(@"\\?\Volume{", volume, StringComparison.OrdinalIgnoreCase);
+            Assert.True(File.Exists(volume)); // the volume spelling names the very file
+
+            foreach (string[] args in new[] { new[] { list, volume }, new[] { volume, list }, new[] { list, "--scene", volume } })
+            {
+                var (exit, _, err) = Run(args);
+                Assert.Equal(1, exit);
+                Assert.Contains("would replace it", err, StringComparison.Ordinal);
+                Assert.Equal(before, File.ReadAllBytes(list));
+            }
+
+            Assert.Equal(volume, NwcIO.Cli.Program.CanonicalPath(@"\\?\" + list), StringComparer.OrdinalIgnoreCase);
+            Assert.Equal(volume, NwcIO.Cli.Program.CanonicalPath(volume), StringComparer.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void NwlInput_SaysThatANativeEntryHasNoCacheBesideIt()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            WriteModel(Path.Join(dir, "a.nwc"));
+            File.WriteAllBytes(Path.Join(dir, "b.rvt"), [1, 2, 3]);
+            string list = Path.Join(dir, "fed.nwl");
+            File.WriteAllText(list, "a.nwc\nb.rvt\n");
+
+            foreach (string[] args in new[] { new[] { list, Path.Join(dir, "out.glb") }, new[] { list, Path.Join(dir, "out.glb"), "--report" } })
+            {
+                var (exit, stdout, err) = Run(args);
+                Assert.True(exit == 0, stdout + err);
+                Assert.Contains("'b.rvt' was not read from", err, StringComparison.Ordinal);
+                Assert.Contains("which does not exist beside the native file", err, StringComparison.Ordinal);
+                Assert.DoesNotContain("skipped unsupported reference (not .nwc/.nwd): 'b.rvt'", err, StringComparison.Ordinal);
+            }
+
+            // With nothing else listed, the error gives that reason too, with and without the report
+            File.WriteAllText(list, "b.rvt\n");
+            foreach (string[] args in new[] { new[] { list }, new[] { list, "--report" } })
+            {
+                var (exit, _, err) = Run(args);
+                Assert.Equal(2, exit);
+                Assert.Contains("which does not exist beside the native file", err, StringComparison.Ordinal);
+                Assert.DoesNotContain("Skipped unsupported NWL entry", err, StringComparison.Ordinal);
+            }
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
     [Fact]
     public void NwlInput_SaysWhyNoListedModelLoaded()
     {

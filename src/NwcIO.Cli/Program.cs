@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using NwcIO;
 using NwcIO.Model;
 using NwcIO.Model.Spatial;
@@ -681,7 +682,10 @@ internal static class Program
             if (isNwl || (!isDirectory && inputPath.EndsWith(".nwf.xml", StringComparison.OrdinalIgnoreCase)))
             {
                 // The list or manifest is read before any output is written, so an output naming it would replace it;
-                // paths are compared after verbatim prefixes are dropped and links and junctions are followed
+                // paths are compared after verbatim prefixes are dropped and links and junctions are followed. The
+                // default GLB beside the input is named first, so it is checked like an explicit destination
+                if (string.IsNullOrEmpty(explicitScenePath))
+                    outputPath ??= inputPath[..^(isNwl ? ".nwl" : ".nwf.xml").Length] + ".glb";
                 string inputFull = CanonicalPath(inputPath);
                 var pathComparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
                 foreach (string? destination in new[]
@@ -703,8 +707,6 @@ internal static class Program
                 var manifestAssembly = isNwl
                     ? NwcAssembly.OpenNwl(inputPath, readerOptions)
                     : NwcAssembly.OpenManifest(inputPath, readerOptions);
-                if (string.IsNullOrEmpty(explicitScenePath))
-                    outputPath ??= inputPath[..^(isNwl ? ".nwl" : ".nwf.xml").Length] + ".glb";
                 if (!printReport)
                 {
                     // The report prints these itself; without it a missing model would be silent. A cache that was
@@ -1690,6 +1692,9 @@ internal static class Program
             }
             foreach (var xref in assembly.SkippedXRefs)
             {
+                // A reference whose cache says why it was left out is listed with that reason under the diagnostics
+                if (assembly.Diagnostics.Any(d => d.Code.StartsWith("NwfCache", StringComparison.Ordinal) &&
+                    d.Message.Contains($"'{xref.EffectivePath}' was not read from", StringComparison.Ordinal))) continue;
                 @err.WriteLine($"Warning: skipped unsupported reference (not .nwc/.nwd): '{xref.EffectivePath}'");
             }
             if (clashes is not null)
@@ -1883,17 +1888,14 @@ internal static class Program
         }
     }
 
-    /// <summary>The path with verbatim or device prefixes dropped and every symbolic link or junction along it followed,
-    /// so two spellings of one directory entry compare equal. A distinct hard link stays a distinct entry.</summary>
+    /// <summary>The path with every symbolic link or junction along it followed, so two spellings of one directory entry
+    /// compare equal. On Windows a verbatim or device spelling of a drive or share path is read as that path, a volume
+    /// path keeps its namespace, and a path on a drive is spelled through the volume the drive names, so a drive letter
+    /// and the volume's own name compare equal too. A distinct hard link stays a distinct entry.</summary>
     internal static string CanonicalPath(string path, int depth = 0)
     {
         string full = Path.GetFullPath(path);
-        if (OperatingSystem.IsWindows())
-        {
-            if (full.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) full = @"\\" + full[8..];
-            else if (full.StartsWith(@"\\?\", StringComparison.Ordinal) || full.StartsWith(@"\\.\", StringComparison.Ordinal)) full = full[4..];
-            full = Path.GetFullPath(full);
-        }
+        if (OperatingSystem.IsWindows()) full = WithoutDevicePrefix(full);
 
         if (depth > 8) return full;
         string root = Path.GetPathRoot(full) ?? "";
@@ -1917,8 +1919,35 @@ internal static class Program
             }
         }
 
+        if (OperatingSystem.IsWindows() && current.Length >= 3 && char.IsAsciiLetter(current[0]) && current[1] == ':' && current[2] == '\\')
+        {
+            char[] volume = new char[64];
+            if (GetVolumeNameForVolumeMountPoint(current[..3], volume, volume.Length))
+            {
+                string name = new string(volume).TrimEnd('\0');
+                if (name.EndsWith('\\')) current = name + current[3..];
+            }
+        }
+
         return current;
     }
+
+    /// <summary>A verbatim or device spelling of a drive path (<c>\\?\C:\</c>) or of a share (<c>\\?\UNC\</c>) as the
+    /// ordinary path; any other device path, such as a volume's own name, is already fully qualified and is kept, in
+    /// the verbatim form.</summary>
+    internal static string WithoutDevicePrefix(string full)
+    {
+        if (!full.StartsWith(@"\\?\", StringComparison.Ordinal) && !full.StartsWith(@"\\.\", StringComparison.Ordinal)) return full;
+        string rest = full[4..];
+        if (rest.StartsWith(@"UNC\", StringComparison.OrdinalIgnoreCase)) return Path.GetFullPath(@"\\" + rest[4..]);
+        if (rest.Length >= 2 && char.IsAsciiLetter(rest[0]) && rest[1] == ':') return Path.GetFullPath(rest);
+        return @"\\?\" + rest;
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "GetVolumeNameForVolumeMountPointW", CharSet = CharSet.Unicode, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetVolumeNameForVolumeMountPoint(string mountPoint, [Out] char[] volumeName, int length);
 
     private static void PrintDiagnostics(IReadOnlyList<NwcDiagnostic> diagnostics, TextWriter err)
     {
