@@ -16,22 +16,32 @@ public static class NwcXmlSetSerializer
     /// <summary>
     /// Serializes a collection of selection set items (including folders and search sets) to a Navisworks XML file.
     /// </summary>
+    /// <exception cref="ArgumentException">Folders nest deeper than 256 levels; the file is not created.</exception>
     public static void Save(IEnumerable<NwcSetItem> sets, string filePath)
     {
         ArgumentNullException.ThrowIfNull(sets);
         ArgumentNullException.ThrowIfNull(filePath);
+        var doc = BuildDocument(sets);
 
         using var fs = File.Create(filePath);
-        Write(sets, fs);
+        SaveDocument(doc, fs);
     }
 
     /// <summary>
     /// Serializes a collection of selection set items to an XML stream.
     /// </summary>
+    /// <exception cref="ArgumentException">Folders nest deeper than 256 levels, which <see cref="Read"/> rejects; nothing is written.</exception>
     public static void Write(IEnumerable<NwcSetItem> sets, Stream stream)
     {
         ArgumentNullException.ThrowIfNull(sets);
         ArgumentNullException.ThrowIfNull(stream);
+        SaveDocument(BuildDocument(sets), stream);
+    }
+
+    /// <summary>Enumerates <paramref name="sets"/> once and builds the exchange document in memory, checking the folder
+    /// depth, before anything is written.</summary>
+    private static XDocument BuildDocument(IEnumerable<NwcSetItem> sets)
+    {
 
         var root = new XElement("exchange",
             new XAttribute(XNamespace.Xmlns + "xsi", "http://www.w3.org/2001/XMLSchema-instance"),
@@ -40,12 +50,18 @@ public static class NwcXmlSetSerializer
         var selectionsets = new XElement("selectionsets");
         root.Add(selectionsets);
 
+        // Serialize each item before the next is requested: a single-pass source may reuse one item. The folder depth
+        // is checked as the tree is built, before the stream or a file is touched.
         foreach (var item in sets)
         {
-            selectionsets.Add(SerializeItem(item));
+            selectionsets.Add(SerializeItem(item, depth: 1, nameof(sets)));
         }
 
-        var doc = new XDocument(new XDeclaration("1.0", "UTF-8", null), root);
+        return new XDocument(new XDeclaration("1.0", "UTF-8", null), root);
+    }
+
+    private static void SaveDocument(XDocument doc, Stream stream)
+    {
         using var writer = new StreamWriter(stream, Encoding.UTF8, bufferSize: 4096, leaveOpen: true);
         doc.Save(writer);
     }
@@ -63,6 +79,8 @@ public static class NwcXmlSetSerializer
     /// <summary>
     /// Parses Navisworks Selection Sets XML from a stream.
     /// </summary>
+    /// <exception cref="System.Xml.XmlException">The stream is not well-formed XML.</exception>
+    /// <exception cref="InvalidDataException">Folders nest deeper than 256 levels.</exception>
     public static IReadOnlyList<NwcSetItem> Read(Stream stream)
     {
         ArgumentNullException.ThrowIfNull(stream);
@@ -73,7 +91,7 @@ public static class NwcXmlSetSerializer
         var list = new List<NwcSetItem>();
         foreach (var elem in setsContainer.Elements())
         {
-            var item = DeserializeItem(elem);
+            var item = DeserializeItem(elem, depth: 1);
             if (item is not null)
             {
                 list.Add(item);
@@ -83,10 +101,15 @@ public static class NwcXmlSetSerializer
         return list;
     }
 
-    private static XElement SerializeItem(NwcSetItem item)
+    // The reader rejects folders deeper than MaxFolderDepth, so the writer refuses them; checking here also bounds
+    // the recursion.
+    private static XElement SerializeItem(NwcSetItem item, int depth, string paramName)
     {
         if (item is NwcSelectionSetFolder folder)
         {
+            if (depth > MaxFolderDepth)
+                throw new ArgumentException($"Selection set folders nest deeper than {MaxFolderDepth} levels, which the reader rejects.", paramName);
+
             var folderElem = new XElement("viewfolder",
                 new XAttribute("name", folder.Name),
                 new XAttribute("guid", folder.SetGuid.ToString()));
@@ -98,7 +121,7 @@ public static class NwcXmlSetSerializer
 
             foreach (var child in folder.Children)
             {
-                folderElem.Add(SerializeItem(child));
+                folderElem.Add(SerializeItem(child, depth + 1, paramName));
             }
             return folderElem;
         }
@@ -184,8 +207,13 @@ public static class NwcXmlSetSerializer
         return element;
     }
 
-    private static NwcSetItem? DeserializeItem(XElement elem)
+    // Folders are read recursively, and so are the trees that hold them later; past this depth a file is rejected
+    // instead of overflowing the stack, which no caller could catch.
+    internal const int MaxFolderDepth = 256;
+
+    private static NwcSetItem? DeserializeItem(XElement elem, int depth)
     {
+
         string name = elem.Attribute("name")?.Value ?? string.Empty;
         string? guidStr = elem.Attribute("guid")?.Value;
         _ = Guid.TryParse(guidStr, out var guid);
@@ -194,6 +222,11 @@ public static class NwcXmlSetSerializer
 
         if (elem.Name.LocalName.Equals("viewfolder", StringComparison.OrdinalIgnoreCase))
         {
+            if (depth > MaxFolderDepth)
+            {
+                throw new InvalidDataException($"Selection set folders nest deeper than {MaxFolderDepth} levels.");
+            }
+
             var folder = new NwcSelectionSetFolder(name)
             {
                 SetGuid = guid != Guid.Empty ? guid : Guid.NewGuid(),
@@ -204,7 +237,7 @@ public static class NwcXmlSetSerializer
             {
                 if (child.Name.LocalName is "viewfolder" or "selectionset")
                 {
-                    var childItem = DeserializeItem(child);
+                    var childItem = DeserializeItem(child, depth + 1);
                     if (childItem is not null)
                     {
                         folder.Children.Add(childItem);
