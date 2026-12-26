@@ -454,11 +454,17 @@ public sealed partial class NwcAssembly
                     return;
                 }
 
-                var recorded = await CheckCacheAsync(cache, xref).ConfigureAwait(false);
-                if (ContradictsLink(recorded.Path, xref))
+                var (accepted, recorded) = await LoadIfMadeFromAsync(cache, xref).ConfigureAwait(false);
+                if (!accepted)
                 {
+                    // A native file stops the search, so its cache is the one that kept the link from loading.
+                    if (native)
+                    {
+                        rejected = (cache, recorded.Path!);
+                        break;
+                    }
+
                     rejected ??= (cache, recorded.Path!);
-                    if (native) break;
                     continue;
                 }
 
@@ -472,7 +478,6 @@ public sealed partial class NwcAssembly
                     if (stale) StaleCaches.Add((xref, cache, candidate));
                 }
 
-                await LoadOnceAsync(cache, check: null).ConfigureAwait(false);
                 return;
             }
 
@@ -487,22 +492,26 @@ public sealed partial class NwcAssembly
             }
         }
 
-        /// <summary>The source a cache records. A cache not read yet is opened with a header check, before its
-        /// geometry is decoded or handed to a placement callback, and appended when it was made from the link.</summary>
-        private async ValueTask<RecordedSource> CheckCacheAsync(string cache, NwcXRef xref)
+        /// <summary>Loads a cache found by name if the link's source check accepts it. A cache that is not loaded yet
+        /// is opened with this link's check every time, so its current header is checked before its geometry is
+        /// decoded or handed to a placement callback; only a model already loaded is judged from what it recorded.</summary>
+        private async ValueTask<(bool Accepted, RecordedSource Recorded)> LoadIfMadeFromAsync(string cache, NwcXRef xref)
         {
             string full = Path.GetFullPath(cache);
-            if (_recorded.TryGetValue(full, out var known)) return known;
+            if (_loadedPaths.Contains(full) && _recorded.TryGetValue(full, out var loaded))
+            {
+                return (!ContradictsLink(loaded.Path, xref), loaded);
+            }
+
             try
             {
                 await LoadOnceAsync(cache, path => !ContradictsLink(path, xref)).ConfigureAwait(false);
+                return (true, _recorded[full]);
             }
             catch (NwcSourceRejectedException rejected)
             {
-                _recorded[full] = new RecordedSource(rejected.SourcePath, rejected.SourceTimestampUtc);
+                return (false, new RecordedSource(rejected.SourcePath, rejected.SourceTimestampUtc));
             }
-
-            return _recorded[full];
         }
 
         // Load every accepted file once, whatever the stored path spelled like.

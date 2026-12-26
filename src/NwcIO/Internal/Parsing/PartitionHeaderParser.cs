@@ -15,10 +15,14 @@ internal static class PartitionHeaderParser
 {
     internal const string WriterUnitPrefix = "IOExtend.NwcWriter.LengthUnit/1:";
 
-    public static NwcFileInfo Parse(LcRawStream stream, bool readWriterUnit = false)
+    public static NwcFileInfo Parse(LcRawStream stream, bool readWriterUnit = false) => Parse(stream.Data, readWriterUnit, sourceOnly: false);
+
+    /// <summary>Reads only the source path and its timestamp, which come first in the header.</summary>
+    public static NwcFileInfo ParseSource(byte[] data) => Parse(data, readWriterUnit: false, sourceOnly: true);
+
+    private static NwcFileInfo Parse(byte[] data, bool readWriterUnit, bool sourceOnly)
     {
         var info = new NwcFileInfo();
-        var data = stream.Data;
         int pos = 8; // skip int64 marker
 
         string? path = null;
@@ -59,6 +63,11 @@ internal static class PartitionHeaderParser
         if (seconds is > 0 and <= 253402300799)
         {
             info.SourceTimestampUtc = DateTimeOffset.FromUnixTimeSeconds(seconds).UtcDateTime;
+        }
+
+        if (sourceOnly)
+        {
+            return info;
         }
 
         long sourceSize = BinaryPrimitives.ReadInt64LittleEndian(data.AsSpan(pos + 8));
