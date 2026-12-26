@@ -119,7 +119,10 @@ public sealed class NwcSpatialIndex
         double closestDist = maxDistance;
         RaycastHit? bestHit = null;
 
-        RaycastClosestRecursive(_root, origin, dir, invDir, ref closestDist, ref bestHit);
+        if (BoundingBox3d.IsParallelToAnAxis(invDir))
+            RaycastClosestRecursive<ParallelRayBoxTest>(_root, origin, dir, invDir, ref closestDist, ref bestHit);
+        else
+            RaycastClosestRecursive<ObliqueRayBoxTest>(_root, origin, dir, invDir, ref closestDist, ref bestHit);
 
         if (bestHit.HasValue)
         {
@@ -147,20 +150,51 @@ public sealed class NwcSpatialIndex
             Math.Abs(dir.Z) > 1e-12 ? 1.0 / dir.Z : (dir.Z >= 0 ? double.PositiveInfinity : double.NegativeInfinity));
 
         var hits = new List<RaycastHit>();
-        RaycastAllRecursive(_root, origin, dir, invDir, maxDistance, hits);
+        if (BoundingBox3d.IsParallelToAnAxis(invDir))
+            RaycastAllRecursive<ParallelRayBoxTest>(_root, origin, dir, invDir, maxDistance, hits);
+        else
+            RaycastAllRecursive<ObliqueRayBoxTest>(_root, origin, dir, invDir, maxDistance, hits);
         hits.Sort((a, b) => a.Distance.CompareTo(b.Distance));
         return hits;
     }
 
-    private void RaycastClosestRecursive(
+    // A ray parallel to an axis needs the box test that keeps origins on a face (the plain slab test gives 0 × ∞ = NaN
+    // there). The traversals are generic over the test so that oblique rays run the plain test with no extra branch.
+    private interface IRayBoxTest
+    {
+        bool Hits(BoundingBox3d box, Vector3d origin, Vector3d invDir, double maxDistance);
+
+        bool Enters(BoundingBox3d box, Vector3d origin, Vector3d invDir, double maxDistance, out double tEntry);
+    }
+
+    private readonly struct ObliqueRayBoxTest : IRayBoxTest
+    {
+        public bool Hits(BoundingBox3d box, Vector3d origin, Vector3d invDir, double maxDistance) =>
+            box.IntersectsObliqueRay(origin, invDir, maxDistance, out _);
+
+        public bool Enters(BoundingBox3d box, Vector3d origin, Vector3d invDir, double maxDistance, out double tEntry) =>
+            box.IntersectsObliqueRayEntry(origin, invDir, maxDistance, out tEntry);
+    }
+
+    private readonly struct ParallelRayBoxTest : IRayBoxTest
+    {
+        public bool Hits(BoundingBox3d box, Vector3d origin, Vector3d invDir, double maxDistance) =>
+            box.IntersectsParallelRay(origin, invDir, maxDistance, out _);
+
+        public bool Enters(BoundingBox3d box, Vector3d origin, Vector3d invDir, double maxDistance, out double tEntry) =>
+            box.IntersectsParallelRayEntry(origin, invDir, maxDistance, out tEntry);
+    }
+
+    private void RaycastClosestRecursive<TTest>(
         BvhNode node,
         Vector3d origin,
         Vector3d dir,
         Vector3d invDir,
         ref double closestDist,
         ref RaycastHit? bestHit)
+        where TTest : struct, IRayBoxTest
     {
-        if (!node.Bounds.IntersectsRayEntry(origin, invDir, closestDist, out double tNode) || tNode >= closestDist)
+        if (!default(TTest).Enters(node.Bounds, origin, invDir, closestDist, out double tNode) || tNode >= closestDist)
         {
             return;
         }
@@ -170,7 +204,7 @@ public sealed class NwcSpatialIndex
             for (int i = node.StartIndex; i < node.StartIndex + node.Count; i++)
             {
                 var entry = _entries[i];
-                if (!entry.Bounds.IntersectsRay(origin, invDir, closestDist, out _))
+                if (!default(TTest).Hits(entry.Bounds, origin, invDir, closestDist))
                 {
                     continue;
                 }
@@ -183,47 +217,48 @@ public sealed class NwcSpatialIndex
         // Branch node: test both children and visit the closer one first
         double distL = 0;
         double distR = 0;
-        bool hitL = node.Left is not null && node.Left.Bounds.IntersectsRayEntry(origin, invDir, closestDist, out distL);
-        bool hitR = node.Right is not null && node.Right.Bounds.IntersectsRayEntry(origin, invDir, closestDist, out distR);
+        bool hitL = node.Left is not null && default(TTest).Enters(node.Left.Bounds, origin, invDir, closestDist, out distL);
+        bool hitR = node.Right is not null && default(TTest).Enters(node.Right.Bounds, origin, invDir, closestDist, out distR);
 
         if (hitL && hitR)
         {
             if (distL <= distR)
             {
-                RaycastClosestRecursive(node.Left!, origin, dir, invDir, ref closestDist, ref bestHit);
+                RaycastClosestRecursive<TTest>(node.Left!, origin, dir, invDir, ref closestDist, ref bestHit);
                 if (distR < closestDist)
                 {
-                    RaycastClosestRecursive(node.Right!, origin, dir, invDir, ref closestDist, ref bestHit);
+                    RaycastClosestRecursive<TTest>(node.Right!, origin, dir, invDir, ref closestDist, ref bestHit);
                 }
             }
             else
             {
-                RaycastClosestRecursive(node.Right!, origin, dir, invDir, ref closestDist, ref bestHit);
+                RaycastClosestRecursive<TTest>(node.Right!, origin, dir, invDir, ref closestDist, ref bestHit);
                 if (distL < closestDist)
                 {
-                    RaycastClosestRecursive(node.Left!, origin, dir, invDir, ref closestDist, ref bestHit);
+                    RaycastClosestRecursive<TTest>(node.Left!, origin, dir, invDir, ref closestDist, ref bestHit);
                 }
             }
         }
         else if (hitL)
         {
-            RaycastClosestRecursive(node.Left!, origin, dir, invDir, ref closestDist, ref bestHit);
+            RaycastClosestRecursive<TTest>(node.Left!, origin, dir, invDir, ref closestDist, ref bestHit);
         }
         else if (hitR)
         {
-            RaycastClosestRecursive(node.Right!, origin, dir, invDir, ref closestDist, ref bestHit);
+            RaycastClosestRecursive<TTest>(node.Right!, origin, dir, invDir, ref closestDist, ref bestHit);
         }
     }
 
-    private void RaycastAllRecursive(
+    private void RaycastAllRecursive<TTest>(
         BvhNode node,
         Vector3d origin,
         Vector3d dir,
         Vector3d invDir,
         double maxDistance,
         List<RaycastHit> hits)
+        where TTest : struct, IRayBoxTest
     {
-        if (!node.Bounds.IntersectsRay(origin, invDir, maxDistance, out _))
+        if (!default(TTest).Hits(node.Bounds, origin, invDir, maxDistance))
         {
             return;
         }
@@ -233,7 +268,7 @@ public sealed class NwcSpatialIndex
             for (int i = node.StartIndex; i < node.StartIndex + node.Count; i++)
             {
                 var entry = _entries[i];
-                if (!entry.Bounds.IntersectsRay(origin, invDir, maxDistance, out _))
+                if (!default(TTest).Hits(entry.Bounds, origin, invDir, maxDistance))
                 {
                     continue;
                 }
@@ -243,8 +278,8 @@ public sealed class NwcSpatialIndex
             return;
         }
 
-        if (node.Left is not null) RaycastAllRecursive(node.Left, origin, dir, invDir, maxDistance, hits);
-        if (node.Right is not null) RaycastAllRecursive(node.Right, origin, dir, invDir, maxDistance, hits);
+        if (node.Left is not null) RaycastAllRecursive<TTest>(node.Left, origin, dir, invDir, maxDistance, hits);
+        if (node.Right is not null) RaycastAllRecursive<TTest>(node.Right, origin, dir, invDir, maxDistance, hits);
     }
 
     private static void TestMeshTriangles(
