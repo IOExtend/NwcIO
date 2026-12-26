@@ -159,7 +159,9 @@ internal static class MeshParser
                 break;
             }
 
+            int firstChunk = reader.NextByteChunk;
             var record = await reader.ReadAsync(rLen, cancellationToken).ConfigureAwait(false);
+            int lastChunk = reader.LastReadChunk;
             remaining -= rLen;
             if (rLen >= 24)
             {
@@ -193,6 +195,7 @@ internal static class MeshParser
                             AssignTransform(mesh, r, transforms, transformIndices);
 
                             meshes.Add(mesh);
+                            MarkGeometry(container.Streams, firstChunk, lastChunk);
                         }
                         else
                         {
@@ -208,6 +211,17 @@ internal static class MeshParser
         }
 
         return skippedRecords;
+    }
+
+    // A chunk that holds part of a decoded mesh record is geometry, whatever its first bytes looked like to the
+    // classifier: a record split before triangle indices 100, 106 or a name can start a chunk like a TimeLiner stream
+    private static void MarkGeometry(IReadOnlyList<LcRawStream> streams, int first, int last)
+    {
+        for (int i = Math.Max(0, first); i <= last && i < streams.Count; i++)
+        {
+            if (streams[i].Kind is NwcStreamKind.Unknown or NwcStreamKind.TimeLiner)
+                streams[i].Kind = NwcStreamKind.Geometry;
+        }
     }
 
     private static async ValueTask<int> ParseViaHeuristicScan(

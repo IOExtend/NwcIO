@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Text;
 using NwcIO.Internal.Container;
 using NwcIO.Model;
@@ -521,6 +522,63 @@ public class TimeLinerTests
 
         // with no schedule after it, the damage is still reported
         AssertReportedAndStrictThrows(chunk);
+    }
+
+    // A TOC-indexed mesh record split into two chunks at a byte offset, as a writer may split it
+    private static byte[][] SplitMesh(NwcMesh mesh, Func<byte[], int> splitAt)
+    {
+        NwcStreamSerializer.BuildGeometryAndTocStreams([mesh], out byte[] geom, out byte[] toc);
+        int at = splitAt(geom);
+        byte[] first = geom[..at];
+        byte[] second = geom[at..];
+        var catalog = new byte[toc.Length + 4];
+        BinaryPrimitives.WriteInt32LittleEndian(catalog, BinaryPrimitives.ReadInt32LittleEndian(toc));
+        BinaryPrimitives.WriteInt32LittleEndian(catalog.AsSpan(4), 2);
+        BinaryPrimitives.WriteInt32LittleEndian(catalog.AsSpan(8), first.Length);
+        BinaryPrimitives.WriteInt32LittleEndian(catalog.AsSpan(12), second.Length);
+        toc.AsSpan(12).CopyTo(catalog.AsSpan(16));
+        return [first, second, catalog];
+    }
+
+    private static NwcMesh Triangle(int vertices, int[] indices, int id, string name) => new()
+    {
+        Id = id,
+        Name = name,
+        Vertices = [.. Enumerable.Range(0, vertices).Select(i => new Vector3d(i, i % 7, i % 3))],
+        Indices = indices,
+    };
+
+    // A mesh name in the second chunk carries the CSV signature; the chunk is geometry, so a damaged schedule
+    // before it is still reported, and a real schedule after the TOC is still read
+    [Fact]
+    public void Open_DoesNotTakeAMeshChunkWithTheCsvSignatureForTheSchedule()
+    {
+        const string name = "Task ID,Task Name";
+        var parts = SplitMesh(Triangle(3, [0, 1, 2], 0, name), geom => geom.Length - 20);
+        Assert.StartsWith(name, Encoding.UTF8.GetString(parts[1]));
+        byte[] damaged = TimeLinerFrame("<timeliner><tasks"u8.ToArray(), 17);
+
+        var document = OpenStreams([damaged, .. parts]);
+        Assert.Single(document.Meshes);
+        AssertReportedAndStrictThrows([damaged, .. parts]);
+
+        byte[] xml = OneTaskXml();
+        var withSchedule = OpenStrict([damaged, .. parts, TimeLinerFrame(xml, xml.Length)]);
+        Assert.Equal("T1", Assert.Single(withSchedule.TimeLiner!.Tasks).Id);
+    }
+
+    // A record split before triangle indices 100, 106 starts its second chunk with the TimeLiner tag
+    [Fact]
+    public void Open_DoesNotReportAMeshChunkThatStartsWithTheTimeLinerTag()
+    {
+        var parts = SplitMesh(Triangle(107, [0, 100, 106], 1, "<Panel"), _ => 24 + 107 * 12 + 8 + 4);
+        Assert.Equal(100, BinaryPrimitives.ReadInt32LittleEndian(parts[1]));
+        Assert.Equal(106, BinaryPrimitives.ReadInt32LittleEndian(parts[1].AsSpan(4)));
+
+        var document = OpenStrict(parts);
+        Assert.Equal(107, Assert.Single(document.Meshes).Vertices.Count);
+        Assert.Null(document.TimeLiner);
+        Assert.DoesNotContain(document.Diagnostics, d => d.Code == "timeliner-unreadable");
     }
 
     private static NwcDocument OpenStrict(params byte[][] streams)
