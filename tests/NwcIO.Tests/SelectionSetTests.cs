@@ -220,15 +220,18 @@ public class SelectionSetTests
             var read = Assert.Single(document.Meshes);
             Assert.Equal(7, read.Id);
             Assert.Equal([0, 1, 2], read.Indices);
-            Assert.DoesNotContain(document.Diagnostics, d => d.Code == "selection-sets-unreadable");
+
+            // The chunk may be a set stream as well, so its depth is reported, as a warning
+            var warning = Assert.Single(document.Diagnostics, d => d.Code == "selection-sets-unreadable");
+            Assert.Equal(NwcDiagnosticSeverity.Warning, warning.Severity);
         }
 
-        // A real set stream after the catalog is still reported
+        // A real set stream after the catalog is still reported as an error
         foreach (bool readMeshes in new[] { true, false })
         {
             using var input = new MemoryStream(NwcContainerWriter.Write([head, tail, splitToc, tooDeep]));
             var document = NwcDocument.Open(input, new NwcReaderOptions { ReadMeshes = readMeshes });
-            Assert.Single(document.Diagnostics, d => d.Code == "selection-sets-unreadable");
+            Assert.Single(document.Diagnostics, d => d.Code == "selection-sets-unreadable" && d.Severity == NwcDiagnosticSeverity.Error);
         }
     }
 
@@ -329,6 +332,109 @@ public class SelectionSetTests
         Assert.Single(Open(Commented(NwcXmlSetSerializer.MaxFolderDepth), strict: true).SelectionSets);
         Assert.Single(Open(Commented(NwcXmlSetSerializer.MaxFolderDepth + 1), strict: false).Diagnostics, d => d.Code == "selection-sets-unreadable");
         Assert.Throws<InvalidDataException>(() => Open(Commented(NwcXmlSetSerializer.MaxFolderDepth + 1), strict: true));
+    }
+
+    [Fact]
+    public void Open_KeepsAGuidTableWithCompleteSetXmlInsideItsFirstBytes()
+    {
+        static byte[] Words(params int[] words) => words.SelectMany(BitConverter.GetBytes).ToArray();
+        int length = 8 + 105 * 16;
+        byte[] xml = Encoding.UTF8.GetBytes("<exchange><selectionsets><selectionset name=\"s\"/></selectionsets></exchange>");
+        byte[] guids = [.. Words(100, 105, 1, xml.Length), .. xml, .. Enumerable.Repeat((byte)0xA5, length - 16 - xml.Length)];
+
+        using var input = new MemoryStream(NwcContainerWriter.Write([guids]));
+        var document = NwcDocument.Open(input, new NwcReaderOptions { Strict = true });
+        Assert.Equal(105, document.Guids.Count);
+        Assert.Empty(document.SelectionSets);
+        using var saved = new MemoryStream();
+        document.Save(saved);
+        saved.Position = 0;
+        Assert.Equal(105, NwcDocument.Open(saved).Guids.Count);
+    }
+
+    [Fact]
+    public void Open_ReadsASetListedByACatalogThatDescribesNoGeometry()
+    {
+        static byte[] Words(params int[] words) => words.SelectMany(BitConverter.GetBytes).ToArray();
+        var triangle = new NwcMesh { Id = 3, Vertices = [new(0, 0, 0), new(1, 0, 0), new(0, 1, 0)], Indices = [0, 1, 2] };
+        NwcIO.Internal.Container.NwcStreamSerializer.BuildGeometryAndTocStreams([triangle], out byte[] record, out _);
+        foreach (int depth in new[] { 1, NwcXmlSetSerializer.MaxFolderDepth + 1 })
+        {
+            byte[] text = Encoding.UTF8.GetBytes(NestedFolders(depth));
+            byte[] set = [.. Words(100, 105, 1, text.Length), .. text];
+            int g = record.Length, n = set.Length;
+            byte[] catalog = Words(6, 2, g, n, g + 4, 4, 4, 4, 4, n - 20);
+            using var input = new MemoryStream(NwcContainerWriter.Write([record, set, catalog]));
+            var document = NwcDocument.Open(input);
+            Assert.Equal(3, Assert.Single(document.Meshes).Id);
+            if (depth == 1)
+            {
+                Assert.Single(document.SelectionSets);
+                using var saved = new MemoryStream();
+                document.Save(saved);
+                saved.Position = 0;
+                Assert.Single(NwcDocument.Open(saved).SelectionSets);
+            }
+            else
+            {
+                Assert.Single(document.Diagnostics, d => d.Code == "selection-sets-unreadable");
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("utf8-accented", true)]
+    [InlineData("utf8-accented", false)]
+    [InlineData("utf16", true)]
+    [InlineData("utf16", false)]
+    public void Open_ReportsDeepSetsInXmlOfAnyEncodingNamedAfterANodeClass(string encoding, bool framed)
+    {
+        string Xml(int depth)
+        {
+            string wrapper = encoding == "utf8-accented" ? "\u00C9change" : "exchange";
+            return "<" + wrapper + "><selectionsets><selectionset name=\"LcRevitExport\"/>" +
+                string.Concat(Enumerable.Repeat("<viewfolder name=\"f\">", depth)) + "<selectionset name=\"s\"/>" +
+                string.Concat(Enumerable.Repeat("</viewfolder>", depth)) + "</selectionsets></" + wrapper + ">";
+        }
+
+        byte[] Bytes(int depth) => encoding == "utf16"
+            ? [0xFF, 0xFE, .. Encoding.Unicode.GetBytes(Xml(depth))]
+            : Encoding.UTF8.GetBytes(Xml(depth));
+        NwcDocument Open(int depth, bool strict)
+        {
+            byte[] payload = Bytes(depth);
+            byte[] stream = framed
+                ? [.. BitConverter.GetBytes(100), .. BitConverter.GetBytes(105), .. BitConverter.GetBytes(1), .. BitConverter.GetBytes(payload.Length), .. payload]
+                : payload;
+            using var file = new MemoryStream(NwcContainerWriter.Write([stream]));
+            return NwcDocument.Open(file, new NwcReaderOptions { Strict = strict });
+        }
+
+        Assert.Equal(2, Open(NwcXmlSetSerializer.MaxFolderDepth, strict: true).SelectionSets.Count);
+        Assert.Single(Open(NwcXmlSetSerializer.MaxFolderDepth + 1, strict: false).Diagnostics, d => d.Code == "selection-sets-unreadable");
+        Assert.Throws<InvalidDataException>(() => Open(NwcXmlSetSerializer.MaxFolderDepth + 1, strict: true));
+    }
+
+    [Fact]
+    public void Open_DoesNotParseOrdinarySetXmlWhenSetsAreNotRead()
+    {
+        var builder = new NwcDocumentBuilder().SetFileInfo("Sets.rvt");
+        for (int i = 0; i < 25_000; i++) builder.AddSelectionSet(new NwcSelectionSet { Name = "s" + i });
+        byte[] file = builder.Build().ToByteArray();
+        var options = new NwcReaderOptions { KeepStreamCatalog = false, ReadSelectionSets = false };
+        long Measure()
+        {
+            using var input = new MemoryStream(file);
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            Assert.Empty(NwcDocument.Open(input, options).SelectionSets);
+            return GC.GetAllocatedBytesForCurrentThread() - before;
+        }
+
+        Measure();
+        long least = Enumerable.Range(0, 3).Min(_ => Measure());
+
+        // Inflating the set stream is all the work its bytes cost: no copy of it and no XML parse
+        Assert.True(least < 2L * file.Length + (1 << 20), $"{least} bytes allocated for a {file.Length}-byte file");
     }
 
     [Fact]
