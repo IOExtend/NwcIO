@@ -29,30 +29,37 @@ public sealed record NwcXRef(string OriginalPath, string RemappedPath)
     /// <returns>True when an existing file was found.</returns>
     public bool TryResolve(string? baseDirectory, out string resolvedPath)
     {
-        var path = EffectivePath;
-
-        if (!string.IsNullOrEmpty(baseDirectory) && !Path.IsPathRooted(path))
+        foreach (string candidate in CandidatePaths(baseDirectory))
         {
-            return TryResolveSuffixUnder(path, baseDirectory, out resolvedPath);
-        }
-
-        if (File.Exists(path))
-        {
-            resolvedPath = path;
-            return true;
-        }
-
-        if (!string.IsNullOrEmpty(baseDirectory) && TryResolveSuffixUnder(path, baseDirectory, out resolvedPath))
-        {
-            return true;
+            if (File.Exists(candidate))
+            {
+                resolvedPath = candidate;
+                return true;
+            }
         }
 
         resolvedPath = "";
         return false;
     }
 
-    private static bool TryResolveSuffixUnder(string path, string baseDirectory, out string resolvedPath)
+    /// <summary>
+    /// The places <see cref="TryResolve"/> looks, in order. A stored path may use either separator whatever the
+    /// platform, since Navisworks writes Windows paths; the recorded paths themselves are not changed.
+    /// </summary>
+    internal IEnumerable<string> CandidatePaths(string? baseDirectory)
     {
+        string path = Path.DirectorySeparatorChar == '\\' ? EffectivePath : EffectivePath.Replace('\\', '/');
+        bool hasBase = !string.IsNullOrEmpty(baseDirectory);
+        if (!hasBase || Path.IsPathRooted(path))
+        {
+            yield return path;
+        }
+
+        if (!hasBase)
+        {
+            yield break;
+        }
+
         // Skip drive roots ("C:") so they are never joined onto the base directory.
         var segments = path.Split(
             [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
@@ -62,17 +69,8 @@ public sealed record NwcXRef(string OriginalPath, string RemappedPath)
         // Longest suffix first (start ascends); the last iteration is the bare file name.
         for (int start = first; start < segments.Length; start++)
         {
-            string suffix = string.Join(Path.DirectorySeparatorChar, segments[start..]);
-            string combined = Path.Combine(baseDirectory, suffix);
-            if (File.Exists(combined))
-            {
-                resolvedPath = combined;
-                return true;
-            }
+            yield return Path.Join(baseDirectory!, string.Join(Path.DirectorySeparatorChar, segments[start..]));
         }
-
-        resolvedPath = "";
-        return false;
     }
 }
 

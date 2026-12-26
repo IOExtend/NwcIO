@@ -15,10 +15,25 @@ internal static class PartitionHeaderParser
 {
     internal const string WriterUnitPrefix = "IOExtend.NwcWriter.LengthUnit/1:";
 
-    public static NwcFileInfo Parse(LcRawStream stream, bool readWriterUnit = false)
+    public static NwcFileInfo Parse(LcRawStream stream, bool readWriterUnit = false) => Parse(stream.Data, readWriterUnit, sourceOnly: false, out _);
+
+    /// <summary>Reads only the source path and its timestamp, which come first in the header. <paramref name="complete"/>
+    /// is false when the header stopped before those fields, as a prefix of it may.</summary>
+    public static NwcFileInfo ParseSource(byte[] data, out bool complete) =>
+        Parse(data, readWriterUnit: false, sourceOnly: true, out complete);
+
+    /// <summary>How many bytes from the start the source path and its time take, judged from the path's length prefix
+    /// at offset 8: [int64 7][int32 length][path][pad to 4][int32 -1][pad to 8][int64 time][int64 size].</summary>
+    public static long SourceBytes(byte[] prefix)
     {
+        long path = prefix.Length >= 12 ? Math.Max(0, BinaryPrimitives.ReadInt32LittleEndian(prefix.AsSpan(8))) : 0;
+        return 8 + 4 + path + 3 + 4 + 4 + 16;
+    }
+
+    private static NwcFileInfo Parse(byte[] data, bool readWriterUnit, bool sourceOnly, out bool sourceComplete)
+    {
+        sourceComplete = false;
         var info = new NwcFileInfo();
-        var data = stream.Data;
         int pos = 8; // skip int64 marker
 
         string? path = null;
@@ -59,6 +74,13 @@ internal static class PartitionHeaderParser
         if (seconds is > 0 and <= 253402300799)
         {
             info.SourceTimestampUtc = DateTimeOffset.FromUnixTimeSeconds(seconds).UtcDateTime;
+        }
+
+        sourceComplete = true;
+        info.SourceRecordComplete = true;
+        if (sourceOnly)
+        {
+            return info;
         }
 
         long sourceSize = BinaryPrimitives.ReadInt64LittleEndian(data.AsSpan(pos + 8));
