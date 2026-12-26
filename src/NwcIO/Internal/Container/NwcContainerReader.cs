@@ -178,7 +178,8 @@ internal static class NwcContainerReader
                 }
 
                 if (IsZlibSignature(bytes.Span) &&
-                    await TryInflateAt(source, candidate, inflateBuffer, prefix, budget, deferPayloads).ConfigureAwait(false) is { } stream)
+                    await TryInflateAt(source, candidate, inflateBuffer, prefix, budget, deferPayloads,
+                        keepHeaderPrefix: inspectStream is not null && !inspected).ConfigureAwait(false) is { } stream)
                 {
                     streams.Add(stream with
                     {
@@ -261,7 +262,8 @@ internal static class NwcContainerReader
         byte[] buffer,
         byte[] prefix,
         InflateBudget budget,
-        bool deferPayload)
+        bool deferPayload,
+        bool keepHeaderPrefix)
     {
         try
         {
@@ -334,15 +336,17 @@ internal static class NwcContainerReader
             };
             var prefixBytes = prefix.AsSpan(0, Math.Min(length, prefix.Length));
             var prefixKind = payload is null ? StreamClassifier.ClassifyPrefix(prefixBytes, length) : null;
+            // Only while a caller still inspects streams does a possible partition header keep its first bytes, which
+            // hold the source, and a way to read further into it, so it can be checked unread
+            bool header = keepHeaderPrefix && prefixKind == NwcStreamKind.PartitionHeader;
             return payload is null
                 ? stream with
                 {
                     DeferredLength = length,
                     VerifiedPrefixKind = prefixKind,
-                    // A partition header keeps its first bytes, which hold the source, so it can be checked unread
-                    HeaderPrefix = prefixKind == NwcStreamKind.PartitionHeader ? prefixBytes.ToArray() : null,
+                    HeaderPrefix = header ? prefixBytes.ToArray() : null,
                     ReadPayload = destination => ReadPayload(source, offset, compressedLength, destination),
-                    ReadPrefix = destination => ReadPayloadPrefix(source, offset, compressedLength, destination),
+                    ReadPrefix = header ? destination => ReadPayloadPrefix(source, offset, compressedLength, destination) : null,
                     RequiresAsyncRead = source.Asynchronous,
                 }
                 : stream with { Data = payload };
