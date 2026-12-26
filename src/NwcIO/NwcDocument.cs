@@ -198,11 +198,15 @@ public sealed partial class NwcDocument
                     : StreamClassifier.ClassifyPrefix(stream.Data, stream.Data.Length);
                 if (kind != NwcStreamKind.PartitionHeader) return false;
 
-                // A deferred header kept its first bytes; the whole header is inflated only when the source runs past them
+                // A deferred header kept its first bytes; when the source path runs past them, only as much of the header
+                // as the path and its time take is inflated, not the whole header
                 byte[] bytes = stream.HeaderPrefix ?? await stream.GetDataAsync().ConfigureAwait(false);
                 var source = PartitionHeaderParser.ParseSource(bytes, out bool complete);
                 if (!complete && bytes.Length < stream.DecompressedLength)
-                    source = PartitionHeaderParser.ParseSource(await stream.GetDataAsync().ConfigureAwait(false), out _);
+                {
+                    int needed = (int)Math.Min(stream.DecompressedLength, (long)PartitionHeaderParser.SourceBytes(bytes));
+                    source = PartitionHeaderParser.ParseSource(await stream.GetPrefixAsync(Math.Max(needed, bytes.Length + 1)).ConfigureAwait(false), out _);
+                }
                 if (!accept(source.SourcePath)) throw new NwcSourceRejectedException(source.SourcePath, source.SourceTimestampUtc);
                 verdict.Value = true;
                 return true;
@@ -224,10 +228,10 @@ public sealed partial class NwcDocument
         {
             // A header the inflate pass did not check (or no header) is checked before the model segments are
             // validated, so a file made from another source is rejected as such and never read further.
-            var sourceHeader = container.Streams.FirstOrDefault(s => s.Kind == NwcStreamKind.PartitionHeader);
-            var recorded = sourceHeader is null
-                ? new NwcFileInfo()
-                : PartitionHeaderParser.ParseSource(await sourceHeader.GetDataAsync().ConfigureAwait(false), out _);
+            // A file without a header records no source to check, so it is not taken for the linked file's cache
+            var sourceHeader = container.Streams.FirstOrDefault(s => s.Kind == NwcStreamKind.PartitionHeader)
+                ?? throw new InvalidDataException("The file has no partition header that records its source.");
+            var recorded = PartitionHeaderParser.ParseSource(await sourceHeader.GetDataAsync().ConfigureAwait(false), out _);
             if (!acceptSource(recorded.SourcePath))
             {
                 throw new Internal.NwcSourceRejectedException(recorded.SourcePath, recorded.SourceTimestampUtc);

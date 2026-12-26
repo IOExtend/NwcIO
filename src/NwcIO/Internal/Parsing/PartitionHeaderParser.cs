@@ -22,6 +22,14 @@ internal static class PartitionHeaderParser
     public static NwcFileInfo ParseSource(byte[] data, out bool complete) =>
         Parse(data, readWriterUnit: false, sourceOnly: true, out complete);
 
+    /// <summary>How many bytes from the start the source path and its time take, judged from the path's length prefix
+    /// at offset 8: [int64 7][int32 length][path][pad to 4][int32 -1][pad to 8][int64 time][int64 size].</summary>
+    public static long SourceBytes(byte[] prefix)
+    {
+        long path = prefix.Length >= 12 ? Math.Max(0, BinaryPrimitives.ReadInt32LittleEndian(prefix.AsSpan(8))) : 0;
+        return 8 + 4 + path + 3 + 4 + 4 + 16;
+    }
+
     private static NwcFileInfo Parse(byte[] data, bool readWriterUnit, bool sourceOnly, out bool sourceComplete)
     {
         sourceComplete = false;
