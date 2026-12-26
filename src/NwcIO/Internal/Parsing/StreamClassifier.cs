@@ -29,11 +29,24 @@ internal static class StreamClassifier
         var toc = streams.FirstOrDefault(s => s.Kind == NwcStreamKind.Toc);
         if (toc is not null && toc.DecompressedLength >= 8)
         {
-            int chunkCount = ReadInt32(await toc.GetDataAsync().ConfigureAwait(false), 4);
+            var tocData = await toc.GetDataAsync().ConfigureAwait(false);
+            int chunkCount = ReadInt32(tocData, 4);
             int start = Math.Max(0, toc.Index - chunkCount);
+
+            // A chunk that starts with the TimeLiner tag, as a mesh record split before triangle indices 100, 106
+            // can, is geometry too, but only when the TOC is verified: it lists exactly the streams before it, and
+            // each size it gives is that stream's length
+            bool verified = start == toc.Index - chunkCount && chunkCount > 0 && tocData.Length >= 8 + 4 * chunkCount;
+            for (int i = start; verified && i < toc.Index; i++)
+            {
+                verified = streams[i].SectionIndex == toc.SectionIndex &&
+                           ReadInt32(tocData, 8 + 4 * (i - start)) == streams[i].DecompressedLength;
+            }
+
             for (int i = start; i < toc.Index; i++)
             {
-                if (streams[i].SectionIndex == toc.SectionIndex && streams[i].Kind == NwcStreamKind.Unknown)
+                if (streams[i].SectionIndex == toc.SectionIndex &&
+                    (streams[i].Kind == NwcStreamKind.Unknown || (verified && streams[i].Kind == NwcStreamKind.TimeLiner)))
                 {
                     streams[i].Kind = NwcStreamKind.Geometry;
                 }

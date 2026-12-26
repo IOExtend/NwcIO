@@ -21,6 +21,53 @@ public class StreamClassifierTests
         Assert.Equal(NwcStreamKind.Unknown, StreamClassifier.ClassifyPrefix(prefix, data.Length - 1));
     }
 
+    // A mesh record split right before triangle indices 100, 106, 0 leaves a chunk that starts with the TimeLiner tag.
+    // A TOC whose sizes match the chunks makes it geometry; a real schedule after the TOC is still a schedule.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ClassifyAll_VerifiedTocChunkWithTheTimeLinerTag_IsGeometry(bool withSchedule)
+    {
+        var first = new byte[24];
+        first.AsSpan().Fill(0x11);
+        var continuation = new byte[24];
+        BinaryPrimitives.WriteInt32LittleEndian(continuation, 100);
+        BinaryPrimitives.WriteInt32LittleEndian(continuation.AsSpan(4), 106);
+        var toc = new byte[8 + 4 * 2 + 4 * 1];
+        BinaryPrimitives.WriteInt32LittleEndian(toc, 1);
+        BinaryPrimitives.WriteInt32LittleEndian(toc.AsSpan(4), 2);
+        BinaryPrimitives.WriteInt32LittleEndian(toc.AsSpan(8), first.Length);
+        BinaryPrimitives.WriteInt32LittleEndian(toc.AsSpan(12), continuation.Length);
+        BinaryPrimitives.WriteInt32LittleEndian(toc.AsSpan(16), first.Length + continuation.Length);
+
+        var data = new List<byte[]> { first, continuation, toc };
+        if (withSchedule)
+        {
+            var xml = "<timeliner><tasks/></timeliner>"u8.ToArray();
+            var frame = new byte[16 + xml.Length];
+            BinaryPrimitives.WriteInt32LittleEndian(frame, 100);
+            BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(4), 106);
+            BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(12), xml.Length);
+            xml.CopyTo(frame, 16);
+            data.Add(frame);
+        }
+        var streams = data.Select((bytes, i) => new LcRawStream
+        {
+            Index = i,
+            SectionIndex = 0,
+            FileOffset = 0,
+            CompressedLength = 0,
+            GapBefore = 0,
+            Data = bytes,
+        }).ToList();
+
+        await StreamClassifier.ClassifyAllAsync(streams, CancellationToken.None);
+
+        Assert.Equal(NwcStreamKind.Geometry, streams[1].Kind);
+        Assert.Equal(NwcStreamKind.Toc, streams[2].Kind);
+        if (withSchedule) Assert.Equal(NwcStreamKind.TimeLiner, streams[3].Kind);
+    }
+
     [Fact]
     public void ClassifyPrefix_SavedViewAtLastSupportedOffset_ReturnsSavedViews()
     {
