@@ -351,19 +351,35 @@ public sealed partial class NwcDocument
         cancellationToken.ThrowIfCancellationRequested();
         if (options.ReadTimeLiner)
         {
-            var tlStream = container.Streams.FirstOrDefault(s => s.Kind == NwcStreamKind.TimeLiner);
-            if (tlStream is not null)
+            // The first TimeLiner stream is the schedule, as before. When its framed XML does not parse, a later
+            // TimeLiner stream may be the real one, since a geometry chunk can start with the same tag; the failure
+            // is reported only when none of them reads.
+            LcRawStream? failedStream = null;
+            string? failure = null;
+            foreach (var tlStream in container.Streams.Where(s => s.Kind == NwcStreamKind.TimeLiner))
             {
                 timeLiner = TimeLinerParser.Parse(await tlStream.LoadAsync().ConfigureAwait(false), out string? timeLinerFailure);
-                if (timeLinerFailure is not null)
+                if (timeLinerFailure is null)
                 {
-                    // An error, so that a strict open still rejects the file; an ordinary open keeps the rest
-                    diagnostics.Add(new NwcDiagnostic(
-                        NwcDiagnosticSeverity.Error,
-                        "timeliner-unreadable",
-                        $"The TimeLiner schedule could not be read and was skipped: {timeLinerFailure}",
-                        tlStream.Index));
+                    if (failedStream is null || timeLiner is not null) break;
+                    continue;
                 }
+
+                if (failedStream is null)
+                {
+                    failedStream = tlStream;
+                    failure = timeLinerFailure;
+                }
+            }
+
+            if (failedStream is not null && timeLiner is null)
+            {
+                // An error, so that a strict open still rejects the file; an ordinary open keeps the rest
+                diagnostics.Add(new NwcDiagnostic(
+                    NwcDiagnosticSeverity.Error,
+                    "timeliner-unreadable",
+                    $"The TimeLiner schedule could not be read and was skipped: {failure}",
+                    failedStream.Index));
             }
         }
 

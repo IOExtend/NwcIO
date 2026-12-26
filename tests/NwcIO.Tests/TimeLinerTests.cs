@@ -491,8 +491,44 @@ public class TimeLinerTests
     public void Open_ReadsAnEmptyTimeLinerFrameAsNoSchedule()
     {
         var document = OpenStreams(TimeLinerFrame([], 0));
-        Assert.Null(document.TimeLiner);
+        Assert.Empty(document.TimeLiner?.Tasks ?? []);
         Assert.DoesNotContain(document.Diagnostics, d => d.Code == "timeliner-unreadable");
+    }
+
+    // A zero length with bytes after the header falls back to the whole stream, as before, so legacy CSV is kept
+    [Fact]
+    public void Open_ReadsCsvAfterAFrameThatDeclaresNoLength()
+    {
+        byte[] csv = Encoding.UTF8.GetBytes("Id,Name,Type,PlannedStart,PlannedEnd\nT1,Groundworks,Construct,2026-01-01,2026-01-02\n");
+        byte[] frame = TimeLinerFrame(csv, 0);
+        Assert.Equal("T1", Assert.Single(OpenStreams(frame).TimeLiner!.Tasks).Id);
+        Assert.Equal("T1", Assert.Single(OpenStrict(frame).TimeLiner!.Tasks).Id);
+    }
+
+    // A geometry chunk can start with the TimeLiner tag; when its bytes are not XML, the schedule after it is read
+    [Fact]
+    public void Open_ReadsALaterScheduleWhenTheFirstTimeLinerCandidateDoesNotParse()
+    {
+        byte[] name = Encoding.UTF8.GetBytes("<Panel");
+        byte[] chunk = TimeLinerFrame(name, name.Length);
+        byte[] xml = OneTaskXml();
+        byte[] schedule = TimeLinerFrame(xml, xml.Length);
+
+        var document = OpenStreams(chunk, schedule);
+        Assert.Equal("T1", Assert.Single(document.TimeLiner!.Tasks).Id);
+        Assert.DoesNotContain(document.Diagnostics, d => d.Code == "timeliner-unreadable");
+        Assert.Equal("T1", Assert.Single(OpenStrict(chunk, schedule).TimeLiner!.Tasks).Id);
+
+        // with no schedule after it, the damage is still reported
+        AssertReportedAndStrictThrows(chunk);
+    }
+
+    private static NwcDocument OpenStrict(params byte[][] streams)
+    {
+        using var ms = new MemoryStream();
+        NwcContainerWriter.Write(ms, streams);
+        ms.Position = 0;
+        return NwcDocument.Open(ms, new NwcReaderOptions { Strict = true });
     }
 
     [Fact]

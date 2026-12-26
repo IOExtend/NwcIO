@@ -30,8 +30,6 @@ internal static class TimeLinerParser
             data.Length >= 16)
         {
             var payloadLength = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(12));
-            // An empty frame holds no schedule
-            if (payloadLength == 0) return null;
             if (payloadLength > 0 && payloadLength <= data.Length - 16)
             {
                 return TryReadPayload(data, 16, payloadLength, out failure);
