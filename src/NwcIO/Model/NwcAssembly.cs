@@ -462,9 +462,8 @@ public sealed partial class NwcAssembly
         var parts = baseDirectory.Length > root.Length
             ? baseDirectory[root.Length..].Split('\\', StringSplitOptions.RemoveEmptyEntries).ToList()
             : [];
-        foreach (string segment in relative.Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries))
+        foreach (string segment in relative.Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries).Where(segment => segment != "."))
         {
-            if (segment == ".") continue;
             if (segment == "..")
             {
                 if (parts.Count > 0) parts.RemoveAt(parts.Count - 1);
