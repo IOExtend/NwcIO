@@ -1229,6 +1229,48 @@ public class CliArgumentValidationTests
     }
 
     [Fact]
+    public void ManifestInput_RefusesAnOutputThatIsTheManifest()
+    {
+        string dir = Path.GetFullPath(Path.Join(Path.GetTempPath(), "cli-manifest-" + Guid.NewGuid().ToString("N")));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string models = Path.Join(dir, "models");
+            Directory.CreateDirectory(models);
+            WriteModel(Path.Join(models, "a.nwc"));
+            string manifest = Path.Join(dir, "fed.nwf.xml");
+            var (made, madeOut, madeErr) = Run([models, Path.Join(dir, "first.glb"), "--nwf-xml", manifest]);
+            Assert.True(made == 0 && File.Exists(manifest), madeOut + madeErr);
+            byte[] before = File.ReadAllBytes(manifest);
+            string spelled = Path.Join(dir, "models", "..", "fed.nwf.xml");
+            string? link = null;
+            try
+            {
+                link = Path.Join(dir, "link.nwf.xml");
+                File.CreateSymbolicLink(link, manifest);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                link = null; // this account may not make symbolic links
+            }
+
+            var cases = new List<string[]> { new[] { manifest, manifest }, new[] { manifest, spelled }, new[] { manifest, "--glb", spelled }, new[] { manifest, Path.Join(dir, "out.glb"), "--nwf-xml", spelled } };
+            if (link is not null) cases.Add([manifest, "--glb", link]);
+            foreach (string[] args in cases)
+            {
+                var (exit, _, err) = Run(args);
+                Assert.Equal(1, exit);
+                Assert.Contains("would replace it", err, StringComparison.Ordinal);
+                Assert.Equal(before, File.ReadAllBytes(manifest));
+            }
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
     public void ManifestInput_LeavesTheManifestAsItIsWhenJsonReplacesAHardLinkToIt()
     {
         string dir = Path.Join(Path.GetTempPath(), "cli-manifest-" + Guid.NewGuid().ToString("N"));

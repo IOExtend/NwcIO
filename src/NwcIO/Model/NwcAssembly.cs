@@ -552,10 +552,15 @@ public sealed partial class NwcAssembly
             return FileSystemEntry.Identity(path) is { } id && _keysByIdentity.TryGetValue((id.Device, id.File), out string? known) ? known : key;
         }
 
-        /// <summary>Marks a file loaded under its key, and whether it was not loaded yet.</summary>
-        private bool MarkLoaded(string path, string? key = null)
+        // Files skipped without being read, each reported once by its path; model loading never consults them
+        private readonly HashSet<string> _skippedPaths = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
+        /// <summary>Marks a file skipped, and whether it was not skipped yet.</summary>
+        private bool MarkSkipped(string path) => _skippedPaths.Add(LoadKey(path));
+
+        /// <summary>Marks a file loaded as a model under its key, and whether it was not loaded yet.</summary>
+        private bool MarkLoaded(string path, string key)
         {
-            key ??= Key(path);
             if (!_loadedPaths.Add(key)) return false;
             if (FileSystemEntry.Identity(path) is { } id) _keysByIdentity.TryAdd((id.Device, id.File), key);
             return true;
@@ -599,7 +604,7 @@ public sealed partial class NwcAssembly
                 }
                 else if (!IsModelPath(resolved))
                 {
-                    if (MarkLoaded(resolved)) Skipped.Add(xref);
+                    if (MarkSkipped(resolved)) Skipped.Add(xref);
                 }
                 else
                 {
@@ -622,7 +627,7 @@ public sealed partial class NwcAssembly
                 {
                     if (!native) continue;
                     // A native file with no cache beside it is skipped for that reason, not for its extension
-                    if (MarkLoaded(candidate))
+                    if (MarkSkipped(candidate))
                     {
                         MissingCaches.Add((xref, Path.GetFullPath(cache)));
                         Skipped.Add(xref);
@@ -640,7 +645,7 @@ public sealed partial class NwcAssembly
                     if (reportedUnreadable.Add(Key(cache))) UnreadableCaches.Add((xref, fullCache, reason!));
                     // A file that is no container at all is no cache: the lookup goes on, unless a native file pins it
                     if (!native) continue;
-                    if (MarkLoaded(candidate)) Skipped.Add(xref);
+                    if (MarkSkipped(candidate)) Skipped.Add(xref);
                     return;
                 }
 

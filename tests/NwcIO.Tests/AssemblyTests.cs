@@ -486,6 +486,44 @@ public class AssemblyTests
         return warning;
     }
 
+    [Theory]
+    [InlineData("model.rvt", false)]
+    [InlineData("model.nwc", false)]
+    [InlineData("model.rvt", true)]
+    [InlineData("model.nwc", true)]
+    public void OpenNwfOrNwl_ReadsAModelAfterASkippedLinkToTheSameFile(string modelEntry, bool list)
+    {
+        // A hard link to the model under another extension is skipped first; the model is still read after it
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-skip-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string model = Path.Join(dir, "model.nwc");
+            CreateComponentModel("model.rvt", 1, offsetX: 0).Save(model);
+            if (!CliArgumentValidationTests.TryHardLink(model, Path.Join(dir, "alias.png"))) return;
+            NwcAssembly assembly;
+            if (list)
+            {
+                string nwl = Path.Join(dir, "project.nwl");
+                File.WriteAllText(nwl, "alias.png\n" + modelEntry + "\n");
+                assembly = NwcAssembly.OpenNwl(nwl);
+            }
+            else
+            {
+                string nwf = Path.Join(dir, "fed.nwf");
+                WriteNwfWithXRefs(nwf, "alias.png", modelEntry);
+                assembly = NwcAssembly.OpenNwf(nwf);
+            }
+
+            Assert.Equal(model, assembly.Models[^1].GetLoadedPath());
+            Assert.Equal("alias.png", Path.GetFileName(Assert.Single(assembly.SkippedXRefs).EffectivePath));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
     [Fact]
     public void OpenNwf_LoadsAComponentLinkedByTwoNamesOfOneFileOnce()
     {
