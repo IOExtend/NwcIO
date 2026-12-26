@@ -69,7 +69,7 @@ public sealed record NwcXRef(string OriginalPath, string RemappedPath)
         // Longest suffix first (start ascends); the last iteration is the bare file name.
         for (int start = first; start < segments.Length; start++)
         {
-            yield return Path.Combine(baseDirectory!, string.Join(Path.DirectorySeparatorChar, segments[start..]));
+            yield return Path.Join(baseDirectory!, string.Join(Path.DirectorySeparatorChar, segments[start..]));
         }
     }
 }
