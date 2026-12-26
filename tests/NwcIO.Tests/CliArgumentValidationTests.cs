@@ -1257,6 +1257,85 @@ public class CliArgumentValidationTests
     }
 
     [Fact]
+    public void IsSameEntry_TellsTheSameEntryFromAnotherLinkToTheFile()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "cli-entry-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Join(dir, "other"));
+        try
+        {
+            string file = Path.Join(dir, "a.nwl");
+            File.WriteAllText(file, "a");
+            Assert.True(NwcIO.Cli.Program.IsSameEntry(file, file));
+            Assert.True(NwcIO.Cli.Program.IsSameEntry(file, Path.Join(dir, "other", "..", "a.nwl")));
+            if (!OperatingSystem.IsWindows() && Directory.Exists("/proc/self/root"))
+                Assert.True(NwcIO.Cli.Program.IsSameEntry(file, "/proc/self/root" + Path.GetFullPath(file)));
+
+            // Another link to the file, in the same folder or another, is another entry
+            if (!TryHardLink(file, Path.Join(dir, "b.nwl")) || !TryHardLink(file, Path.Join(dir, "other", "a.nwl"))) return;
+            Assert.True(NwcIO.Cli.Program.IsSameEntry(file, file));
+            Assert.False(NwcIO.Cli.Program.IsSameEntry(file, Path.Join(dir, "b.nwl")));
+            Assert.False(NwcIO.Cli.Program.IsSameEntry(file, Path.Join(dir, "other", "a.nwl")));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void NwlInput_RefusesAJsonOutputThatNamesTheListThroughAShare()
+    {
+        // \\localhost\C$ names the same folder as C:\ by a spelling that is not rewritten to it
+        if (!OperatingSystem.IsWindows()) return;
+        string dir = Path.GetFullPath(Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N")));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            WriteModel(Path.Join(dir, "a.nwc"));
+            string list = Path.Join(dir, "fed.nwl");
+            File.WriteAllText(list, "a.nwc\n");
+            byte[] before = File.ReadAllBytes(list);
+            string share = $@"\\localhost\{char.ToUpperInvariant(list[0])}$\{list[3..]}";
+            if (!File.Exists(share)) return; // no administrative share on this machine
+
+            foreach (string[] args in new[] { new[] { share, list }, new[] { list, share } })
+            {
+                var (exit, _, err) = Run(args);
+                Assert.Equal(1, exit);
+                Assert.Contains("would replace it", err, StringComparison.Ordinal);
+                Assert.Equal(before, File.ReadAllBytes(list));
+            }
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void NwlInput_RefusesAJsonOutputThatNamesTheListThroughProcRoot()
+    {
+        if (OperatingSystem.IsWindows() || !Directory.Exists("/proc/self/root")) return;
+        string dir = Path.GetFullPath(Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N")));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            WriteModel(Path.Join(dir, "a.nwc"));
+            string list = Path.Join(dir, "fed.nwl");
+            File.WriteAllText(list, "a.nwc\n");
+            byte[] before = File.ReadAllBytes(list);
+            var (exit, _, err) = Run([list, "/proc/self/root" + list]);
+            Assert.Equal(1, exit);
+            Assert.Contains("would replace it", err, StringComparison.Ordinal);
+            Assert.Equal(before, File.ReadAllBytes(list));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
     public void IsSameFile_IgnoresWhoElseHasTheFileOpen()
     {
         string dir = Path.Join(Path.GetTempPath(), "cli-same-" + Guid.NewGuid().ToString("N"));

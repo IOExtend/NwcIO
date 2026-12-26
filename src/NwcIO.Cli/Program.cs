@@ -704,7 +704,7 @@ internal static class Program
                     if (string.IsNullOrEmpty(destination) || (positional && destination == "-")) continue;
                     // Also another entry of the same file, such as a hard link, for a writer that writes into the file
                     if (string.Equals(CanonicalPath(destination), inputFull, pathComparison) ||
-                        (!(positional && positionalJson) && IsSameFile(inputPath, destination)))
+                        (positional && positionalJson ? IsSameEntry(inputPath, destination) : IsSameFile(inputPath, destination)))
                     {
                         @err.WriteLine($"Error: Output '{destination}' is the input '{inputPath}' and would replace it.");
                         return 1;
@@ -1942,37 +1942,60 @@ internal static class Program
     /// <summary>Whether two existing paths name one file, such as two hard links to it, by the file's identity: its volume
     /// and file index on Windows, its device and inode on Linux and macOS. False where the identity cannot be read.</summary>
     internal static bool IsSameFile(string first, string second) =>
-        FileIdentity(first) is { } a && FileIdentity(second) is { } b && a == b;
+        FileIdentity(first) is { } a && FileIdentity(second) is { } b && a.Device == b.Device && a.File == b.File;
 
-    internal static (ulong Device, ulong File)? FileIdentity(string path)
+    /// <summary>Whether two existing paths name one directory entry, however each is spelled (a share and a drive letter,
+    /// a substituted drive and its folder): the same file with a single link, or with several, the same name in the same
+    /// folder, the folder told by its identity too. A writer that replaces the entry it names keeps another link to the
+    /// file as it is, but not the entry itself.</summary>
+    internal static bool IsSameEntry(string first, string second)
+    {
+        if (FileIdentity(first) is not { } a || FileIdentity(second) is not { } b || a.Device != b.Device || a.File != b.File)
+            return false;
+        if (a.Links <= 1) return true;
+        var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (!string.Equals(Path.GetFileName(Path.GetFullPath(first)), Path.GetFileName(Path.GetFullPath(second)), comparison)) return false;
+        // The same name in two folders that are one folder, or in folders whose identity cannot be read
+        var folderA = FileIdentity(Path.GetDirectoryName(Path.GetFullPath(first)) ?? first);
+        var folderB = FileIdentity(Path.GetDirectoryName(Path.GetFullPath(second)) ?? second);
+        return folderA is null || folderB is null || (folderA.Value.Device == folderB.Value.Device && folderA.Value.File == folderB.Value.File);
+    }
+
+    /// <summary>The identity of an existing file or folder and the file's number of links.</summary>
+    internal static (ulong Device, ulong File, ulong Links)? FileIdentity(string path)
     {
         try
         {
-            if (!File.Exists(path)) return null;
+            if (!File.Exists(path) && !Directory.Exists(path)) return null;
             if (OperatingSystem.IsWindows())
             {
-                using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                // Opened for no access and with backup semantics, so a folder opens too
+                using var handle = CreateFile(path, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+                if (handle.IsInvalid) return null;
                 var info = new byte[52]; // BY_HANDLE_FILE_INFORMATION
                 if (!GetFileInformationByHandle(handle, info)) return null;
-                return (BitConverter.ToUInt32(info, 28), (ulong)BitConverter.ToUInt32(info, 44) << 32 | BitConverter.ToUInt32(info, 48));
+                return (BitConverter.ToUInt32(info, 28), (ulong)BitConverter.ToUInt32(info, 44) << 32 | BitConverter.ToUInt32(info, 48),
+                    BitConverter.ToUInt32(info, 40));
             }
 
             var arch = RuntimeInformation.ProcessArchitecture;
             var buffer = new byte[512]; // larger than struct stat on every platform handled here
             if (OperatingSystem.IsLinux() && arch is Architecture.X64 or Architecture.Arm64)
             {
-                // st_dev and st_ino are the first two 64-bit fields on both, with glibc and with musl
+                // st_dev and st_ino are the first two 64-bit fields on both, with glibc and with musl; st_nlink is a 64-bit
+                // field after them on x64, and a 32-bit one after the 32-bit st_mode on Arm64
                 if (UnixStat(["libc.so.6", "libc"], "stat", path, buffer) is not 0 &&
                     UnixXStat(["libc.so.6"], arch == Architecture.X64 ? 1 : 0, path, buffer) is not 0) return null;
-                return (BitConverter.ToUInt64(buffer, 0), BitConverter.ToUInt64(buffer, 8));
+                ulong links = arch == Architecture.X64 ? BitConverter.ToUInt64(buffer, 16) : BitConverter.ToUInt32(buffer, 20);
+                return (BitConverter.ToUInt64(buffer, 0), BitConverter.ToUInt64(buffer, 8), links);
             }
 
             if (OperatingSystem.IsMacOS())
             {
-                // The 64-bit-inode struct stat: a 32-bit st_dev, then mode and link count, then st_ino at byte 8
+                // The 64-bit-inode struct stat: a 32-bit st_dev, a 16-bit mode and link count, then st_ino at byte 8
                 string entry = arch == Architecture.X64 ? "stat$INODE64" : "stat";
                 if (UnixStat(["/usr/lib/libSystem.B.dylib"], entry, path, buffer) is not 0) return null;
-                return (BitConverter.ToUInt32(buffer, 0), BitConverter.ToUInt64(buffer, 8));
+                return (BitConverter.ToUInt32(buffer, 0), BitConverter.ToUInt64(buffer, 8), BitConverter.ToUInt16(buffer, 6));
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DllNotFoundException or EntryPointNotFoundException)
@@ -1983,6 +2006,11 @@ internal static class Program
 
         return null;
     }
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFile(
+        string fileName, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int StatFunction([MarshalAs(UnmanagedType.LPUTF8Str)] string path, [Out] byte[] buffer);
