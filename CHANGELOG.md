@@ -13,6 +13,7 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 
 ### Changed
 
+- An error in an object stream such as `LcOpNwdLogicalHierarchy` names the objects whose bodies were being read, innermost first, for example `at byte 232, in class 185 object 106 (body from byte 172), inside class 200 object 105, ...: 1000 bytes pass the end of the data`. A report from a file that cannot be shared then says which class has a layout the reader does not know (#384).
 - A rejected parametric geometry record is reported with its flags, for example `unsupported parametric geometry flags 00080008`. A primitive count that differs between a fragment and its record is reported with both numbers (#310).
 
 ### Fixed

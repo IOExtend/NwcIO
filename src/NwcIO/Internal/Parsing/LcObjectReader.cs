@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Text;
 using System.Text.Unicode;
 
@@ -20,6 +21,9 @@ internal sealed class LcObjectReader
     // Index = id - _firstId; Body stays null until the object's body is finished.
     private readonly List<(int ClassId, object? Body)> _objects = [];
     private int _depth;
+
+    // The new objects whose bodies are being read, outermost first; _depth entries are live.
+    private readonly (int ClassId, int Id, int BodyPosition)[] _open = new (int, int, int)[MaxNestingDepth];
 
     // Replaces _objects when the caller names classes whose bodies can be read again.
     private readonly CompactObjects? _compact;
@@ -379,6 +383,7 @@ internal sealed class LcObjectReader
 
         int index = ObjectCount;
         int bodyPosition = Position;
+        _open[_depth] = (newClass, Next, bodyPosition);
         Add(newClass);
         _depth++;
         object read = readBody(newClass);
@@ -403,7 +408,32 @@ internal sealed class LcObjectReader
         Position = _data.Length;
     }
 
-    public InvalidDataException Fail(string rule) => new($"{_segment} at byte {Position}: {rule}");
+    /// <summary>An error that names the stream, the byte and the objects whose bodies were being read,
+    /// innermost first, so a report from a file that cannot be shared still says which class broke.</summary>
+    public InvalidDataException Fail(string rule)
+    {
+        if (_depth == 0)
+        {
+            return new($"{_segment} at byte {Position}: {rule}");
+        }
+
+        const int Shown = 3;
+        var context = new StringBuilder();
+        var (classId, id, body) = _open[_depth - 1];
+        context.Append(CultureInfo.InvariantCulture, $" in class {classId} object {id} (body from byte {body})");
+        for (int level = _depth - 2; level >= Math.Max(0, _depth - Shown); level--)
+        {
+            context.Append(CultureInfo.InvariantCulture, $", inside class {_open[level].ClassId} object {_open[level].Id}");
+        }
+
+        if (_depth > Shown)
+        {
+            int outer = _depth - Shown;
+            context.Append(CultureInfo.InvariantCulture, $" and {outer} outer {(outer == 1 ? "object" : "objects")}");
+        }
+
+        return new($"{_segment} at byte {Position},{context}: {rule}");
+    }
 
     private ReadOnlySpan<byte> Take(int length, string what)
     {

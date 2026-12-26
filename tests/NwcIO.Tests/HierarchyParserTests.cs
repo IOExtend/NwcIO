@@ -635,6 +635,31 @@ public class HierarchyParserTests
     public void Read_SlotFamilyDefect_Throws(string defect, string rule) => AssertRule(rule, Defective(defect));
 
     [Fact]
+    public void Read_ErrorNamesTheObjectsBeingRead()
+    {
+        var message = Assert.Throws<InvalidDataException>(() => HierarchyParser.Read(Defective("payloadPastEnd185"), "Model")).Message;
+
+        Assert.Matches(
+            @"^LcOpNwdLogicalHierarchy at byte \d+, in class 185 object \d+ \(body from byte \d+\), inside class \d+ object \d+(, inside class \d+ object \d+)?( and 1 outer object| and \d+ outer objects)?: 1000 bytes pass the end of the data$",
+            message);
+    }
+
+    [Fact]
+    public void Read_DeepChain_NamesOnlyTheInnerObjects()
+    {
+        var w = Begin();
+        for (int i = 0; i < 2000; i++)
+        {
+            Group(w, 1);
+        }
+
+        Leaf(w, 0, _ => { });
+        var message = Assert.Throws<InvalidDataException>(() => HierarchyParser.Read(End(w), "Model")).Message;
+
+        Assert.Matches(@", inside class \d+ object \d+, inside class \d+ object \d+ and 253 outer objects: nesting deeper than 256$", message);
+    }
+
+    [Fact]
     public void Read_DeepChain_ThrowsBeforeStackExhaustion()
     {
         var w = Begin();
