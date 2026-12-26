@@ -178,6 +178,51 @@ public class SpatialIndexTests
         Assert.Equal(1.0, hit.Distance, precision: 6);
     }
 
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(0.5)]
+    [InlineData(1.0)]
+    public void Raycast_AlongAnAxisOnTheBoxFace_HitsTheMesh(double x)
+    {
+        // A square at Z = 5 spanning X and Y from 0 to 1; rays along Z at x = 0 and x = 1 run in the box's faces.
+        var quad = new NwcMesh
+        {
+            Id = 1,
+            Vertices = [new(0, 0, 5), new(1, 0, 5), new(1, 1, 5), new(0, 1, 5)],
+            Indices = [0, 1, 2, 0, 2, 3],
+            BoundingBox = new BoundingBox3d(new Vector3d(0, 0, 5), new Vector3d(1, 1, 5)),
+        };
+        var index = new NwcSpatialIndex([quad]);
+
+        bool hasHit = index.Raycast(new Vector3d(x, 0.25, 0), new Vector3d(0, 0, 1), out var hit);
+
+        Assert.True(hasHit);
+        Assert.Equal(5.0, hit.Distance, precision: 6);
+        Assert.Single(index.RaycastAll(new Vector3d(x, 0.25, 0), new Vector3d(0, 0, 1)));
+    }
+
+    [Theory]
+    [InlineData(0.0, true)]
+    [InlineData(1.0, true)]
+    [InlineData(1.001, false)]
+    public void BoundingBox_IntersectsRay_AlongAnAxisOnTheFace(double x, bool expected)
+    {
+        var box = new BoundingBox3d(new Vector3d(0, 0, 5), new Vector3d(1, 1, 6));
+        var invDir = new Vector3d(double.PositiveInfinity, double.PositiveInfinity, 1);
+
+        Assert.Equal(expected, box.IntersectsRay(new Vector3d(x, 0.25, 0), invDir, double.PositiveInfinity, out double t));
+        if (expected) Assert.Equal(5.0, t);
+    }
+
+    [Fact]
+    public void Raycast_AlongAnAxisBesideTheBox_Misses()
+    {
+        var index = new NwcSpatialIndex([Tri(1, new(0, 0, 5), new(1, 0, 5), new(0, 1, 5))]);
+
+        Assert.False(index.Raycast(new Vector3d(-0.001, 0.5, 0), new Vector3d(0, 0, 1), out _));
+        Assert.Empty(index.RaycastAll(new Vector3d(1.001, 0.5, 0), new Vector3d(0, 0, 1)));
+    }
+
     private static NwcMesh Tri(int id, Vector3d a, Vector3d b, Vector3d c) => new()
     {
         Id = id,
