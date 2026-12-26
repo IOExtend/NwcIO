@@ -394,84 +394,20 @@ public sealed partial class NwcAssembly
         bool asynchronous,
         CancellationToken cancellationToken)
     {
-        var loadedPaths = new HashSet<string>(OperatingSystem.IsWindows()
-            ? StringComparer.OrdinalIgnoreCase
-            : StringComparer.Ordinal);
-        var recordedSources = new Dictionary<string, string?>(loadedPaths.Comparer);
-        var result = new LoadedReferences([], [], [], []);
+        var loader = new ReferenceLoader(loadedDocs, options, asynchronous, cancellationToken);
         foreach (var xref in references)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            bool viaCache = false;
-            string? source = null;
-            string resolved;
-            bool found = IsNativeSource(xref)
-                ? TryResolveNative(xref, baseDir, out resolved, out source, out viaCache)
-                : xref.TryResolve(baseDir, out resolved);
-
-            if (!found)
-            {
-                result.Unresolved.Add(xref);
-            }
-            else if (!IsModelPath(resolved))
-            {
-                if (loadedPaths.Add(Path.GetFullPath(resolved))) result.Skipped.Add(xref);
-            }
-            else
-            {
-                string full = Path.GetFullPath(resolved);
-                bool accepted = true;
-                if (viaCache)
-                {
-                    // A cache found by name must have been made from the linked file; check each link before
-                    // the cache's geometry is decoded or handed to a placement callback.
-                    if (!recordedSources.TryGetValue(full, out string? recorded))
-                    {
-                        try
-                        {
-                            var model = await OpenModel(resolved,
-                                (options ?? NwcReaderOptions.Default).WithSourceCheck(path => !ContradictsLink(path, xref)),
-                                asynchronous, cancellationToken).ConfigureAwait(false);
-                            recordedSources[full] = model.FileInfo.SourcePath;
-                            loadedPaths.Add(full);
-                            loadedDocs.Add(model);
-                            recorded = model.FileInfo.SourcePath;
-                        }
-                        catch (NwcSourceRejectedException rejected)
-                        {
-                            recordedSources[full] = rejected.SourcePath;
-                            recorded = rejected.SourcePath;
-                        }
-                    }
-
-                    if (ContradictsLink(recorded, xref))
-                    {
-                        accepted = false;
-                        result.MismatchedCaches.Add((xref, resolved, recorded!));
-                        result.Skipped.Add(xref);
-                    }
-                    else if (source is not null && File.GetLastWriteTimeUtc(source) > File.GetLastWriteTimeUtc(resolved))
-                    {
-                        result.StaleCaches.Add((xref, resolved, source));
-                    }
-                }
-
-                // Load every accepted file once, whatever the stored path spelled like.
-                if (accepted && loadedPaths.Add(full))
-                {
-                    var model = await OpenModel(resolved, options, asynchronous, cancellationToken).ConfigureAwait(false);
-                    recordedSources[full] = model.FileInfo.SourcePath;
-                    loadedDocs.Add(model);
-                }
-            }
+            await loader.AddAsync(xref, baseDir).ConfigureAwait(false);
 
             // Every reference counts, including entries that did not load a model.
             processed++;
             progress?.Report(new NwcProgress("load-models", processed, total));
         }
 
-        return result;
+        return new LoadedReferences(loader.Unresolved, loader.Skipped, loader.StaleCaches, loader.MismatchedCaches);
     }
+
 
     private static bool IsModelPath(string path) =>
         path.EndsWith(".nwc", StringComparison.OrdinalIgnoreCase) ||
@@ -489,37 +425,121 @@ public sealed partial class NwcAssembly
 
     private static bool IsNativeSource(NwcXRef xref) => NativeSourceExtensions.Contains(ExtensionOf(xref.EffectivePath));
 
+    /// <summary>The source file a cache records, and when that file was last changed, if the header says.</summary>
+    private readonly record struct RecordedSource(string? Path, DateTime? TimestampUtc);
+
     /// <summary>
-    /// Resolves a link to a native file the way Navisworks finds its cache: at each place the link may point to,
-    /// longest path first, an existing native file wins and is read through the <c>.nwc</c> with its name in its
-    /// folder (or skipped without one); otherwise a cache with the native file's name there is read.
+    /// Loads the references of a federation, each file once, through the Navisworks cache of a native file where
+    /// needed, and collects what did not load.
     /// </summary>
-    private static bool TryResolveNative(NwcXRef xref, string baseDirectory, out string resolved, out string? source, out bool viaCache)
+    private sealed class ReferenceLoader(List<NwcDocument> documents, NwcReaderOptions? options, bool asynchronous, CancellationToken cancellationToken)
     {
-        foreach (string candidate in xref.CandidatePaths(baseDirectory))
+        private readonly HashSet<string> _loadedPaths = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        private readonly Dictionary<string, RecordedSource> _recorded = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
+        public List<NwcDocument> Documents => documents;
+        public List<NwcXRef> Unresolved { get; } = [];
+        public List<NwcXRef> Skipped { get; } = [];
+        public List<(NwcXRef XRef, string Cache, string Source)> StaleCaches { get; } = [];
+        public List<(NwcXRef XRef, string Cache, string Source)> MismatchedCaches { get; } = [];
+
+        public async ValueTask AddAsync(NwcXRef xref, string baseDirectory)
         {
-            string cache = CachePath(candidate);
-            if (File.Exists(candidate))
+            if (!IsNativeSource(xref))
             {
-                source = candidate;
-                viaCache = File.Exists(cache);
-                resolved = viaCache ? cache : candidate;
-                return true;
+                if (!xref.TryResolve(baseDirectory, out string resolved))
+                {
+                    Unresolved.Add(xref);
+                }
+                else if (!IsModelPath(resolved))
+                {
+                    if (_loadedPaths.Add(Path.GetFullPath(resolved))) Skipped.Add(xref);
+                }
+                else
+                {
+                    await LoadOnceAsync(resolved, check: null).ConfigureAwait(false);
+                }
+
+                return;
             }
 
-            if (File.Exists(cache))
+            // The way Navisworks finds a native file's cache: at each place the link may point to, longest path
+            // first, an existing native file pins the lookup to the cache in its folder (or is skipped without one);
+            // otherwise a cache with its name there is read if it was made from the linked file.
+            (string Cache, string Source)? rejected = null;
+            foreach (string candidate in xref.CandidatePaths(baseDirectory))
             {
-                source = null;
-                viaCache = true;
-                resolved = cache;
-                return true;
+                string cache = CachePath(candidate);
+                bool native = File.Exists(candidate);
+                if (!File.Exists(cache))
+                {
+                    if (!native) continue;
+                    if (_loadedPaths.Add(Path.GetFullPath(candidate))) Skipped.Add(xref);
+                    return;
+                }
+
+                var recorded = await CheckCacheAsync(cache, xref).ConfigureAwait(false);
+                if (ContradictsLink(recorded.Path, xref))
+                {
+                    rejected ??= (cache, recorded.Path!);
+                    if (native) break;
+                    continue;
+                }
+
+                if (native)
+                {
+                    // Header timestamps are whole seconds; a copied cache keeps the recorded time, not its file time.
+                    DateTime sourceTime = File.GetLastWriteTimeUtc(candidate);
+                    bool stale = recorded.TimestampUtc is { } recordedTime
+                        ? sourceTime.AddTicks(-(sourceTime.Ticks % TimeSpan.TicksPerSecond)) > recordedTime
+                        : sourceTime > File.GetLastWriteTimeUtc(cache);
+                    if (stale) StaleCaches.Add((xref, cache, candidate));
+                }
+
+                await LoadOnceAsync(cache, check: null).ConfigureAwait(false);
+                return;
+            }
+
+            if (rejected is { } mismatch)
+            {
+                MismatchedCaches.Add((xref, mismatch.Cache, mismatch.Source));
+                Skipped.Add(xref);
+            }
+            else
+            {
+                Unresolved.Add(xref);
             }
         }
 
-        resolved = "";
-        source = null;
-        viaCache = false;
-        return false;
+        /// <summary>The source a cache records. A cache not read yet is opened with a header check, before its
+        /// geometry is decoded or handed to a placement callback, and appended when it was made from the link.</summary>
+        private async ValueTask<RecordedSource> CheckCacheAsync(string cache, NwcXRef xref)
+        {
+            string full = Path.GetFullPath(cache);
+            if (_recorded.TryGetValue(full, out var known)) return known;
+            try
+            {
+                await LoadOnceAsync(cache, path => !ContradictsLink(path, xref)).ConfigureAwait(false);
+            }
+            catch (NwcSourceRejectedException rejected)
+            {
+                _recorded[full] = new RecordedSource(rejected.SourcePath, null);
+            }
+
+            return _recorded[full];
+        }
+
+        // Load every accepted file once, whatever the stored path spelled like.
+        private async ValueTask LoadOnceAsync(string path, Func<string?, bool>? check)
+        {
+            string full = Path.GetFullPath(path);
+            if (_loadedPaths.Contains(full)) return;
+            var readOptions = check is null ? options : (options ?? NwcReaderOptions.Default).WithSourceCheck(check);
+            var model = await OpenModel(path, readOptions, asynchronous, cancellationToken).ConfigureAwait(false);
+            _loadedPaths.Add(full);
+            _recorded[full] = new RecordedSource(model.FileInfo.SourcePath, model.FileInfo.SourceTimestampUtc);
+            Documents.Add(model);
+        }
     }
 
     /// <summary>Whether a cache records a source file whose name matches neither stored path of the link. Folders are

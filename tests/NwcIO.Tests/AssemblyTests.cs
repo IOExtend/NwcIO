@@ -399,9 +399,9 @@ public class AssemblyTests
         Assert.Same(model, child.Parent);
     }
 
-    private static NwcDocument CreateComponentModel(string sourcePath, int meshId, double offsetX)
+    private static NwcDocument CreateComponentModel(string sourcePath, int meshId, double offsetX, DateTime? sourceTimestampUtc = null)
     {
-        return new NwcDocumentBuilder().SetFileInfo(sourcePath)
+        return new NwcDocumentBuilder().SetFileInfo(sourcePath, timestampUtc: sourceTimestampUtc)
             .AddMesh(new NwcMesh
             {
                 Id = meshId,
@@ -700,6 +700,69 @@ public class AssemblyTests
     }
 
     [Fact]
+    public async Task OpenNwf_LooksFurtherWhenACacheFoundByNameWasMadeFromAnotherSource()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-cache-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Join(dir, "Arch"));
+        try
+        {
+            CreateComponentModel("A.dwg", 1, offsetX: 0).Save(Path.Join(dir, "Arch", "A.nwc"));
+            CreateComponentModel("A.rvt", 2, offsetX: 100).Save(Path.Join(dir, "A.nwc"));
+            string nwf = Path.Join(dir, "fed.nwf");
+            WriteNwfWithXRefs(nwf, "Z:/old/Arch/A.rvt");
+
+            foreach (var assembly in new[] { NwcAssembly.OpenNwf(nwf), await NwcAssembly.OpenNwfAsync(nwf) })
+            {
+                Assert.Equal([nwf, Path.Join(dir, "A.nwc")], assembly.Models.Select(model => model.GetLoadedPath()));
+                Assert.Empty(assembly.SkippedXRefs);
+                Assert.DoesNotContain(assembly.Diagnostics, d => d.Code == "NwfCacheSourceMismatch");
+            }
+
+            // A native file found by name still pins the lookup to the cache in its folder
+            File.WriteAllText(Path.Join(dir, "Arch", "A.rvt"), "native");
+            var pinned = NwcAssembly.OpenNwf(nwf);
+            Assert.Equal([nwf], pinned.Models.Select(model => model.GetLoadedPath()));
+            Assert.Single(pinned.Diagnostics, d => d.Code == "NwfCacheSourceMismatch");
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task OpenNwf_SkipsACacheMadeFromAnotherSourceBeforeValidatingItsSegments()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-cache-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            // A cache whose header names another source and whose geometry entry is listed twice
+            var (hierarchy, props) = SyntheticTree.Write(1,
+                new TreeNode("A", "Group", Children: [new TreeNode("Block", "Solid", Slots: [new PId(42)])]));
+            byte[] fragments = SyntheticFragments.Build(new Frag(2, Vector3d.Zero, -1, 2, 4, Rec: 1));
+            byte[] header = SyntheticNwcFile.PartitionHeader("C:/old/A.dwg", 0, "nwexportrevit");
+            byte[] broken = SyntheticNwcFile.Build(hierarchy, fragments, [FormatVectors.R1], [120],
+                partitionProps: props, extraStreams: [("Header", header)],
+                editDirectory: entries => entries.Add(entries.Single(e => e.Name.Contains("Geometry", StringComparison.Ordinal))));
+            File.WriteAllBytes(Path.Join(dir, "A.nwc"), broken);
+            CreateComponentModel("B.rvt", 2, offsetX: 100).Save(Path.Join(dir, "B.nwc"));
+            string nwf = Path.Join(dir, "fed.nwf");
+            WriteNwfWithXRefs(nwf, "A.rvt", "B.rvt");
+
+            foreach (var assembly in new[] { NwcAssembly.OpenNwf(nwf), await NwcAssembly.OpenNwfAsync(nwf) })
+            {
+                Assert.Equal([nwf, Path.Join(dir, "B.nwc")], assembly.Models.Select(model => model.GetLoadedPath()));
+                Assert.Single(assembly.Diagnostics, d => d.Code == "NwfCacheSourceMismatch");
+            }
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
     public void OpenNwf_DoesNotCallACacheMadeFromAnotherSourceOlderThanTheNativeFile()
     {
         string dir = Path.Join(Path.GetTempPath(), "nwcio-cache-" + Guid.NewGuid().ToString("N"));
@@ -785,25 +848,34 @@ public class AssemblyTests
         Directory.CreateDirectory(dir);
         try
         {
+            static DateTime Utc(int year) => new(year, 1, 1, 0, 0, 0, DateTimeKind.Utc);
             string native = Path.Join(dir, "A.rvt");
             string cache = Path.Join(dir, "A.nwc");
             File.WriteAllText(native, "native");
-            CreateComponentModel("A.rvt", 1, offsetX: 0).Save(cache);
-            File.SetLastWriteTimeUtc(cache, new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc));
-            File.SetLastWriteTimeUtc(native, new DateTime(2021, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+            File.SetLastWriteTimeUtc(native, Utc(2021).AddMilliseconds(500));
             string nwf = Path.Join(dir, "fed.nwf");
             WriteNwfWithXRefs(nwf, native);
+            bool Stale(DateTime? recorded, DateTime cacheFileTime)
+            {
+                CreateComponentModel("A.rvt", 1, offsetX: 0, sourceTimestampUtc: recorded).Save(cache);
+                File.SetLastWriteTimeUtc(cache, cacheFileTime);
+                var assembly = NwcAssembly.OpenNwf(nwf);
+                Assert.Equal([nwf, cache], assembly.Models.Select(model => model.GetLoadedPath()));
+                Assert.Empty(assembly.SkippedXRefs);
+                var warnings = assembly.Diagnostics.Where(d => d.Code == "NwfCacheOlderThanSource").ToList();
+                Assert.All(warnings, w => Assert.Contains("A.nwc", w.Message, StringComparison.Ordinal));
+                return warnings.Count == 1;
+            }
 
-            var assembly = NwcAssembly.OpenNwf(nwf);
-
-            Assert.Equal([nwf, cache], assembly.Models.Select(model => model.GetLoadedPath()));
-            Assert.Empty(assembly.SkippedXRefs);
-            var warning = Assert.Single(assembly.Diagnostics, d => d.Code == "NwfCacheOlderThanSource");
-            Assert.Equal(NwcDiagnosticSeverity.Warning, warning.Severity);
-            Assert.Contains("A.nwc", warning.Message, StringComparison.Ordinal);
-
-            File.SetLastWriteTimeUtc(cache, new DateTime(2022, 1, 1, 0, 0, 0, DateTimeKind.Utc));
-            Assert.DoesNotContain(NwcAssembly.OpenNwf(nwf).Diagnostics, d => d.Code == "NwfCacheOlderThanSource");
+            // The source time the cache records decides, at its whole-second precision
+            Assert.True(Stale(Utc(2020), Utc(2020)));
+            Assert.False(Stale(Utc(2021), Utc(2020)));
+            Assert.False(Stale(Utc(2022), Utc(2020)));
+            // A copied cache whose file time is newer still records an older source
+            Assert.True(Stale(Utc(2020), Utc(2024)));
+            // Without a recorded time, the cache file's own time is used
+            Assert.True(Stale(DateTime.UnixEpoch, Utc(2020)));
+            Assert.False(Stale(DateTime.UnixEpoch, Utc(2022)));
         }
         finally
         {
