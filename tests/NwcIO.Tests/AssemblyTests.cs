@@ -1113,6 +1113,45 @@ public class AssemblyTests
     }
 
     [Fact]
+    public async Task OpenNwf_ChecksTheWholeHeaderBehindAStreamThatOnlyStartsLikeOne()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-cache-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Join(dir, "Arch"));
+        try
+        {
+            // The nearest cache's first stream is data that starts like a header, [7][3]"abc" and then floats, as a
+            // split geometry chunk can; its real header, recording A.rvt, follows
+            byte[] saved = CreateComponentModel("A.rvt", 3, offsetX: 50).ToByteArray();
+            var streams = NwcIO.Internal.Container.NwcContainerReader.Read(saved).Streams.Select(stream => stream.Data).ToList();
+            byte[] lookalike = [.. BitConverter.GetBytes(7L), .. BitConverter.GetBytes(3), .. "abc\0"u8, .. Enumerable.Range(1, 8).SelectMany(i => BitConverter.GetBytes((float)i))];
+            streams.Insert(0, lookalike);
+            string nearest = Path.Join(dir, "Arch", "A.nwc");
+            File.WriteAllBytes(nearest, NwcIO.Internal.Container.NwcContainerWriter.Write(streams));
+            CreateComponentModel("A.rvt", 1, offsetX: 0).Save(Path.Join(dir, "A.nwc"));
+            string nwf = Path.Join(dir, "fed.nwf");
+            WriteNwfWithXRefs(nwf, "Z:/old/Arch/A.rvt");
+
+            foreach (bool keepCatalog in new[] { true, false })
+            {
+                foreach (bool strict in new[] { false, true })
+                {
+                    var options = new NwcReaderOptions { KeepStreamCatalog = keepCatalog, Strict = strict };
+                    foreach (var assembly in new[] { NwcAssembly.OpenNwf(nwf, options), await NwcAssembly.OpenNwfAsync(nwf, options) })
+                    {
+                        Assert.Equal([nwf, nearest], assembly.Models.Select(model => model.GetLoadedPath()));
+                        Assert.Equal("A.rvt", assembly.Models[1].FileInfo.SourcePath);
+                        Assert.Equal(3, Assert.Single(assembly.Models[1].Meshes).Id);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task OpenNwf_LooksPastAnExplicitlyOpenedCacheWhoseSourceRecordIsNotWhole()
     {
         string dir = Path.Join(Path.GetTempPath(), "nwcio-cache-" + Guid.NewGuid().ToString("N"));

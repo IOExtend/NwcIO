@@ -208,14 +208,15 @@ public sealed partial class NwcDocument
                     source = PartitionHeaderParser.ParseSource(await stream.GetPrefixAsync(Math.Max(needed, bytes.Length + 1)).ConfigureAwait(false), out complete);
                 }
 
-                // A header that ends or breaks off before its source block is whole records no source to check
-                if (!complete) throw new InvalidDataException(IncompleteSource);
+                // A stream that starts like a header but holds no whole source record, such as a split geometry chunk,
+                // is no header to check: a later stream may be the header, and the parse checks what remains
+                if (!complete) return false;
                 if (!accept(source.SourcePath)) throw new NwcSourceRejectedException(source.SourcePath, source.SourceTimestampUtc);
                 verdict.Value = true;
                 return true;
             };
 
-    private const string IncompleteSource = "The partition header does not hold a whole record of its source.";
+    private const string IncompleteSource = "The file has no partition header that holds a whole record of its source.";
 
     private static async ValueTask<NwcDocument> ParseContainer(
         NwcContainer container,
@@ -234,10 +235,20 @@ public sealed partial class NwcDocument
             // A header the inflate pass did not check (or no header) is checked before the model segments are
             // validated, so a file made from another source is rejected as such and never read further.
             // A file without a header records no source to check, so it is not taken for the linked file's cache
-            var sourceHeader = container.Streams.FirstOrDefault(s => s.Kind == NwcStreamKind.PartitionHeader)
-                ?? throw new InvalidDataException("The file has no partition header that records its source.");
-            var recorded = PartitionHeaderParser.ParseSource(await sourceHeader.GetDataAsync().ConfigureAwait(false), out bool complete);
-            if (!complete) throw new InvalidDataException(IncompleteSource);
+            // The first stream taken for a header that holds a whole source record is the one checked, so a chunk of
+            // other data that only starts like a header does not stand in for it
+            Model.NwcFileInfo? recorded = null;
+            foreach (var candidate in container.Streams.Where(s => s.Kind == NwcStreamKind.PartitionHeader))
+            {
+                var source = PartitionHeaderParser.ParseSource(await candidate.GetDataAsync().ConfigureAwait(false), out bool complete);
+                if (complete)
+                {
+                    recorded = source;
+                    break;
+                }
+            }
+
+            if (recorded is null) throw new InvalidDataException(IncompleteSource);
             if (!acceptSource(recorded.SourcePath))
             {
                 throw new Internal.NwcSourceRejectedException(recorded.SourcePath, recorded.SourceTimestampUtc);
@@ -246,12 +257,22 @@ public sealed partial class NwcDocument
 
         var segments = await ModelGraphReader.LocateAsync(container).ConfigureAwait(false);
 
+        // The file's header is the first stream taken for one that holds a whole source record, or else the first
+        // stream taken for one, so a chunk of other data that only starts like a header does not name the source
         var fileInfo = new NwcFileInfo();
-        var headerStream = container.Streams.FirstOrDefault(s => s.Kind == NwcStreamKind.PartitionHeader);
-        if (headerStream is not null)
+        NwcFileInfo? firstHeader = null;
+        foreach (var headerStream in container.Streams.Where(s => s.Kind == NwcStreamKind.PartitionHeader))
         {
-            fileInfo = PartitionHeaderParser.Parse(await headerStream.LoadAsync().ConfigureAwait(false), readWriterUnit: segments is null);
+            var parsed = PartitionHeaderParser.Parse(await headerStream.LoadAsync().ConfigureAwait(false), readWriterUnit: segments is null);
+            firstHeader ??= parsed;
+            if (parsed.SourceRecordComplete)
+            {
+                fileInfo = parsed;
+                break;
+            }
         }
+
+        if (!fileInfo.SourceRecordComplete && firstHeader is not null) fileInfo = firstHeader;
 
         fileInfo.FormatVersion ??= container.Sections.Select(s => s.InternalVersion).FirstOrDefault(v => v is not null);
         bool linkedWriterCache = segments is null && fileInfo.Options.Contains(WriterSceneLinks.MetreCacheOption);
