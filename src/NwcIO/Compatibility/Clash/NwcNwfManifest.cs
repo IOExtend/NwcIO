@@ -42,9 +42,9 @@ public sealed class NwcNwfManifest
     {
         ArgumentNullException.ThrowIfNull(path);
 
-        // Write the whole manifest first, so a manifest that cannot be written leaves the disk as it was.
-        using var staged = new MemoryStream();
-        Write(staged);
+        // Build the sections that can be refused before touching the disk, so such a manifest leaves it as it was;
+        // the rest is streamed to the file as before.
+        var sections = BuildSections();
         string? dir = Path.GetDirectoryName(Path.GetFullPath(path));
         if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
         {
@@ -52,8 +52,7 @@ public sealed class NwcNwfManifest
         }
 
         using var fs = File.Create(path);
-        staged.Position = 0;
-        staged.CopyTo(fs);
+        Write(fs, sections);
     }
 
     /// <summary>
@@ -63,10 +62,20 @@ public sealed class NwcNwfManifest
     {
         ArgumentNullException.ThrowIfNull(stream);
         // Build the exchange sections before writing anything, so one that cannot be written leaves the stream unchanged.
-        XElement? setsXml = Sets.Count > 0 ? ExchangeRoot(s => NwcXmlSetSerializer.Write(Sets, s)) : null;
-        XElement? rulesXml = AppearanceProfiler.Rules.Count > 0
+        Write(stream, BuildSections());
+    }
+
+    private readonly record struct Sections(XElement? Viewpoints, XElement? Sets, XElement? Rules);
+
+    private Sections BuildSections() => new(
+        SavedViewpoints.Count > 0 ? XDocument.Parse(Sectioning.NwcXmlViewpointSerializer.Serialize(SavedViewpoints)).Root! : null,
+        Sets.Count > 0 ? ExchangeRoot(s => NwcXmlSetSerializer.Write(Sets, s)) : null,
+        AppearanceProfiler.Rules.Count > 0
             ? ExchangeRoot(s => NwcXmlAppearanceProfilerSerializer.Write(AppearanceProfiler, s))
-            : null;
+            : null);
+
+    private void Write(Stream stream, Sections sections)
+    {
         using var xml = XmlWriter.Create(stream, Settings);
 
         xml.WriteStartDocument();
@@ -85,19 +94,19 @@ public sealed class NwcNwfManifest
         xml.WriteEndElement(); // Models
 
         // Reuse the exchange serializers so nested sets and rule settings are preserved.
-        if (SavedViewpoints.Count > 0)
+        if (sections.Viewpoints is not null)
         {
             xml.WriteStartElement("Viewpoints");
-            XDocument.Parse(Sectioning.NwcXmlViewpointSerializer.Serialize(SavedViewpoints)).Root!.WriteTo(xml);
+            sections.Viewpoints.WriteTo(xml);
             xml.WriteEndElement();
         }
-        if (setsXml is not null)
+        if (sections.Sets is not null)
         {
-            WriteExchange(xml, "Sets", setsXml);
+            WriteExchange(xml, "Sets", sections.Sets);
         }
-        if (rulesXml is not null)
+        if (sections.Rules is not null)
         {
-            WriteExchange(xml, "AppearanceRules", rulesXml);
+            WriteExchange(xml, "AppearanceRules", sections.Rules);
         }
 
         // Clash Tests

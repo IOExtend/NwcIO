@@ -188,6 +188,36 @@ public class SelectionSetTests
         }
     }
 
+    [Fact]
+    public void NwfManifestSave_StreamsAManifestWithoutSetsToTheFile()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-sets-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string path = Path.Join(dir, "fed.nwf.xml");
+            var manifest = new NwcIO.Model.Clash.NwcNwfManifest("Project");
+            for (int i = 0; i < 20_000; i++)
+            {
+                manifest.ModelPaths.Add($@"C:\Models\Building\Level{i:D5}\Model{i:D5}.nwc");
+            }
+
+            manifest.Save(path);
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            manifest.Save(path);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+            // The file is several megabytes; staging it in memory would allocate more than that
+            Assert.True(new FileInfo(path).Length > 1_000_000);
+            Assert.True(allocated < 256 * 1024, $"saving allocated {allocated} bytes");
+            Assert.Equal(20_000, NwcIO.Model.Clash.NwcNwfManifest.Open(path).ModelPaths.Count);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
     private static NwcDocument OpenFramedSets(string xml)
     {
         using var payload = new MemoryStream();
