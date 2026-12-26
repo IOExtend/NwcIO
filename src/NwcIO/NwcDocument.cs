@@ -357,11 +357,12 @@ public sealed partial class NwcDocument
                 timeLiner = TimeLinerParser.Parse(await tlStream.LoadAsync().ConfigureAwait(false), out string? failure);
                 if (failure is not null)
                 {
-                    // An error, so that a strict open still rejects the file; an ordinary open keeps the rest
+                    // An error, so that a strict open still rejects the file; an ordinary open keeps the rest. The stream is
+                    // only a candidate: a split geometry chunk can start like the header, so no schedule is claimed.
                     diagnostics.Add(new NwcDiagnostic(
                         NwcDiagnosticSeverity.Error,
                         "timeliner-unreadable",
-                        $"The TimeLiner schedule could not be read and was skipped: {failure}",
+                        $"XML parsing failed for an unverified TimeLiner candidate stream, so no schedule was read from it: {failure}",
                         tlStream.Index));
                 }
             }

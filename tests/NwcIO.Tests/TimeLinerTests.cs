@@ -378,10 +378,46 @@ public class TimeLinerTests
         var diagnostic = Assert.Single(document.Diagnostics, d => d.Code == "timeliner-unreadable");
         Assert.Equal(NwcDiagnosticSeverity.Error, diagnostic.Severity);
         Assert.Equal(0, diagnostic.StreamIndex);
+        Assert.StartsWith(UnparsedCandidateMessage, diagnostic.Message, StringComparison.Ordinal);
 
         ms.Position = 0;
         Assert.Throws<InvalidDataException>(() =>
             NwcDocument.Open(ms, new NwcReaderOptions { KeepStreamCatalog = keepStreamCatalog, Strict = true }));
+    }
+
+    // It must not say that a schedule was stored: other data can start like the header
+    private const string UnparsedCandidateMessage =
+        "XML parsing failed for an unverified TimeLiner candidate stream, so no schedule was read from it: ";
+
+    // Split before its last two indices, this mesh record leaves a chunk that reads as [100][106][count 1][length 6]
+    // followed by the name, while the words are two indices, the mesh id and the name length
+    [Fact]
+    public void Open_DoesNotClaimAScheduleForASplitGeometryChunkThatStartsLikeAFrame()
+    {
+        var vertices = Enumerable.Range(0, 107).Select(i => new Vector3d(i, i % 2, 0)).ToArray();
+        var mesh = new NwcMesh { Id = 1, Name = "<Panel", Vertices = vertices, Indices = [0, 100, 106] };
+        NwcStreamSerializer.BuildGeometryAndTocStreams([mesh], out byte[] record, out byte[] wholeToc);
+        byte[] head = record[..^24];
+        byte[] tail = record[^24..];
+        Assert.Equal([100, 106, 1, 6], Enumerable.Range(0, 4).Select(i => BitConverter.ToInt32(tail, i * 4)));
+        byte[] splitToc = [.. new[] { 1, 2, head.Length, tail.Length, record.Length }.SelectMany(v => BitConverter.GetBytes(v))];
+
+        var document = OpenStreams(head, tail, splitToc);
+
+        var read = Assert.Single(document.Meshes);
+        Assert.Equal(1, read.Id);
+        Assert.Equal("<Panel", read.Name);
+        Assert.Equal([0, 100, 106], read.Indices);
+        Assert.Equal(vertices, read.Vertices);
+        Assert.Null(document.TimeLiner);
+        var diagnostic = Assert.Single(document.Diagnostics, d => d.Code == "timeliner-unreadable");
+        Assert.Equal(1, diagnostic.StreamIndex);
+        Assert.StartsWith(UnparsedCandidateMessage, diagnostic.Message, StringComparison.Ordinal);
+
+        // the same record in one chunk is only geometry
+        var whole = OpenStrict(record, wholeToc);
+        Assert.Equal([0, 100, 106], Assert.Single(whole.Meshes).Indices);
+        Assert.DoesNotContain(whole.Diagnostics, d => d.Code == "timeliner-unreadable");
     }
 
     private static byte[] TimeLinerFrame(byte[] xml, int declaredLength)
