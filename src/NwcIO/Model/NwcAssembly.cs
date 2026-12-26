@@ -62,7 +62,8 @@ public sealed partial class NwcAssembly
     /// XRef entries that resolved to an existing file which this loader does not append
     /// (anything other than .nwc/.nwd, including nested .nwf files). A link to a native file
     /// (.rvt, .dwg, ...) is read through the Navisworks cache with the same name and the .nwc
-    /// extension when one exists, and lands here only without one. Populated by
+    /// extension when one exists, and lands here without one or when the cache records another
+    /// source file. Populated by
     /// <see cref="OpenNwf"/>; empty for assemblies built otherwise.
     /// </summary>
     public IReadOnlyList<NwcXRef> SkippedXRefs { get; internal set; } = [];
@@ -350,15 +351,20 @@ public sealed partial class NwcAssembly
     private sealed record LoadedReferences(
         List<NwcXRef> Unresolved,
         List<NwcXRef> Skipped,
-        List<(NwcXRef XRef, string Cache, string Source)> StaleCaches)
+        List<(NwcXRef XRef, string Cache, string Source)> StaleCaches,
+        List<(NwcXRef XRef, string Cache, string Source)> MismatchedCaches)
     {
         public void ApplyTo(NwcAssembly assembly, string kind)
         {
             assembly.UnresolvedXRefs = Unresolved;
             assembly.SkippedXRefs = Skipped;
-            if (Unresolved.Count == 0 && Skipped.Count == 0 && StaleCaches.Count == 0) return;
+            if (Unresolved.Count == 0 && Skipped.Count == 0 && StaleCaches.Count == 0 && MismatchedCaches.Count == 0) return;
 
             var diagnostics = assembly.Diagnostics.ToList();
+            diagnostics.AddRange(MismatchedCaches.Select(x => new NwcDiagnostic(
+                NwcDiagnosticSeverity.Warning,
+                "NwfCacheSourceMismatch",
+                $"{kind} '{x.XRef.EffectivePath}' was not read from '{x.Cache}', which was made from '{x.Source}'.")));
             diagnostics.AddRange(StaleCaches.Select(x => new NwcDiagnostic(
                 NwcDiagnosticSeverity.Warning,
                 "NwfCacheOlderThanSource",
@@ -391,20 +397,19 @@ public sealed partial class NwcAssembly
         var loadedPaths = new HashSet<string>(OperatingSystem.IsWindows()
             ? StringComparer.OrdinalIgnoreCase
             : StringComparer.Ordinal);
-        var result = new LoadedReferences([], [], []);
+        var result = new LoadedReferences([], [], [], []);
         foreach (var xref in references)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            bool found = xref.TryResolve(baseDir, out string resolved);
-            if (!(found && IsModelPath(resolved)) && TryResolveCache(xref, baseDir, found ? resolved : null, out string cache))
+            bool viaCache = false;
+            string? source = null;
+            string resolved;
+            bool found = IsNativeSource(xref)
+                ? TryResolveNative(xref, baseDir, out resolved, out source, out viaCache)
+                : xref.TryResolve(baseDir, out resolved);
+            if (viaCache && source is not null && File.GetLastWriteTimeUtc(source) > File.GetLastWriteTimeUtc(resolved))
             {
-                // A link to a native file (.rvt, .dwg, ...) is read through the Navisworks cache beside it.
-                if (found && File.GetLastWriteTimeUtc(resolved) > File.GetLastWriteTimeUtc(cache))
-                {
-                    result.StaleCaches.Add((xref, cache, resolved));
-                }
-                resolved = cache;
-                found = true;
+                result.StaleCaches.Add((xref, resolved, source));
             }
 
             if (!found)
@@ -416,7 +421,17 @@ public sealed partial class NwcAssembly
                 // Load every resolved file once, whatever the stored path spelled like.
                 if (IsModelPath(resolved))
                 {
-                    loadedDocs.Add(await OpenModel(resolved, options, asynchronous, cancellationToken).ConfigureAwait(false));
+                    var model = await OpenModel(resolved, options, asynchronous, cancellationToken).ConfigureAwait(false);
+                    if (viaCache && ContradictsLink(model.FileInfo.SourcePath, xref))
+                    {
+                        // A cache found by name only that records another source is another model
+                        result.MismatchedCaches.Add((xref, resolved, model.FileInfo.SourcePath!));
+                        result.Skipped.Add(xref);
+                    }
+                    else
+                    {
+                        loadedDocs.Add(model);
+                    }
                 }
                 else
                 {
@@ -436,36 +451,58 @@ public sealed partial class NwcAssembly
         path.EndsWith(".nwc", StringComparison.OrdinalIgnoreCase) ||
         path.EndsWith(".nwd", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>
-    /// Finds the Navisworks cache of a reference to a native file: a file with the same name and the
-    /// <c>.nwc</c> extension. When the native file exists the cache must be in its folder, as Navisworks
-    /// looks for it there; otherwise the cache path is resolved like the reference itself.
-    /// </summary>
-    private static bool TryResolveCache(NwcXRef xref, string baseDirectory, string? resolvedSource, out string cache)
+    // Native files Navisworks reads and caches as .nwc. A reference with another extension, such as a texture,
+    // is never read through a cache.
+    private static readonly HashSet<string> NativeSourceExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        cache = "";
-        string extension = ExtensionOf(xref.EffectivePath);
-        if (extension.Length == 0 ||
-            extension.Equals(".nwc", StringComparison.OrdinalIgnoreCase) ||
-            extension.Equals(".nwd", StringComparison.OrdinalIgnoreCase) ||
-            extension.Equals(".nwf", StringComparison.OrdinalIgnoreCase) ||
-            extension.Equals(".nwl", StringComparison.OrdinalIgnoreCase))
+        ".rvt", ".rfa", ".rte", ".dwg", ".dxf", ".dwf", ".dwfx", ".dgn", ".prp", ".prw", ".ifc", ".skp", ".3ds", ".prj",
+        ".fbx", ".rvm", ".stp", ".step", ".igs", ".iges", ".ipt", ".iam", ".ipj", ".jt", ".sat", ".sab", ".prt", ".asm",
+        ".sldprt", ".sldasm", ".catpart", ".catproduct", ".cgr", ".model", ".session", ".exp", ".3dm", ".stl", ".wrl",
+        ".wrz", ".x_t", ".x_b", ".xpr", ".xas", ".neu", ".g", ".dri", ".man", ".zfc", ".zfs", ".vue",
+    };
+
+    private static bool IsNativeSource(NwcXRef xref) => NativeSourceExtensions.Contains(ExtensionOf(xref.EffectivePath));
+
+    /// <summary>
+    /// Resolves a link to a native file the way Navisworks finds its cache: at each place the link may point to,
+    /// longest path first, an existing native file wins and is read through the <c>.nwc</c> with its name in its
+    /// folder (or skipped without one); otherwise a cache with the native file's name there is read.
+    /// </summary>
+    private static bool TryResolveNative(NwcXRef xref, string baseDirectory, out string resolved, out string? source, out bool viaCache)
+    {
+        foreach (string candidate in xref.CandidatePaths(baseDirectory))
         {
-            return false;
+            string cache = CachePath(candidate);
+            if (File.Exists(candidate))
+            {
+                source = candidate;
+                viaCache = File.Exists(cache);
+                resolved = viaCache ? cache : candidate;
+                return true;
+            }
+
+            if (File.Exists(cache))
+            {
+                source = null;
+                viaCache = true;
+                resolved = cache;
+                return true;
+            }
         }
 
-        if (resolvedSource is not null)
-        {
-            string sibling = Path.ChangeExtension(resolvedSource, ".nwc");
-            if (!File.Exists(sibling)) return false;
-            cache = sibling;
-            return true;
-        }
+        resolved = "";
+        source = null;
+        viaCache = false;
+        return false;
+    }
 
-        var cacheRef = new NwcXRef(
-            CachePath(xref.OriginalPath),
-            CachePath(xref.RemappedPath));
-        return cacheRef.TryResolve(baseDirectory, out cache);
+    /// <summary>Whether a cache records a source file whose extension matches neither stored path of the link.</summary>
+    private static bool ContradictsLink(string? recordedSource, NwcXRef xref)
+    {
+        string recorded = ExtensionOf(recordedSource ?? "");
+        if (recorded.Length == 0) return false;
+        return !recorded.Equals(ExtensionOf(xref.OriginalPath), StringComparison.OrdinalIgnoreCase) &&
+            !recorded.Equals(ExtensionOf(xref.RemappedPath), StringComparison.OrdinalIgnoreCase);
     }
 
     private static string CachePath(string path)
