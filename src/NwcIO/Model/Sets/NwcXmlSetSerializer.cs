@@ -21,10 +21,10 @@ public static class NwcXmlSetSerializer
     {
         ArgumentNullException.ThrowIfNull(sets);
         ArgumentNullException.ThrowIfNull(filePath);
-        EnsureReadableDepth(sets);
+        var doc = BuildDocument(sets);
 
         using var fs = File.Create(filePath);
-        Write(sets, fs);
+        SaveDocument(doc, fs);
     }
 
     /// <summary>
@@ -35,7 +35,15 @@ public static class NwcXmlSetSerializer
     {
         ArgumentNullException.ThrowIfNull(sets);
         ArgumentNullException.ThrowIfNull(stream);
-        EnsureReadableDepth(sets);
+        SaveDocument(BuildDocument(sets), stream);
+    }
+
+    /// <summary>Enumerates <paramref name="sets"/> once and builds the exchange document, checking the folder depth
+    /// before anything is written.</summary>
+    private static XDocument BuildDocument(IEnumerable<NwcSetItem> sets)
+    {
+        var items = sets.ToList();
+        EnsureReadableDepth(items);
 
         var root = new XElement("exchange",
             new XAttribute(XNamespace.Xmlns + "xsi", "http://www.w3.org/2001/XMLSchema-instance"),
@@ -44,12 +52,16 @@ public static class NwcXmlSetSerializer
         var selectionsets = new XElement("selectionsets");
         root.Add(selectionsets);
 
-        foreach (var item in sets)
+        foreach (var item in items)
         {
             selectionsets.Add(SerializeItem(item));
         }
 
-        var doc = new XDocument(new XDeclaration("1.0", "UTF-8", null), root);
+        return new XDocument(new XDeclaration("1.0", "UTF-8", null), root);
+    }
+
+    private static void SaveDocument(XDocument doc, Stream stream)
+    {
         using var writer = new StreamWriter(stream, Encoding.UTF8, bufferSize: 4096, leaveOpen: true);
         doc.Save(writer);
     }

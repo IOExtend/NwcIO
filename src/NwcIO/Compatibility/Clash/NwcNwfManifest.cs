@@ -47,8 +47,12 @@ public sealed class NwcNwfManifest
             Directory.CreateDirectory(dir);
         }
 
+        // Write the whole manifest first, so a manifest that cannot be written leaves the file as it was.
+        using var staged = new MemoryStream();
+        Write(staged);
         using var fs = File.Create(path);
-        Write(fs);
+        staged.Position = 0;
+        staged.CopyTo(fs);
     }
 
     /// <summary>
@@ -57,6 +61,11 @@ public sealed class NwcNwfManifest
     public void Write(Stream stream)
     {
         ArgumentNullException.ThrowIfNull(stream);
+        // Build the exchange sections before writing anything, so one that cannot be written leaves the stream unchanged.
+        XElement? setsXml = Sets.Count > 0 ? ExchangeRoot(s => NwcXmlSetSerializer.Write(Sets, s)) : null;
+        XElement? rulesXml = AppearanceProfiler.Rules.Count > 0
+            ? ExchangeRoot(s => NwcXmlAppearanceProfilerSerializer.Write(AppearanceProfiler, s))
+            : null;
         using var xml = XmlWriter.Create(stream, Settings);
 
         xml.WriteStartDocument();
@@ -81,13 +90,13 @@ public sealed class NwcNwfManifest
             XDocument.Parse(Sectioning.NwcXmlViewpointSerializer.Serialize(SavedViewpoints)).Root!.WriteTo(xml);
             xml.WriteEndElement();
         }
-        if (Sets.Count > 0)
+        if (setsXml is not null)
         {
-            WriteExchange(xml, "Sets", stream => NwcXmlSetSerializer.Write(Sets, stream));
+            WriteExchange(xml, "Sets", setsXml);
         }
-        if (AppearanceProfiler.Rules.Count > 0)
+        if (rulesXml is not null)
         {
-            WriteExchange(xml, "AppearanceRules", stream => NwcXmlAppearanceProfilerSerializer.Write(AppearanceProfiler, stream));
+            WriteExchange(xml, "AppearanceRules", rulesXml);
         }
 
         // Clash Tests
@@ -120,13 +129,18 @@ public sealed class NwcNwfManifest
         return Read(fs);
     }
 
-    private static void WriteExchange(XmlWriter xml, string element, Action<Stream> write)
+    private static XElement ExchangeRoot(Action<Stream> write)
     {
         using var stream = new MemoryStream();
         write(stream);
         stream.Position = 0;
+        return XDocument.Load(stream).Root!;
+    }
+
+    private static void WriteExchange(XmlWriter xml, string element, XElement exchange)
+    {
         xml.WriteStartElement(element);
-        XDocument.Load(stream).Root!.WriteTo(xml);
+        exchange.WriteTo(xml);
         xml.WriteEndElement();
     }
 

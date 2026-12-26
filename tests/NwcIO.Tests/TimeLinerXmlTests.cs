@@ -68,7 +68,8 @@ public class TimeLinerXmlTests
                 xml.Position = 0;
                 Assert.Single(NwcTimeLinerXmlSerializer.Read(xml).Tasks);
             }
-            var saved = NwcDocument.Open(new MemoryStream(new NwcDocumentBuilder().SetFileInfo("Deep.nwc").SetTimeLiner(deepest).Build().ToByteArray()));
+            using var deepStream = new MemoryStream(new NwcDocumentBuilder().SetFileInfo("Deep.nwc").SetTimeLiner(deepest).Build().ToByteArray());
+            var saved = NwcDocument.Open(deepStream);
             var task = Assert.Single(saved.TimeLiner!.Tasks);
             for (int level = 1; level < NwcTimeLinerXmlSerializer.MaxTaskDepth; level++)
             {
