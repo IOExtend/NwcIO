@@ -1977,6 +1977,8 @@ internal static class Program
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DllNotFoundException or EntryPointNotFoundException)
         {
+            // A file that cannot be opened, or a platform without the call, gives no identity to compare
+            return null;
         }
 
         return null;
