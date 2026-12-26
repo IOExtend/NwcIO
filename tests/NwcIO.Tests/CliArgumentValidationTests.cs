@@ -20,6 +20,10 @@ public class CliArgumentValidationTests
         return path;
     }
 
+    internal static void WriteModelFile(string path) => WriteModel(path);
+
+    internal static (int ExitCode, string StdOut, string StdErr) RunCli(params string[] args) => Run(args);
+
     private static void WriteModel(string path) =>
         new NwcDocumentBuilder().SetFileInfo("test.rvt")
             .AddMesh(new NwcMesh
@@ -1158,7 +1162,7 @@ public class CliArgumentValidationTests
         }
     }
 
-    private static bool TryHardLink(string target, string link)
+    internal static bool TryHardLink(string target, string link)
     {
         try
         {
@@ -1196,7 +1200,16 @@ public class CliArgumentValidationTests
             if (!TryHardLink(list, link)) return; // this file system or account may not make hard links
 
             string[] args = export == "nwf-xml" ? [list, Path.Join(dir, "out.glb"), "--nwf-xml", link] : [list, link];
-            var (exit, _, err) = Run(args);
+            var (exit, stdout, err) = Run(args);
+            if (export == "json")
+            {
+                // JSON replaces the directory entry it names, so the list behind the other link is left as it is
+                Assert.True(exit == 0, stdout + err);
+                Assert.Equal(before, File.ReadAllBytes(list));
+                Assert.NotEqual(before, File.ReadAllBytes(link));
+                return;
+            }
+
             Assert.Equal(1, exit);
             Assert.Contains("would replace it", err, StringComparison.Ordinal);
             Assert.Equal(before, File.ReadAllBytes(list));
@@ -1204,10 +1217,65 @@ public class CliArgumentValidationTests
             // A file of its own at that name is written
             File.Delete(link);
             File.WriteAllText(link, "old");
-            var (ok, stdout, okErr) = Run(args);
-            Assert.True(ok == 0, stdout + okErr);
+            var (ok, okOut, okErr) = Run(args);
+            Assert.True(ok == 0, okOut + okErr);
             Assert.NotEqual("old", File.ReadAllText(link));
             Assert.Equal(before, File.ReadAllBytes(list));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void ManifestInput_LeavesTheManifestAsItIsWhenJsonReplacesAHardLinkToIt()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "cli-manifest-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string models = Path.Join(dir, "models");
+            Directory.CreateDirectory(models);
+            WriteModel(Path.Join(models, "a.nwc"));
+            string manifest = Path.Join(dir, "fed.nwf.xml");
+            var (made, madeOut, madeErr) = Run([models, Path.Join(dir, "first.glb"), "--nwf-xml", manifest]);
+            Assert.True(made == 0 && File.Exists(manifest), madeOut + madeErr);
+            byte[] before = File.ReadAllBytes(manifest);
+            string link = Path.Join(dir, "link.json");
+            if (!TryHardLink(manifest, link)) return;
+
+            var (exit, stdout, err) = Run([manifest, link]);
+            Assert.True(exit == 0, stdout + err);
+            Assert.Equal(before, File.ReadAllBytes(manifest));
+            Assert.NotEqual(before, File.ReadAllBytes(link));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void IsSameFile_IgnoresWhoElseHasTheFileOpen()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "cli-same-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string file = Path.Join(dir, "a.txt");
+            File.WriteAllText(file, "a");
+            string link = Path.Join(dir, "link.txt");
+            if (!TryHardLink(file, link)) return;
+            using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                Assert.True(NwcIO.Cli.Program.IsSameFile(file, link));
+            }
+
+            using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                Assert.False(NwcIO.Cli.Program.IsSameFile(file, Path.Join(dir, "missing.txt")));
+            }
         }
         finally
         {
@@ -1377,6 +1445,42 @@ public class CliArgumentValidationTests
         }
         finally
         {
+            Directory.Delete(dir, true);
+        }
+    }
+}
+
+[CollectionDefinition("Working directory", DisableParallelization = true)]
+public sealed class WorkingDirectoryTests;
+
+[Collection("Working directory")]
+public class CliDashOutputTests
+{
+    [Fact]
+    public void NwlInput_TakesADashForAnOutputFlagAsAFileName()
+    {
+        // Only the positional output writes to standard output for "-"; --nwf-xml - writes a file named "-", which
+        // is refused when it is the list by another link
+        string dir = Path.Join(Path.GetTempPath(), "cli-dash-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        string previous = Environment.CurrentDirectory;
+        try
+        {
+            Environment.CurrentDirectory = dir;
+            CliArgumentValidationTests.WriteModelFile(Path.Join(dir, "a.nwc"));
+            string list = Path.Join(dir, "fed.nwl");
+            File.WriteAllText(list, "a.nwc\n");
+            byte[] before = File.ReadAllBytes(list);
+            if (!CliArgumentValidationTests.TryHardLink(list, Path.Join(dir, "-"))) return;
+
+            var (exit, _, err) = CliArgumentValidationTests.RunCli([list, Path.Join(dir, "out.glb"), "--nwf-xml", "-"]);
+            Assert.Equal(1, exit);
+            Assert.Contains("would replace it", err, StringComparison.Ordinal);
+            Assert.Equal(before, File.ReadAllBytes(list));
+        }
+        finally
+        {
+            Environment.CurrentDirectory = previous;
             Directory.Delete(dir, true);
         }
     }

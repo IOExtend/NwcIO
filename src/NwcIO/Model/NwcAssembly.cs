@@ -459,21 +459,18 @@ public sealed partial class NwcAssembly
             return Path.Join(baseDirectory, relative);
 
         string root = (Path.GetPathRoot(baseDirectory) ?? baseDirectory).TrimEnd('\\') + "\\";
-        var parts = baseDirectory.Length > root.Length
-            ? baseDirectory[root.Length..].Split('\\', StringSplitOptions.RemoveEmptyEntries).ToList()
+        string[] parts = baseDirectory.Length > root.Length
+            ? baseDirectory[root.Length..].Split('\\', StringSplitOptions.RemoveEmptyEntries)
             : [];
-        foreach (string segment in relative.Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries).Where(segment => segment != "."))
-        {
-            if (segment == "..")
-            {
-                if (parts.Count > 0) parts.RemoveAt(parts.Count - 1);
-                continue;
-            }
 
-            parts.Add(segment);
-        }
-
-        return root + string.Join('\\', parts);
+        // The entry is normalized as an ordinary path is (separators, . and .., trailing dots and spaces), over stand-ins
+        // for the folder's own segments, which keep their verbatim spelling
+        const string StandIn = "\uE000nwcio";
+        string ordinary = @"C:\" + string.Concat(parts.Select((_, i) => StandIn + i + "\\")) + relative;
+        string[] normalized = Path.GetFullPath(ordinary)[3..].Split('\\', StringSplitOptions.RemoveEmptyEntries);
+        int kept = 0;
+        while (kept < normalized.Length && kept < parts.Length && normalized[kept] == StandIn + kept) kept++;
+        return root + string.Join('\\', parts[..kept].Concat(normalized[kept..]));
     }
 
     private static char? DriveOf(string root)
@@ -491,8 +488,11 @@ public sealed partial class NwcAssembly
         if (!OperatingSystem.IsWindows() || (!full.StartsWith(@"\\?\", StringComparison.Ordinal) && !full.StartsWith(@"\\.\", StringComparison.Ordinal)))
             return full;
         string rest = full[4..];
-        if (rest.StartsWith(@"UNC\", StringComparison.OrdinalIgnoreCase)) return Path.GetFullPath(@"\\" + rest[4..]);
-        return rest.Length >= 2 && char.IsAsciiLetter(rest[0]) && rest[1] == ':' ? Path.GetFullPath(rest) : full;
+        // Only where the ordinary spelling names the same entry: a verbatim path keeps a trailing dot or space that the
+        // ordinary one drops, so then it names another file
+        string? ordinary = rest.StartsWith(@"UNC\", StringComparison.OrdinalIgnoreCase) ? @"\\" + rest[4..]
+            : rest.Length >= 2 && char.IsAsciiLetter(rest[0]) && rest[1] == ':' ? rest : null;
+        return ordinary is not null && Path.GetFullPath(ordinary) == ordinary ? ordinary : full;
     }
 
     private static bool IsModelPath(string path) =>

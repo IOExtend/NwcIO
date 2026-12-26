@@ -1806,6 +1806,49 @@ public class AssemblyTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OpenNwl_TellsAFolderWithATrailingDotFromTheOneWithout(bool asynchronous)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string dir = Path.GetFullPath(Path.Join(Path.GetTempPath(), "nwcio-nwl-" + Guid.NewGuid().ToString("N")));
+        string verbatim = @"\\?\" + dir;
+        Directory.CreateDirectory(Path.Join(dir, "sub"));
+        Directory.CreateDirectory(verbatim + @"\sub.");
+        try
+        {
+            CreateComponentModel("A.rvt", 1, offsetX: 0).Save(Path.Join(dir, "sub", "model.nwc"));
+            CreateComponentModel("B.rvt", 2, offsetX: 100).Save(verbatim + @"\sub.\model.nwc");
+            string nwl = Path.Join(dir, "project.nwl");
+
+            // A relative entry resolves as an ordinary path does, whichever way the list is spelled
+            File.WriteAllText(nwl, "sub./model.nwc\n");
+            foreach (string listPath in new[] { nwl, verbatim + @"\project.nwl" })
+            {
+                var assembly = asynchronous ? await NwcAssembly.OpenNwlAsync(listPath) : NwcAssembly.OpenNwl(listPath);
+                Assert.Equal("A.rvt", Assert.Single(assembly.Models).FileInfo.SourcePath);
+            }
+
+            // Two absolute entries that name different files load both, in either order
+            foreach (bool dottedFirst in new[] { false, true })
+            {
+                string[] entries = [Path.Join(dir, "sub", "model.nwc"), verbatim + @"\sub.\model.nwc"];
+                if (dottedFirst) Array.Reverse(entries);
+                File.WriteAllLines(nwl, entries);
+                var assembly = asynchronous ? await NwcAssembly.OpenNwlAsync(nwl) : NwcAssembly.OpenNwl(nwl);
+                Assert.Equal(["A.rvt", "B.rvt"], assembly.Models.Select(m => m.FileInfo.SourcePath).Order());
+            }
+
+            Assert.Equal(verbatim + @"\sub.\model.nwc", NwcAssembly.LoadKey(verbatim + @"\sub.\model.nwc"));
+            Assert.Equal(Path.Join(dir, "sub", "model.nwc"), NwcAssembly.LoadKey(verbatim + @"\sub\model.nwc"));
+        }
+        finally
+        {
+            Directory.Delete(verbatim, recursive: true);
+        }
+    }
+
     [Fact]
     public void LoadKey_ReadsAVerbatimDriveOrSharePathAsThatPath()
     {

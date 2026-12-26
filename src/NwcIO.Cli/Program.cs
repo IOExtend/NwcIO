@@ -688,6 +688,10 @@ internal static class Program
                     outputPath ??= inputPath[..^(isNwl ? ".nwl" : ".nwf.xml").Length] + ".glb";
                 string inputFull = CanonicalPath(inputPath);
                 var pathComparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                // The positional output alone takes "-" for standard output, and as JSON it replaces the directory entry
+                // it names, so there a hard link to the input is left as it is; every other writer writes into the file
+                string[] replacing = [".bcf", ".bcfzip", ".html", ".htm", ".ifc", ".glb", ".obj", ".nwc"];
+                bool positionalJson = outputPath is not null && !replacing.Any(e => outputPath.EndsWith(e, StringComparison.OrdinalIgnoreCase));
                 foreach (string? destination in new[]
                 {
                     outputPath, explicitScenePath, explicitGlbPath, explicitObjPath, explicitIfcPath, explicitNwcPath, explicitBcfPath,
@@ -696,9 +700,11 @@ internal static class Program
                     explicitClashMatrixMdPath, explicitClashMatrixBcfPath, explicitTimeLinerMsProjectPath, explicitTimeLinerPrimaveraPath,
                 })
                 {
-                    // Also another entry of the same file, such as a hard link, as some exports write into the file in place
-                    if (!string.IsNullOrEmpty(destination) && destination != "-" &&
-                        (string.Equals(CanonicalPath(destination), inputFull, pathComparison) || IsSameFile(inputPath, destination)))
+                    bool positional = ReferenceEquals(destination, outputPath);
+                    if (string.IsNullOrEmpty(destination) || (positional && destination == "-")) continue;
+                    // Also another entry of the same file, such as a hard link, for a writer that writes into the file
+                    if (string.Equals(CanonicalPath(destination), inputFull, pathComparison) ||
+                        (!(positional && positionalJson) && IsSameFile(inputPath, destination)))
                     {
                         @err.WriteLine($"Error: Output '{destination}' is the input '{inputPath}' and would replace it.");
                         return 1;
@@ -1933,31 +1939,77 @@ internal static class Program
         return current;
     }
 
-    /// <summary>Whether two existing paths open one file, such as two hard links to it: with the first held open for
-    /// exclusive use, the second cannot be opened for exclusive use although it could be a moment before. A path that
-    /// cannot be opened at all is not taken for the same file.</summary>
-    internal static bool IsSameFile(string first, string second)
+    /// <summary>Whether two existing paths name one file, such as two hard links to it, by the file's identity: its volume
+    /// and file index on Windows, its device and inode on Linux and macOS. False where the identity cannot be read.</summary>
+    internal static bool IsSameFile(string first, string second) =>
+        FileIdentity(first) is { } a && FileIdentity(second) is { } b && a == b;
+
+    internal static (ulong Device, ulong File)? FileIdentity(string path)
     {
-        if (!File.Exists(first) || !File.Exists(second)) return false;
         try
         {
-            using (new FileStream(second, FileMode.Open, FileAccess.Read, FileShare.None)) { }
-            using var held = new FileStream(first, FileMode.Open, FileAccess.Read, FileShare.None);
-            try
+            if (!File.Exists(path)) return null;
+            if (OperatingSystem.IsWindows())
             {
-                using (new FileStream(second, FileMode.Open, FileAccess.Read, FileShare.None)) { }
-                return false;
+                using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                var info = new byte[52]; // BY_HANDLE_FILE_INFORMATION
+                if (!GetFileInformationByHandle(handle, info)) return null;
+                return (BitConverter.ToUInt32(info, 28), (ulong)BitConverter.ToUInt32(info, 44) << 32 | BitConverter.ToUInt32(info, 48));
             }
-            catch (IOException)
+
+            var arch = RuntimeInformation.ProcessArchitecture;
+            var buffer = new byte[512]; // larger than struct stat on every platform handled here
+            if (OperatingSystem.IsLinux() && arch is Architecture.X64 or Architecture.Arm64)
             {
-                return true;
+                // st_dev and st_ino are the first two 64-bit fields on both, with glibc and with musl
+                if (UnixStat(["libc.so.6", "libc"], "stat", path, buffer) is not 0 &&
+                    UnixXStat(["libc.so.6"], arch == Architecture.X64 ? 1 : 0, path, buffer) is not 0) return null;
+                return (BitConverter.ToUInt64(buffer, 0), BitConverter.ToUInt64(buffer, 8));
+            }
+
+            if (OperatingSystem.IsMacOS())
+            {
+                // The 64-bit-inode struct stat: a 32-bit st_dev, then mode and link count, then st_ino at byte 8
+                string entry = arch == Architecture.X64 ? "stat$INODE64" : "stat";
+                if (UnixStat(["/usr/lib/libSystem.B.dylib"], entry, path, buffer) is not 0) return null;
+                return (BitConverter.ToUInt32(buffer, 0), BitConverter.ToUInt64(buffer, 8));
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DllNotFoundException or EntryPointNotFoundException)
         {
-            return false;
         }
+
+        return null;
     }
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int StatFunction([MarshalAs(UnmanagedType.LPUTF8Str)] string path, [Out] byte[] buffer);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int XStatFunction(int version, [MarshalAs(UnmanagedType.LPUTF8Str)] string path, [Out] byte[] buffer);
+
+    // -1 when the library or the function is not there, so the caller can try another
+    private static int UnixStat(string[] libraries, string entry, string path, byte[] buffer) =>
+        Export(libraries, entry) is { } function ? Marshal.GetDelegateForFunctionPointer<StatFunction>(function)(path, buffer) : -1;
+
+    private static int UnixXStat(string[] libraries, int version, string path, byte[] buffer) =>
+        Export(libraries, "__xstat") is { } function ? Marshal.GetDelegateForFunctionPointer<XStatFunction>(function)(version, path, buffer) : -1;
+
+    private static IntPtr? Export(string[] libraries, string entry)
+    {
+        foreach (string library in libraries)
+        {
+            if (NativeLibrary.TryLoad(library, out IntPtr handle) && NativeLibrary.TryGetExport(handle, entry, out IntPtr function))
+                return function;
+        }
+
+        return null;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle file, [Out] byte[] information);
 
     /// <summary>A verbatim or device spelling of a drive path (<c>\\?\C:\</c>) or of a share (<c>\\?\UNC\</c>) as the
     /// ordinary path; any other device path, such as a volume's own name, is already fully qualified and is kept, in
@@ -1966,8 +2018,11 @@ internal static class Program
     {
         if (!full.StartsWith(@"\\?\", StringComparison.Ordinal) && !full.StartsWith(@"\\.\", StringComparison.Ordinal)) return full;
         string rest = full[4..];
-        if (rest.StartsWith(@"UNC\", StringComparison.OrdinalIgnoreCase)) return Path.GetFullPath(@"\\" + rest[4..]);
-        if (rest.Length >= 2 && char.IsAsciiLetter(rest[0]) && rest[1] == ':') return Path.GetFullPath(rest);
+        // Only where the ordinary spelling names the same entry: a verbatim path keeps a trailing dot or space that the
+        // ordinary one drops, so then it names another file
+        string? ordinary = rest.StartsWith(@"UNC\", StringComparison.OrdinalIgnoreCase) ? @"\\" + rest[4..]
+            : rest.Length >= 2 && char.IsAsciiLetter(rest[0]) && rest[1] == ':' ? rest : null;
+        if (ordinary is not null && Path.GetFullPath(ordinary) == ordinary) return ordinary;
         return @"\\?\" + rest;
     }
 
