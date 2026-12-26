@@ -199,6 +199,11 @@ public sealed partial class NwcDocument
             fileInfo = PartitionHeaderParser.Parse(await headerStream.LoadAsync().ConfigureAwait(false), readWriterUnit: segments is null);
         }
 
+        if (options.AcceptSourcePath is { } acceptSource && !acceptSource(fileInfo.SourcePath))
+        {
+            throw new Internal.NwcSourceRejectedException(fileInfo.SourcePath);
+        }
+
         fileInfo.FormatVersion ??= container.Sections.Select(s => s.InternalVersion).FirstOrDefault(v => v is not null);
         bool linkedWriterCache = segments is null && fileInfo.Options.Contains(WriterSceneLinks.MetreCacheOption);
         var declaredUnit = options.LengthUnit ?? (segments is null

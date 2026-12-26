@@ -397,6 +397,7 @@ public sealed partial class NwcAssembly
         var loadedPaths = new HashSet<string>(OperatingSystem.IsWindows()
             ? StringComparer.OrdinalIgnoreCase
             : StringComparer.Ordinal);
+        var recordedSources = new Dictionary<string, string?>(loadedPaths.Comparer);
         var result = new LoadedReferences([], [], [], []);
         foreach (var xref in references)
         {
@@ -407,35 +408,60 @@ public sealed partial class NwcAssembly
             bool found = IsNativeSource(xref)
                 ? TryResolveNative(xref, baseDir, out resolved, out source, out viaCache)
                 : xref.TryResolve(baseDir, out resolved);
-            if (viaCache && source is not null && File.GetLastWriteTimeUtc(source) > File.GetLastWriteTimeUtc(resolved))
-            {
-                result.StaleCaches.Add((xref, resolved, source));
-            }
 
             if (!found)
             {
                 result.Unresolved.Add(xref);
             }
-            else if (loadedPaths.Add(Path.GetFullPath(resolved)))
+            else if (!IsModelPath(resolved))
             {
-                // Load every resolved file once, whatever the stored path spelled like.
-                if (IsModelPath(resolved))
+                if (loadedPaths.Add(Path.GetFullPath(resolved))) result.Skipped.Add(xref);
+            }
+            else
+            {
+                string full = Path.GetFullPath(resolved);
+                bool accepted = true;
+                if (viaCache)
                 {
-                    var model = await OpenModel(resolved, options, asynchronous, cancellationToken).ConfigureAwait(false);
-                    if (viaCache && ContradictsLink(model.FileInfo.SourcePath, xref))
+                    // A cache found by name must have been made from the linked file; check each link before
+                    // the cache's geometry is decoded or handed to a placement callback.
+                    if (!recordedSources.TryGetValue(full, out string? recorded))
                     {
-                        // A cache found by name only that records another source is another model
-                        result.MismatchedCaches.Add((xref, resolved, model.FileInfo.SourcePath!));
+                        try
+                        {
+                            var model = await OpenModel(resolved,
+                                (options ?? NwcReaderOptions.Default).WithSourceCheck(path => !ContradictsLink(path, xref)),
+                                asynchronous, cancellationToken).ConfigureAwait(false);
+                            recordedSources[full] = model.FileInfo.SourcePath;
+                            loadedPaths.Add(full);
+                            loadedDocs.Add(model);
+                            recorded = model.FileInfo.SourcePath;
+                        }
+                        catch (NwcSourceRejectedException rejected)
+                        {
+                            recordedSources[full] = rejected.SourcePath;
+                            recorded = rejected.SourcePath;
+                        }
+                    }
+
+                    if (ContradictsLink(recorded, xref))
+                    {
+                        accepted = false;
+                        result.MismatchedCaches.Add((xref, resolved, recorded!));
                         result.Skipped.Add(xref);
                     }
-                    else
+                    else if (source is not null && File.GetLastWriteTimeUtc(source) > File.GetLastWriteTimeUtc(resolved))
                     {
-                        loadedDocs.Add(model);
+                        result.StaleCaches.Add((xref, resolved, source));
                     }
                 }
-                else
+
+                // Load every accepted file once, whatever the stored path spelled like.
+                if (accepted && loadedPaths.Add(full))
                 {
-                    result.Skipped.Add(xref);
+                    var model = await OpenModel(resolved, options, asynchronous, cancellationToken).ConfigureAwait(false);
+                    recordedSources[full] = model.FileInfo.SourcePath;
+                    loadedDocs.Add(model);
                 }
             }
 
@@ -496,14 +522,18 @@ public sealed partial class NwcAssembly
         return false;
     }
 
-    /// <summary>Whether a cache records a source file whose extension matches neither stored path of the link.</summary>
+    /// <summary>Whether a cache records a source file whose name matches neither stored path of the link. Folders are
+    /// ignored, so a cache made before the project moved still counts.</summary>
     private static bool ContradictsLink(string? recordedSource, NwcXRef xref)
     {
-        string recorded = ExtensionOf(recordedSource ?? "");
+        string recorded = FileNameOf(recordedSource);
         if (recorded.Length == 0) return false;
-        return !recorded.Equals(ExtensionOf(xref.OriginalPath), StringComparison.OrdinalIgnoreCase) &&
-            !recorded.Equals(ExtensionOf(xref.RemappedPath), StringComparison.OrdinalIgnoreCase);
+        return !recorded.Equals(FileNameOf(xref.OriginalPath), StringComparison.OrdinalIgnoreCase) &&
+            !recorded.Equals(FileNameOf(xref.RemappedPath), StringComparison.OrdinalIgnoreCase);
     }
+
+    private static string FileNameOf(string? path) =>
+        string.IsNullOrEmpty(path) ? "" : path[(path.LastIndexOfAny(['/', '\\']) + 1)..];
 
     private static string CachePath(string path)
     {
