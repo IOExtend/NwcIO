@@ -55,6 +55,19 @@ public sealed class NwcReaderOptions
     /// </remarks>
     public Model.NwcMeshPlacementHandler? OnBorrowedMeshPlacement { get; set; }
 
+    /// <summary>
+    /// Called with the source path recorded in the file header before any geometry is decoded; returning false stops
+    /// the open with <see cref="Internal.NwcSourceRejectedException"/>. Used by the NWF loader to check a cache found by name.
+    /// </summary>
+    internal Func<string?, bool>? AcceptSourcePath { get; private set; }
+
+    internal NwcReaderOptions WithSourceCheck(Func<string?, bool> accept)
+    {
+        var copy = (NwcReaderOptions)MemberwiseClone();
+        copy.AcceptSourcePath = accept;
+        return copy;
+    }
+
     internal void ValidatePlacementCallbacks()
     {
         if (OnMeshPlacement is not null && OnBorrowedMeshPlacement is not null)
