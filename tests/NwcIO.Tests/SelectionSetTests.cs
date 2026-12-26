@@ -95,42 +95,101 @@ public class SelectionSetTests
     }
 
     [Theory]
-    [InlineData("<exchange><selectionsets>", false)]
-    [InlineData("<exchange><selectionsets>", true)]
-    [InlineData("LcRevitExport", false)]
-    public void Open_ReadsNoSetsFromTheRestOfAGeometryRecord(string kind, bool tooDeep)
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Open_WarnsForDeepSetXmlThatTheCatalogPutsInsideAGeometryRecord(bool catalogInNextSection)
     {
-        // The rest of a mesh record whose name is set XML is geometry: no sets come from it, nothing is reported, and a
-        // save does not make them up
-        string name = kind == "LcRevitExport"
-            ? "<exchange><selectionsets><selectionset name=\"LcRevitExport\"/></selectionsets></exchange>"
-            : tooDeep ? NestedFolders(NwcXmlSetSerializer.MaxFolderDepth + 1) : NestedFolders(1);
-        var (_, head, tail, catalog) = SplitAtName(name);
+        // A mesh record split at its name, which is set XML with folders nested too deep: the catalog puts the second
+        // chunk inside the record, so its depth is a warning and a strict open still reads the mesh, wherever the
+        // catalog is, as the mesh reader takes the chunks before it by index
+        var (_, head, tail, catalog) = SplitAtName(NestedFolders(NwcXmlSetSerializer.MaxFolderDepth + 1));
+        byte[] file = catalogInNextSection
+            ? [.. NwcContainerWriter.Write([head, tail]), .. NwcContainerWriter.Write([catalog])]
+            : NwcContainerWriter.Write([head, tail, catalog]);
         foreach (bool keepCatalog in new[] { true, false })
         {
-            using var input = new MemoryStream(NwcContainerWriter.Write([head, tail, catalog]));
-            var options = new NwcReaderOptions { Strict = true, KeepStreamCatalog = keepCatalog };
-            var document = NwcDocument.Open(input, options);
+            using var input = new MemoryStream(file);
+            var document = NwcDocument.Open(input, new NwcReaderOptions { Strict = true, KeepStreamCatalog = keepCatalog });
             var read = Assert.Single(document.Meshes);
             Assert.Equal(7, read.Id);
             Assert.Equal([0, 1, 2], read.Indices);
-            Assert.Empty(document.SelectionSets);
-            Assert.DoesNotContain(document.Diagnostics, d => d.Code == "selection-sets-unreadable");
-
-            using var saved = new MemoryStream();
-            document.Save(saved);
-            saved.Position = 0;
-            Assert.Empty(NwcDocument.Open(saved).SelectionSets);
+            var warning = Assert.Single(document.Diagnostics, d => d.Code == "selection-sets-unreadable");
+            Assert.Equal(NwcDiagnosticSeverity.Warning, warning.Severity);
         }
 
-        // The same XML in a stream of its own is a set stream (a set named after a node class is taken for a scene tree,
-        // as before)
-        if (kind == "LcRevitExport") return;
-        byte[] text = Encoding.UTF8.GetBytes(name);
-        using var own = new MemoryStream(NwcContainerWriter.Write([[.. Words(100, 105, 1, text.Length), .. text]]));
-        var alone = NwcDocument.Open(own);
-        if (tooDeep) Assert.Single(alone.Diagnostics, d => d.Code == "selection-sets-unreadable" && d.Severity == NwcDiagnosticSeverity.Error);
-        else Assert.Single(alone.SelectionSets);
+        // A set named after a node class is a scene tree, as before, so nothing is reported for it
+        var (_, revitHead, revitTail, revitCatalog) = SplitAtName("<exchange><selectionsets><selectionset name=\"LcRevitExport\"/></selectionsets></exchange>");
+        using var revit = new MemoryStream(NwcContainerWriter.Write([revitHead, revitTail, revitCatalog]));
+        var revitDocument = NwcDocument.Open(revit, new NwcReaderOptions { Strict = true });
+        Assert.Single(revitDocument.Meshes);
+        Assert.Empty(revitDocument.SelectionSets);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(NwcXmlSetSerializer.MaxFolderDepth + 1)]
+    public void Open_ReadsASetStreamAfterAWholeRecordAsBefore_AndWarnsWhenTheCatalogClaimsIt(int depth)
+    {
+        // A whole triangle record, then a framed set stream: a catalog with one record over both puts the set inside
+        // the record, and one with a record for each does not
+        var triangle = new NwcMesh { Id = 3, Vertices = [new(0, 0, 0), new(1, 0, 0), new(0, 1, 0)], Indices = [0, 1, 2] };
+        NwcStreamSerializer.BuildGeometryAndTocStreams([triangle], out byte[] record, out _);
+        byte[] text = Encoding.UTF8.GetBytes(NestedFolders(depth));
+        byte[] set = [.. Words(100, 105, 1, text.Length), .. text];
+        int g = record.Length, n = set.Length;
+        foreach (bool claimed in new[] { true, false })
+        {
+            byte[] catalog = claimed ? Words(1, 2, g, n, g + n) : Words(2, 2, g, n, g, n);
+            byte[] file = NwcContainerWriter.Write([record, set, catalog]);
+            using var input = new MemoryStream(file);
+            var document = NwcDocument.Open(input);
+            Assert.Equal(3, Assert.Single(document.Meshes).Id);
+            if (depth == 1)
+            {
+                // Sets are read from the stream as before, and kept by a save
+                Assert.Single(document.SelectionSets);
+                using var saved = new MemoryStream();
+                document.Save(saved);
+                saved.Position = 0;
+                Assert.Single(NwcDocument.Open(saved).SelectionSets);
+                continue;
+            }
+
+            var diagnostic = Assert.Single(document.Diagnostics, d => d.Code == "selection-sets-unreadable");
+            Assert.Equal(claimed ? NwcDiagnosticSeverity.Warning : NwcDiagnosticSeverity.Error, diagnostic.Severity);
+            using var strict = new MemoryStream(file);
+            if (claimed) NwcDocument.Open(strict, new NwcReaderOptions { Strict = true });
+            else Assert.Throws<InvalidDataException>(() => NwcDocument.Open(strict, new NwcReaderOptions { Strict = true }));
+        }
+    }
+
+    [Fact]
+    public void Open_ChecksADeepSetInsideALargeGeometryRecordWithoutInflatingTheRecord()
+    {
+        // The check reads only the record's header from the deferred chunk that holds it
+        var vertices = Enumerable.Range(0, 200_000).Select(i => new Vector3d(i, 0, 0)).ToList();
+        string name = NestedFolders(NwcXmlSetSerializer.MaxFolderDepth + 1);
+        name += new string(' ', (4 - Encoding.UTF8.GetByteCount(name) % 4) % 4);
+        var mesh = new NwcMesh { Id = 7, Name = name, Vertices = vertices, Indices = [0, 1, 2] };
+        NwcStreamSerializer.BuildGeometryAndTocStreams([mesh], out byte[] record, out _);
+        int at = record.AsSpan().IndexOf(Encoding.UTF8.GetBytes("<exchange>"));
+        byte[] file = NwcContainerWriter.Write([record[..at], record[at..], Words(1, 2, at, record.Length - at, record.Length)]);
+        var options = new NwcReaderOptions { KeepStreamCatalog = false, ReadMeshes = false };
+        string path = Path.Join(Path.GetTempPath(), "nwcio-sets-" + Guid.NewGuid().ToString("N") + ".nwc");
+        File.WriteAllBytes(path, file);
+        try
+        {
+            NwcDocument.Open(path, options);
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            var document = NwcDocument.Open(path, options);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.Single(document.Diagnostics, d => d.Code == "selection-sets-unreadable" && d.Severity == NwcDiagnosticSeverity.Warning);
+            Assert.True(allocated < 2_000_000, $"allocated {allocated} bytes");
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     [Theory]

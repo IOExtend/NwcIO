@@ -41,69 +41,71 @@ internal static class StreamClassifier
         }
     }
 
-    /// <summary>The set streams that the mesh reader takes in whole as part of one geometry record: a stream after the
-    /// first chunk the catalog lists, in the catalog's section, that lies entirely inside a record, by the catalog's
-    /// record lengths over the chunks' own lengths, which opens with a geometry header. Such a stream is the rest of a
-    /// record, such as its mesh name, whatever its own bytes look like. A stream that starts a record, or reaches past
-    /// the record it starts in, is not one.</summary>
-    internal static async ValueTask<HashSet<int>> GeometryContinuationsAsync(IReadOnlyList<LcRawStream> streams)
+    /// <summary>Whether the catalog puts this stream inside a geometry record: the mesh reader's chunks (the streams before
+    /// the catalog, by index), its record lengths, and a record that starts before the stream, reaches to its end and
+    /// opens with a geometry header. Such a stream may be the rest of a record whose mesh name reads as set XML, or a
+    /// set stream that a catalog miscounts; the bytes cannot tell which.</summary>
+    internal static async ValueTask<bool> InsideGeometryRecordAsync(IReadOnlyList<LcRawStream> streams, int index)
     {
-        var continuations = new HashSet<int>();
         var toc = streams.FirstOrDefault(s => s.Kind == NwcStreamKind.Toc);
-        if (toc is null || toc.DecompressedLength < 16) return continuations;
+        if (toc is null || toc.DecompressedLength < 16) return false;
         byte[] catalog = await toc.GetDataAsync().ConfigureAwait(false);
         int records = ReadInt32(catalog, 0);
         int chunks = ReadInt32(catalog, 4);
-        int first = toc.Index - chunks;
-        // The bounds the mesh reader keeps to
-        if (records <= 0 || chunks <= 0 || chunks > 5000 || first < 0) return continuations;
+        if (records <= 0 || chunks <= 0 || chunks > 5000) return false;
         int lengths = 8 + 4 * chunks;
-        if (lengths > catalog.Length || records > (catalog.Length - lengths) / 4) return continuations;
+        if (lengths > catalog.Length || records > (catalog.Length - lengths) / 4) return false;
 
-        var candidates = Enumerable.Range(first + 1, chunks - 1)
-            .Where(i => streams[i].Kind == NwcStreamKind.SelectionSets && streams[i].SectionIndex == toc.SectionIndex)
-            .ToList();
-        if (candidates.Count == 0) return continuations;
+        // The chunks the mesh reader takes
+        int first = toc.Index - chunks;
+        if (first < 0) first = 1;
+        int end = Math.Min(streams.Count, first + chunks);
+        if (index <= first || index >= end) return false;
+        var chunkStart = new long[end - first + 1];
+        for (int c = first; c < end; c++) chunkStart[c - first + 1] = chunkStart[c - first] + streams[c].DecompressedLength;
+        long from = chunkStart[index - first], to = chunkStart[index - first + 1];
 
-        var chunkStart = new long[chunks + 1];
-        for (int c = 0; c < chunks; c++) chunkStart[c + 1] = chunkStart[c] + streams[first + c].DecompressedLength;
-
-        long position = 0;
-        for (int r = 0; r < records && position < chunkStart[chunks]; r++)
+        // The record that holds the stream's first byte, as the mesh reader cuts the records
+        long position = 0, total = chunkStart[^1];
+        for (int r = 0; r < records && position < total; r++)
         {
-            long length = Math.Min(ReadInt32(catalog, lengths + 4 * r), chunkStart[chunks] - position);
-            if (length < 0) break;
-            long end = position + length;
-            foreach (int i in candidates)
+            long length = Math.Min(ReadInt32(catalog, lengths + 4 * r), total - position);
+            if (length < 0) return false;
+            if (position + length > from)
             {
-                int c = i - first;
-                if (position < chunkStart[c] && chunkStart[c + 1] <= end && length >= 24 &&
-                    await IsGeometryHeaderAsync(streams, first, chunkStart, position).ConfigureAwait(false))
-                {
-                    continuations.Add(i);
-                }
+                if (position >= from || position + length < to || length < 24) return false;
+                return await OpensWithGeometryHeaderAsync(streams, first, chunkStart, position).ConfigureAwait(false);
             }
 
-            position = end;
+            position += length;
         }
 
-        return continuations;
+        return false;
     }
 
-    // Whether the record at this offset of the chunks opens like the geometry records the mesh reader reads
-    private static async ValueTask<bool> IsGeometryHeaderAsync(IReadOnlyList<LcRawStream> streams, int first, long[] chunkStart, long position)
+    // Whether the record at this offset of the chunks opens like the geometry records the mesh reader decodes; each
+    // chunk the 16 header bytes span is read once, and only up to them
+    private static async ValueTask<bool> OpensWithGeometryHeaderAsync(IReadOnlyList<LcRawStream> streams, int first, long[] chunkStart, long position)
     {
         var header = new byte[16];
-        for (int b = 0; b < header.Length; b++)
+        int filled = 0;
+        int c = Array.FindLastIndex(chunkStart, start => start <= position);
+        while (filled < header.Length && c < chunkStart.Length - 1)
         {
-            long at = position + b;
-            int c = Array.FindLastIndex(chunkStart, start => start <= at);
-            if (c >= chunkStart.Length - 1) return false;
-            byte[] data = await streams[first + c].GetDataAsync().ConfigureAwait(false);
-            header[b] = data[at - chunkStart[c]];
+            long at = position + filled - chunkStart[c];
+            // Only as far into the chunk as the header reaches, so a deferred chunk is not inflated whole
+            byte[] data = await streams[first + c].GetPrefixAsync((int)Math.Min(at + header.Length - filled, int.MaxValue)).ConfigureAwait(false);
+            int take = (int)Math.Min(header.Length - filled, data.Length - at);
+            if (take > 0)
+            {
+                data.AsSpan((int)at, take).CopyTo(header.AsSpan(filled));
+                filled += take;
+            }
+
+            c++;
         }
 
-        return ReadInt32(header, 4) is 94 or 95 && ReadInt32(header, 12) == 60;
+        return filled == header.Length && ReadInt32(header, 4) is 94 or 95 && ReadInt32(header, 12) == 60;
     }
 
     public static NwcStreamKind Classify(LcRawStream stream) => stream.VerifiedPrefixKind ?? Classify(stream.Data);

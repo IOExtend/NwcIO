@@ -337,7 +337,7 @@ internal static class NwcContainerReader
             var prefixBytes = prefix.AsSpan(0, Math.Min(length, prefix.Length));
             var prefixKind = payload is null ? StreamClassifier.ClassifyPrefix(prefixBytes, length) : null;
             // Only while a caller still inspects streams does a possible partition header keep its first bytes, which
-            // hold the source, and a way to read further into it, so it can be checked unread
+            // hold the source, so it can be checked unread; a deferred stream can always be read part of the way
             bool header = keepHeaderPrefix && prefixKind == NwcStreamKind.PartitionHeader;
             return payload is null
                 ? stream with
@@ -346,7 +346,8 @@ internal static class NwcContainerReader
                     VerifiedPrefixKind = prefixKind,
                     HeaderPrefix = header ? prefixBytes.ToArray() : null,
                     ReadPayload = destination => ReadPayload(source, offset, compressedLength, destination),
-                    ReadPrefix = header ? destination => ReadPayloadPrefix(source, offset, compressedLength, destination) : null,
+                    // Any deferred stream can be read part of the way, such as the header of a geometry record
+                    ReadPrefix = destination => ReadPayloadPrefix(source, offset, compressedLength, destination),
                     RequiresAsyncRead = source.Asynchronous,
                 }
                 : stream with { Data = payload };

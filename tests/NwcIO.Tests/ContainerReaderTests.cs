@@ -666,12 +666,12 @@ public class ContainerReaderTests
                 NwcContainerReader.DefaultMaxTotalDecompressedBytes, deferPayloads: true, container => container, default, inspect);
         }
 
-        // An ordinary deferred read keeps no header bytes and no way to read part of a stream
+        // An ordinary deferred read keeps no header bytes; any deferred stream can still be read part of the way
         var plain = Read(null);
-        Assert.All(plain.Streams, stream => Assert.True(stream.HeaderPrefix is null && stream.ReadPrefix is null));
+        Assert.All(plain.Streams, stream => Assert.True(stream.HeaderPrefix is null && stream.ReadPrefix is not null));
 
         // While streams are inspected, only the stream taken for a partition header keeps them
         var inspected = Read(_ => ValueTask.FromResult(false));
-        Assert.Equal([false, true, false], inspected.Streams.Select(stream => stream.HeaderPrefix is not null && stream.ReadPrefix is not null));
+        Assert.Equal([false, true, false], inspected.Streams.Select(stream => stream.HeaderPrefix is not null));
     }
 }

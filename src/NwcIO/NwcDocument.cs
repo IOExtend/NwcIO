@@ -416,19 +416,21 @@ public sealed partial class NwcDocument
         var selectionSets = new List<Model.Sets.NwcSetItem>();
         if (options.ReadSelectionSets)
         {
-            var continuations = await StreamClassifier.GeometryContinuationsAsync(container.Streams).ConfigureAwait(false);
-            // A stream that a catalog proves to be the rest of a geometry record holds no sets, even when its bytes read
-            // like set XML, as a mesh name may
-            foreach (var s in container.Streams.Where(s => s.Kind == NwcStreamKind.SelectionSets && !continuations.Contains(s.Index)))
+            foreach (var s in container.Streams.Where(s => s.Kind == NwcStreamKind.SelectionSets))
             {
                 selectionSets.AddRange(SelectionSetParser.Parse(await s.LoadAsync().ConfigureAwait(false), out string? failure));
                 if (failure is not null)
                 {
-                    // An error, so that a strict open rejects the file and a save does not drop the sets unnoticed
+                    // An error, so that a strict open rejects the file and a save does not drop the sets unnoticed. A
+                    // stream that the catalog puts inside a geometry record may be the rest of that record, whose mesh
+                    // name reads as set XML, so there it is a warning; its sets are left out either way
+                    bool inRecord = await StreamClassifier.InsideGeometryRecordAsync(container.Streams, s.Index).ConfigureAwait(false);
                     diagnostics.Add(new NwcDiagnostic(
-                        NwcDiagnosticSeverity.Error,
+                        inRecord ? NwcDiagnosticSeverity.Warning : NwcDiagnosticSeverity.Error,
                         "selection-sets-unreadable",
-                        $"The selection sets of a stream were not read: {failure}",
+                        inRecord
+                            ? $"The selection sets of a stream that the catalog puts inside a geometry record were not read: {failure}"
+                            : $"The selection sets of a stream were not read: {failure}",
                         s.Index));
                 }
             }
