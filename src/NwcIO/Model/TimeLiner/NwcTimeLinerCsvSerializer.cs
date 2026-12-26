@@ -64,6 +64,14 @@ public static class NwcTimeLinerCsvSerializer
         return Read(reader);
     }
 
+    // Whether the first CSV record names the Task ID and Task Name columns, quoted or not.
+    internal static bool StartsWithScheduleHeader(TextReader reader)
+    {
+        var header = new CsvRecordReader(reader).Read(out _, out _);
+        return header is { Count: >= 2 } &&
+               header[0].Trim() == "Task ID" && header[1].Trim() == "Task Name";
+    }
+
     public static NwcTimeLinerSchedule Read(TextReader reader)
     {
         ArgumentNullException.ThrowIfNull(reader);

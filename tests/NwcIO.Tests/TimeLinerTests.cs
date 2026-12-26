@@ -462,6 +462,56 @@ public class TimeLinerTests
         Assert.DoesNotContain(document.Diagnostics, d => d.Code == "timeliner-unreadable");
     }
 
+    private static byte[] OneTaskXml(string name = "Pour slab")
+    {
+        using var xml = new MemoryStream();
+        var start = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        NwcTimeLinerXmlSerializer.Write(new NwcTimeLinerSchedule("Slab", [new NwcTimeLinerTask("T1", name, start, start.AddDays(1))]), xml);
+        return xml.ToArray();
+    }
+
+    public static TheoryData<string> ReadableFramedPayloads => ["utf-16le", "utf-16be", "spaces", "quoted-csv"];
+
+    [Theory]
+    [MemberData(nameof(ReadableFramedPayloads))]
+    public void Open_ReadsAFramedScheduleWhateverItsEncodingAndLeadingWhitespace(string kind)
+    {
+        // without its declaration, which XML allows no whitespace before
+        string xmlText = System.Text.RegularExpressions.Regex.Replace(
+            Encoding.UTF8.GetString(OneTaskXml()).TrimStart('\uFEFF'), @"^<\?xml[^>]*\?>\s*", "");
+        byte[] payload = kind switch
+        {
+            "utf-16le" => [.. Encoding.Unicode.GetPreamble(), .. Encoding.Unicode.GetBytes("\n" + xmlText)],
+            "utf-16be" => [.. Encoding.BigEndianUnicode.GetPreamble(), .. Encoding.BigEndianUnicode.GetBytes("\n" + xmlText)],
+            "spaces" => Encoding.UTF8.GetBytes(new string(' ', 128) + xmlText),
+            _ => Encoding.UTF8.GetBytes("\"Task ID\",\"Task Name\",Task Type,Planned Start,Planned End,Actual Start,Actual End,Planned Cost,ActualCost,Attached Set,Progress\r\n"
+                + "A1,Groundworks,Construct,2026-09-01 00:00:00,2026-09-15 00:00:00,,,,,,\r\n"),
+        };
+
+        var document = OpenStreams(TimeLinerFrame(payload, payload.Length));
+        Assert.DoesNotContain(document.Diagnostics, d => d.Code == "timeliner-unreadable");
+        Assert.Single(document.TimeLiner!.Tasks);
+    }
+
+    [Fact]
+    public void Open_ReportsAnXmlScheduleNamedLikeTheCsvHeaderThatLostItsMarker()
+    {
+        byte[] xml = OneTaskXml("Task ID,Task Name");
+        xml[Array.IndexOf(xml, (byte)'<')] = (byte)'x';
+        AssertReportedAndStrictThrows(TimeLinerFrame(xml, xml.Length));
+    }
+
+    [Fact]
+    public void Open_ReportsADamagedFrameWhoseXmlNamesARevitClass()
+    {
+        var damaged = Encoding.UTF8.GetBytes("<exchange name='LcRevit coordination'><tasks><task");
+        AssertReportedAndStrictThrows(TimeLinerFrame(damaged, damaged.Length + 100));
+
+        byte[] noMarker = (byte[])damaged.Clone();
+        noMarker[0] = (byte)'x';
+        AssertReportedAndStrictThrows(TimeLinerFrame(noMarker, noMarker.Length));
+    }
+
     [Fact]
     public void Open_ReadsAnEmptyTimeLinerFrameAsNoSchedule()
     {

@@ -40,6 +40,19 @@ public class StreamClassifierTests
 
         Assert.Equal(NwcStreamKind.Toc, Classify(toc));
         Assert.Equal(NwcStreamKind.Guids, Classify(guids));
+
+        // chunk sizes that read as a fitting payload length and a UTF-16 byte order mark with '<'
+        var tocLikeUtf16 = (byte[])toc.Clone();
+        BinaryPrimitives.WriteInt32LittleEndian(tocLikeUtf16.AsSpan(12), 32);
+        BinaryPrimitives.WriteInt32LittleEndian(tocLikeUtf16.AsSpan(16), 0x003CFEFF);
+        Assert.Equal(NwcStreamKind.Toc, Classify(tocLikeUtf16));
+
+        // GUID bytes that read as a length of 4 and "<x/>"
+        var guidsLikeXml = (byte[])guids.Clone();
+        BinaryPrimitives.WriteInt32LittleEndian(guidsLikeXml.AsSpan(12), 4);
+        "<x/>"u8.CopyTo(guidsLikeXml.AsSpan(16));
+        Assert.Equal(NwcStreamKind.Guids, Classify(guidsLikeXml));
+
         Assert.Equal(NwcStreamKind.TimeLiner, Classify(PaddedTimeLinerFrame(toc.Length)));
         Assert.Equal(NwcStreamKind.TimeLiner, Classify(PaddedTimeLinerFrame(guids.Length)));
     }
@@ -71,7 +84,12 @@ public class StreamClassifierTests
         BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(4), 106);
         BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(8), 0);
         BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(12), length - 16);
-        var xml = "<timeliner><tasks/></timeliner>"u8;
+        using var xmlStream = new MemoryStream();
+        var start = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        NwcIO.Model.TimeLiner.NwcTimeLinerXmlSerializer.Write(
+            new NwcIO.Model.TimeLiner.NwcTimeLinerSchedule("Slab", [new NwcIO.Model.TimeLiner.NwcTimeLinerTask("T1", "Pour", start, start.AddDays(1))]), xmlStream);
+        var xml = xmlStream.ToArray();
+        Assert.True(16 + xml.Length <= length);
         xml.CopyTo(frame.AsSpan(16));
         frame.AsSpan(16 + xml.Length).Fill((byte)' ');
         return frame;

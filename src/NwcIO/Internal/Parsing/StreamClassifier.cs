@@ -60,13 +60,18 @@ internal static class StreamClassifier
             return NwcStreamKind.PartitionHeader;
         }
 
-        // A 4D TimeLiner frame [100][106][count][length] whose length fits and whose payload starts as XML or CSV
-        // text, ahead of the text heuristics below, since the schedule's XML can name an LcRevit class. The tag alone
-        // is not enough here: a TOC with 100 records in 106 chunks or a GUID table starting [100][106] has it too, and
-        // those keep their own checks below.
-        if (IsTimeLinerFrame(data, length))
+        // A 4D TimeLiner frame [100][106][count][length] comes ahead of the text heuristics below, since the
+        // schedule's XML can name an LcRevit class, and goes to the parser even when damaged, so that it is reported.
+        // A TOC with 100 records in 106 chunks and a GUID table of 106 entries start with the same two words: when the
+        // stream also has that shape, it is a schedule only if it is a whole, readable frame, and otherwise keeps the
+        // checks below.
+        if (ReadInt32(data, 0) == 100 && ReadInt32(data, 4) == 106)
         {
-            return NwcStreamKind.TimeLiner;
+            bool? sharesShape = HasTocOrGuidTableShape(data, length);
+            if (sharesShape is null) return null;
+            if (sharesShape == false) return NwcStreamKind.TimeLiner;
+            if (data.Length < length) return null;
+            if (IsWholeReadableTimeLinerFrame(data[..length])) return NwcStreamKind.TimeLiner;
         }
 
         // Scene tree / property records: starts with [100][86] or contains a node class signature.
@@ -219,13 +224,33 @@ internal static class StreamClassifier
         double.IsFinite(BinaryPrimitives.ReadDoubleLittleEndian(data[(offset + 20)..])) &&
         double.IsFinite(BinaryPrimitives.ReadDoubleLittleEndian(data[(offset + 28)..]));
 
-    private static bool IsTimeLinerFrame(ReadOnlySpan<byte> data, int length)
+    // The shapes the TOC and GUID checks below accept for a stream that starts [100][106]; null when the TOC
+    // entries lie past the prefix.
+    private static bool? HasTocOrGuidTableShape(ReadOnlySpan<byte> data, int length)
     {
-        if (data.Length < 17 || ReadInt32(data, 0) != 100 || ReadInt32(data, 4) != 106) return false;
-        int payloadLength = ReadInt32(data, 12);
-        if (payloadLength <= 0 || payloadLength > length - 16) return false;
-        return TimeLinerParser.LooksLikePayload(data.Slice(16, Math.Min(payloadLength, data.Length - 16)));
+        const int expected = 8 + 4 * 106 + 4 * 100;
+        if (length == expected || length == expected + 4)
+        {
+            if (data.Length < expected) return null;
+            bool validEntries = true;
+            for (var offset = 8; offset < expected; offset += 4)
+            {
+                if (ReadInt32(data, offset) <= 0)
+                {
+                    validEntries = false;
+                    break;
+                }
+            }
+            if (validEntries) return true;
+        }
+
+        return (length - 8) % 16 == 0 && (length - 8) / 16 == 106;
     }
+
+    // As the writer frames a schedule: the declared length is exactly the rest of the stream and the payload reads.
+    private static bool IsWholeReadableTimeLinerFrame(ReadOnlySpan<byte> data) =>
+        data.Length >= 16 && ReadInt32(data, 12) == data.Length - 16 &&
+        TimeLinerParser.Parse(data.ToArray(), out var failure) is not null && failure is null;
 
     private static int ReadInt32(ReadOnlySpan<byte> data, int offset) =>
         offset + 4 <= data.Length ? BinaryPrimitives.ReadInt32LittleEndian(data[offset..]) : 0;
