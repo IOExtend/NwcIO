@@ -165,6 +165,36 @@ public class ClashReportTests
     }
 
     [Fact]
+    public void HtmlClashReport_WritesNumbersWithoutTheCurrentCulture()
+    {
+        var meshA = new NwcMesh { Id = 1, Vertices = [], Indices = [], BoundingBox = new BoundingBox3d(new(0, 0, 0), new(5, 5, 3)) };
+        var meshB = new NwcMesh { Id = 2, Vertices = [], Indices = [], BoundingBox = new BoundingBox3d(new(2.5, 2, 0), new(7, 7, 3)) };
+        var assembly = NwcAssembly.Create("Culture", CreateMockDocument("A.rvt", [meshA]), CreateMockDocument("B.rvt", [meshB]));
+        var clashes = assembly.FindClashes();
+        Assert.NotEmpty(clashes);
+
+        var original = System.Globalization.CultureInfo.CurrentCulture;
+        string html;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("ru-RU");
+            using var sw = new StringWriter();
+            assembly.SaveClashReportHtml(sw, clashes);
+            html = sw.ToString();
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = original;
+        }
+
+        Assert.Matches(@"kpi-val"">\d+\.\d{4} m³</div><div class=""kpi-label"">Total Clash Volume", html);
+        Assert.Matches(@"col-center"">\(-?\d+\.\d{3}, -?\d+\.\d{3}, -?\d+\.\d{3}\)", html);
+        Assert.Matches(@"<strong>\d+\.\d{4}</strong>", html);
+        Assert.Matches(@"<small>\[-?\d+\.\d{2}, -?\d+\.\d{2}, -?\d+\.\d{2}\]", html);
+        Assert.DoesNotMatch(@"\d,\d{2,4}\b", html);
+    }
+
+    [Fact]
     public void HtmlClashReport_MatrixKeepsModelNamesOutOfScript()
     {
         const string nameA = "a');alert(1);('";

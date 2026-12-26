@@ -135,7 +135,7 @@ public static class NwcClashGrouper
                 string groupName = $"{groupPrefix} {test.Groups.Count + 1}";
                 var group = new NwcClashGroup(groupName, clusterList[0].Status)
                 {
-                    // Invariant, like the other text written to clash XML, BCF and HTML reports.
+                    // Invariant, like the numbers in clash XML, BCF and HTML reports.
                     Description = string.Create(CultureInfo.InvariantCulture,
                         $"Spatial cluster of {clusterList.Count} clashes within {clusterDistance:F2} document units proximity.")
                 };
