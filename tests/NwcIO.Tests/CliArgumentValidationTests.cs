@@ -1000,4 +1000,28 @@ public class CliArgumentValidationTests
             Directory.Delete(dir, true);
         }
     }
+
+    [Fact]
+    public void NwlInput_LoadsTheListedModelsAndWarnsAboutAMissingOne()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            WriteModel(Path.Join(dir, "a.nwc"));
+            WriteModel(Path.Join(dir, "b.nwc"));
+            string list = Path.Join(dir, "fed.nwl");
+            File.WriteAllText(list, "a.nwc\nb.nwc\nmissing.nwc\n");
+
+            var (exit, stdout, err) = Run([list]);
+
+            Assert.True(exit == 0, err);
+            Assert.True(File.Exists(Path.Join(dir, "fed.glb")), stdout + err);
+            Assert.Equal(1, err.Split("missing.nwc").Length - 1);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
 }

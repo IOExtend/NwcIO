@@ -1,0 +1,91 @@
+using NwcIO.Internal;
+using System.Text;
+
+namespace NwcIO.Model;
+
+public sealed partial class NwcAssembly
+{
+    /// <summary>
+    /// Opens a Navisworks list file (.nwl): one model file name per line, absolute or relative to the list.
+    /// </summary>
+    /// <remarks>
+    /// Blank lines are ignored and <c>%NAME%</c> environment variables are expanded. A line that names a native
+    /// file (.rvt, .dwg, ...) is read through its Navisworks cache, the file with the same name and the .nwc
+    /// extension, as in <see cref="OpenNwf(string, NwcReaderOptions?)"/>. A list cannot name another .nwf or .nwl;
+    /// such lines, like other files that are not models, are reported in <see cref="SkippedXRefs"/>, and missing
+    /// files in <see cref="UnresolvedXRefs"/>, each with a <c>NwfSkippedXref</c> or <c>NwfUnresolvedXref</c> warning.
+    /// The file is read as UTF-8 unless it starts with a byte order mark.
+    /// </remarks>
+    /// <exception cref="FileNotFoundException">The list does not exist, or none of its lines loads a model.</exception>
+    /// <exception cref="InvalidDataException">A listed model is not an LcUStream container.</exception>
+    public static NwcAssembly OpenNwl(string nwlPath, NwcReaderOptions? options = null)
+        => OpenNwl(nwlPath, options, null, default);
+
+    /// <summary>Opens a .nwl list with cancellation and progress for each listed model.</summary>
+    public static NwcAssembly OpenNwl(
+        string nwlPath,
+        NwcReaderOptions? options,
+        IProgress<NwcProgress>? progress,
+        CancellationToken cancellationToken)
+        => OpenNwlCore(nwlPath, options, progress, asynchronous: false, cancellationToken).GetSynchronousResult();
+
+    /// <summary>Opens a .nwl list and its models using asynchronous file reads.</summary>
+    public static Task<NwcAssembly> OpenNwlAsync(
+        string nwlPath,
+        NwcReaderOptions? options = null,
+        IProgress<NwcProgress>? progress = null,
+        CancellationToken cancellationToken = default)
+        => OpenNwlCore(nwlPath, options, progress, asynchronous: true, cancellationToken).AsTask();
+
+    private static async ValueTask<NwcAssembly> OpenNwlCore(
+        string nwlPath,
+        NwcReaderOptions? options,
+        IProgress<NwcProgress>? progress,
+        bool asynchronous,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(nwlPath);
+        if (asynchronous) cancellationToken.ThrowIfCancellationRequested();
+        if (!File.Exists(nwlPath))
+        {
+            throw new FileNotFoundException($"NWL file not found: {nwlPath}", nwlPath);
+        }
+
+        string text = asynchronous
+            ? await File.ReadAllTextAsync(nwlPath, Encoding.UTF8, cancellationToken).ConfigureAwait(false)
+            : File.ReadAllText(nwlPath, Encoding.UTF8);
+        var references = ParseNwl(text);
+
+        var baseDir = Path.GetDirectoryName(Path.GetFullPath(nwlPath)) ?? ".";
+        var loadedDocs = new List<NwcDocument>();
+        progress?.Report(new NwcProgress("load-models", 0, references.Count));
+        var loaded = await LoadReferences(references, baseDir, loadedDocs, options, progress, 0, references.Count, asynchronous, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (loadedDocs.Count == 0)
+        {
+            throw new FileNotFoundException($"No .nwc or .nwd models listed in '{nwlPath}' could be loaded.", nwlPath);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        var assembly = Create(Path.GetFileNameWithoutExtension(nwlPath), loadedDocs);
+        loaded.ApplyTo(assembly, "NWL entry");
+        return assembly;
+    }
+
+    /// <summary>The entries of a .nwl list: one per line that is not blank, trimmed, with environment variables expanded.</summary>
+    internal static List<NwcXRef> ParseNwl(string text)
+    {
+        var references = new List<NwcXRef>();
+        foreach (string raw in text.Split('\n'))
+        {
+            string line = raw.Trim();
+            if (line.Length == 0) continue;
+            string path = Environment.ExpandEnvironmentVariables(line);
+            if (Path.DirectorySeparatorChar != '\\') path = path.Replace('\\', Path.DirectorySeparatorChar);
+            references.Add(new NwcXRef(path, ""));
+        }
+
+        return references;
+    }
+}

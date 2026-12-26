@@ -12,6 +12,7 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 - `NwcReaderOptions.OnBorrowedMeshPlacement` gives synchronous consumers a read-only placement view without creating a mesh or transform for each callback.
 
 - `NwcAssembly.OpenNwf` reads a link to a native file (`.rvt`, `.dwg` and others) through its Navisworks cache, the file with the same name and the `.nwc` extension, instead of listing it in `SkippedXRefs`. When the native file exists, only a cache in its folder is used; otherwise the cache path is resolved like the link. A cache older than its native file is still read and reported as `NwfCacheOlderThanSource`.
+- `NwcAssembly.OpenNwl` and `OpenNwlAsync` open a Navisworks list file (`.nwl`): one model file per line, absolute or relative to the list, with blank lines ignored and `%NAME%` environment variables expanded. Native files are read through their `.nwc` cache as in `OpenNwf`; a line that names a `.nwf` or `.nwl` is skipped, and missing or skipped lines are reported in `UnresolvedXRefs`/`SkippedXRefs` with the `NwfUnresolvedXref`/`NwfSkippedXref` warnings. The CLI takes a `.nwl` input like a `.nwf.xml` manifest.
 
 ### Changed
 

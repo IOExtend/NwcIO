@@ -11,7 +11,7 @@ namespace NwcIO.Cli;
 internal static class Program
 {
     private const string UsageText = """
-        Usage: nwcio <input.nwc|input.nwd|input.nwf|input.nwf.xml|input_dir> [output.json|output.obj|output.glb|output.ifc|output.bcfzip|output.html|output.nwc] [options]
+        Usage: nwcio <input.nwc|input.nwd|input.nwf|input.nwl|input.nwf.xml|input_dir> [output.json|output.obj|output.glb|output.ifc|output.bcfzip|output.html|output.nwc] [options]
                nwcio --help | --version
 
         Reads Autodesk Navisworks files (.nwc, .nwd, .nwf) or assemblies of models
@@ -19,11 +19,11 @@ internal static class Program
         (IFC/GLB/OBJ/JSON/BCF/HTML/NWC) with BVH spatial acceleration, without requiring Navisworks.
 
         Arguments:
-          <input>            Path to .nwc, .nwd, .nwf file, .nwf.xml manifest or a folder of .nwc models.
+          <input>            Path to .nwc, .nwd, .nwf file, .nwl list, .nwf.xml manifest or a folder of .nwc models.
           [output]           Destination path for exported file (.json, .obj, .glb, .ifc, .bcfzip, .html, or .nwc).
                              Default for file: <input-without-ext>.json (or standard output if '-').
                              Default for folder: <dir>/<dirname>_assembly.glb (or standard output if '-').
-                             Default for .nwf and .nwf.xml: <input-without-ext>.glb (or standard output if '-').
+                             Default for .nwf, .nwl and .nwf.xml: <input-without-ext>.glb (or standard output if '-').
                              Assembly --scene without [output] writes no default GLB.
                              Assembly --scene and [output] must use different paths.
 
@@ -89,7 +89,7 @@ internal static class Program
           -v, --version      Show version information and exit
 
         Input-type scope:
-          --nwf-xml and --clashes require an assembly input: folder, .nwf, .nwf.xml or
+          --nwf-xml and --clashes require an assembly input: folder, .nwf, .nwl, .nwf.xml or
           several -i inputs.
           --sets-xml, --timeliner-csv, --grids and --export-grids require a
           single .nwc/.nwd input.
@@ -517,7 +517,8 @@ internal static class Program
         bool isDirectory = Directory.Exists(inputPath);
         bool isFile = File.Exists(inputPath);
         bool isNwf = inputPath.EndsWith(".nwf", StringComparison.OrdinalIgnoreCase);
-        bool isManifest = inputPath.EndsWith(".nwf.xml", StringComparison.OrdinalIgnoreCase);
+        bool isManifest = inputPath.EndsWith(".nwf.xml", StringComparison.OrdinalIgnoreCase) ||
+            inputPath.EndsWith(".nwl", StringComparison.OrdinalIgnoreCase);
 
         if (!string.IsNullOrEmpty(explicitScenePath))
         {
@@ -675,10 +676,14 @@ internal static class Program
                 return ProcessLoadedAssembly(NwcAssembly.Create("Federation", docs), "Federation", outputPath);
             }
 
-            if (inputPath.EndsWith(".nwf.xml", StringComparison.OrdinalIgnoreCase))
+            bool isNwl = inputPath.EndsWith(".nwl", StringComparison.OrdinalIgnoreCase);
+            if (isNwl || inputPath.EndsWith(".nwf.xml", StringComparison.OrdinalIgnoreCase))
             {
-                var manifestAssembly = NwcAssembly.OpenManifest(inputPath, readerOptions);
-                if (string.IsNullOrEmpty(explicitScenePath)) outputPath ??= inputPath[..^".nwf.xml".Length] + ".glb";
+                var manifestAssembly = isNwl
+                    ? NwcAssembly.OpenNwl(inputPath, readerOptions)
+                    : NwcAssembly.OpenManifest(inputPath, readerOptions);
+                if (string.IsNullOrEmpty(explicitScenePath))
+                    outputPath ??= inputPath[..^(isNwl ? ".nwl" : ".nwf.xml").Length] + ".glb";
                 if (!printReport)
                 {
                     // The report prints these itself; without it a missing model would be silent.
