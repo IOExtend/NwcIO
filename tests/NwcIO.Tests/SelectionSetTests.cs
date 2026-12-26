@@ -35,6 +35,221 @@ public class SelectionSetTests
         Assert.Empty(NwcDocument.Open(file).SelectionSets);
     }
 
+    private static string NestedFolders(int depth) =>
+        "<exchange><selectionsets>" +
+        string.Concat(Enumerable.Repeat("<viewfolder name=\"f\">", depth)) +
+        "<selectionset name=\"s\"/>" +
+        string.Concat(Enumerable.Repeat("</viewfolder>", depth)) +
+        "</selectionsets></exchange>";
+
+    [Fact]
+    public void Read_RejectsFoldersNestedPastTheLimitInsteadOfOverflowingTheStack()
+    {
+        using var deepest = new MemoryStream(Encoding.UTF8.GetBytes(NestedFolders(NwcXmlSetSerializer.MaxFolderDepth)));
+        var item = Assert.Single(NwcXmlSetSerializer.Read(deepest));
+        for (int level = 1; level < NwcXmlSetSerializer.MaxFolderDepth; level++)
+        {
+            item = Assert.Single(Assert.IsType<NwcSelectionSetFolder>(item).Children);
+        }
+        var leaf = Assert.IsType<NwcSelectionSet>(Assert.Single(Assert.IsType<NwcSelectionSetFolder>(item).Children));
+        Assert.Equal("s", leaf.Name);
+
+        using var tooDeep = new MemoryStream(Encoding.UTF8.GetBytes(NestedFolders(NwcXmlSetSerializer.MaxFolderDepth + 1)));
+        Assert.Throws<InvalidDataException>(() => NwcXmlSetSerializer.Read(tooDeep));
+
+        // Through a document: shallow folders read, and 20000 levels overflowed the stack and ended the process
+        Assert.Single(OpenFramedSets(NestedFolders(3)).SelectionSets);
+        Assert.Empty(OpenFramedSets(NestedFolders(20_000)).SelectionSets);
+    }
+
+    private static NwcSelectionSetFolder FolderChain(int depth)
+    {
+        var top = new NwcSelectionSetFolder("f");
+        var folder = top;
+        for (int level = 1; level < depth; level++)
+        {
+            var child = new NwcSelectionSetFolder("f");
+            folder.Children.Add(child);
+            folder = child;
+        }
+        folder.Children.Add(new NwcSelectionSet("s"));
+        return top;
+    }
+
+    [Fact]
+    public void Write_RefusesFoldersTheReaderWouldReject_BeforeWritingAnything()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-depth-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            // 256 folders round-trip through XML and through a document, leaf included
+            var deepest = FolderChain(NwcXmlSetSerializer.MaxFolderDepth);
+            using (var xml = new MemoryStream())
+            {
+                NwcXmlSetSerializer.Write([deepest], xml);
+                xml.Position = 0;
+                Assert.Single(NwcXmlSetSerializer.Read(xml));
+            }
+            using var deepStream = new MemoryStream(new NwcDocumentBuilder().SetFileInfo("Deep.nwc").AddSelectionSet(deepest).Build().ToByteArray());
+            var saved = NwcDocument.Open(deepStream);
+            NwcSetItem item = Assert.Single(saved.SelectionSets);
+            for (int level = 1; level < NwcXmlSetSerializer.MaxFolderDepth; level++)
+            {
+                item = Assert.Single(Assert.IsType<NwcSelectionSetFolder>(item).Children);
+            }
+            Assert.Equal("s", Assert.IsType<NwcSelectionSet>(Assert.Single(Assert.IsType<NwcSelectionSetFolder>(item).Children)).Name);
+
+            // 257 are refused by every writer, and an existing file is left as it was
+            var tooDeep = FolderChain(NwcXmlSetSerializer.MaxFolderDepth + 1);
+            using var refused = new MemoryStream();
+            Assert.Throws<ArgumentException>(() => NwcXmlSetSerializer.Write([tooDeep], refused));
+            Assert.Equal(0, refused.Length);
+            string xmlPath = Path.Join(dir, "sets.xml");
+            string nwcPath = Path.Join(dir, "deep.nwc");
+            File.WriteAllText(xmlPath, "before");
+            File.WriteAllText(nwcPath, "before");
+            Assert.Throws<ArgumentException>(() => NwcXmlSetSerializer.Save([tooDeep], xmlPath));
+            var document = new NwcDocumentBuilder().SetFileInfo("Deep.nwc").AddSelectionSet(tooDeep).Build();
+            Assert.Throws<ArgumentException>(() => document.ToByteArray());
+            Assert.Throws<ArgumentException>(() => document.Save(nwcPath));
+            Assert.Equal("before", File.ReadAllText(xmlPath));
+            Assert.Equal("before", File.ReadAllText(nwcPath));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Write_ChecksFolderDepthWithoutAllocatingPerFlatSet()
+    {
+        var sets = Enumerable.Range(0, 20_000).Select(i => (NwcSetItem)new NwcSelectionSet($"set{i}", [i])).ToList();
+        using var stream = new MemoryStream(16 << 20);
+        NwcXmlSetSerializer.Write(sets, stream);
+        long written = stream.Length;
+
+        stream.SetLength(0);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        NwcXmlSetSerializer.Write(sets, stream);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(written, stream.Length);
+        // A depth check with a stack of its own per set cost about 120 bytes per set more
+        Assert.True(allocated < 600L * sets.Count, $"writing {sets.Count} sets allocated {allocated} bytes");
+    }
+
+    [Fact]
+    public void Write_And_Save_EnumerateTheirSetsOnce()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-sets-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            using var xml = new MemoryStream();
+            NwcXmlSetSerializer.Write(ReusedItem(), xml);
+            xml.Position = 0;
+            Assert.Equal(["walls", "doors"], NwcXmlSetSerializer.Read(xml).Select(set => set.Name));
+
+            string path = Path.Join(dir, "sets.xml");
+            NwcXmlSetSerializer.Save(ReusedItem(), path);
+            Assert.Equal(["walls", "doors"], NwcXmlSetSerializer.Open(path).Select(set => set.Name));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    // A single-pass source that yields one set object twice, renamed in between, and fails if enumerated again
+    private static IEnumerable<NwcSetItem> ReusedItem()
+    {
+        var set = new NwcSelectionSet { Name = "walls" };
+        bool used = false;
+        return Enumerate();
+
+        IEnumerable<NwcSetItem> Enumerate()
+        {
+            Assert.False(used, "The sets were enumerated twice.");
+            used = true;
+            yield return set;
+            set.Name = "doors";
+            yield return set;
+        }
+    }
+
+    [Fact]
+    public void NwfManifestSave_LeavesTheFileAsItWasWhenTheSetsCannotBeWritten()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-sets-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string path = Path.Join(dir, "fed.nwf.xml");
+            File.WriteAllText(path, "before");
+            var manifest = new NwcIO.Model.Clash.NwcNwfManifest("Project");
+            manifest.Sets.Add(FolderChain(NwcXmlSetSerializer.MaxFolderDepth + 1));
+
+            Assert.Throws<ArgumentException>(() => manifest.Save(path));
+            Assert.Equal("before", File.ReadAllText(path));
+            string inNewFolder = Path.Join(dir, "new", "fed.nwf.xml");
+            Assert.Throws<ArgumentException>(() => manifest.Save(inNewFolder));
+            Assert.False(Directory.Exists(Path.Join(dir, "new")));
+            using var stream = new MemoryStream();
+            Assert.Throws<ArgumentException>(() => manifest.Write(stream));
+            Assert.Equal(0, stream.Length);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void NwfManifestSave_StreamsAManifestWithoutSetsToTheFile()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-sets-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string path = Path.Join(dir, "fed.nwf.xml");
+            var manifest = new NwcIO.Model.Clash.NwcNwfManifest("Project");
+            for (int i = 0; i < 20_000; i++)
+            {
+                manifest.ModelPaths.Add($@"C:\Models\Building\Level{i:D5}\Model{i:D5}.nwc");
+            }
+
+            manifest.Save(path);
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            manifest.Save(path);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+            // The file is several megabytes; staging it in memory would allocate more than that
+            Assert.True(new FileInfo(path).Length > 1_000_000);
+            Assert.True(allocated < 256 * 1024, $"saving allocated {allocated} bytes");
+            Assert.Equal(20_000, NwcIO.Model.Clash.NwcNwfManifest.Open(path).ModelPaths.Count);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    private static NwcDocument OpenFramedSets(string xml)
+    {
+        using var payload = new MemoryStream();
+        using var writer = new BinaryWriter(payload);
+        byte[] text = Encoding.UTF8.GetBytes(xml);
+        writer.Write(100);
+        writer.Write(105);
+        writer.Write(1);
+        writer.Write(text.Length);
+        writer.Write(text);
+        using var file = new MemoryStream(NwcContainerWriter.Write([payload.ToArray()]));
+        return NwcDocument.Open(file);
+    }
+
     private static NwcDocument CreateSampleDocumentWithTree()
     {
         var root = new NwcNode { Id = 1, Name = "RootModel", Class = "LcOaModel" };

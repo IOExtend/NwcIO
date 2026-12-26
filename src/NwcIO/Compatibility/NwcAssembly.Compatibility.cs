@@ -44,7 +44,8 @@ public sealed partial class NwcAssembly
             throw new FileNotFoundException($"Manifest file not found: {manifestPath}", manifestPath);
         }
 
-        var manifest = Clash.NwcNwfManifest.Open(manifestPath);
+        // Only the model list is used, so the manifest's other sections are not read
+        var modelPaths = Clash.NwcNwfManifest.ReadModelPaths(manifestPath);
         var baseDir = Path.GetDirectoryName(Path.GetFullPath(manifestPath)) ?? ".";
         var loadedDocs = new List<NwcDocument>();
         var loadedPaths = new HashSet<string>(OperatingSystem.IsWindows()
@@ -54,10 +55,10 @@ public sealed partial class NwcAssembly
         var skipped = new List<NwcXRef>();
 
         int processed = 0;
-        foreach (var modelPath in manifest.ModelPaths)
+        foreach (var modelPath in modelPaths)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            progress?.Report(new NwcProgress("load-models", processed++, manifest.ModelPaths.Count));
+            progress?.Report(new NwcProgress("load-models", processed++, modelPaths.Count));
             var xref = new NwcXRef(modelPath.Replace('\\', Path.DirectorySeparatorChar), "");
             if (!xref.TryResolve(baseDir, out string resolved))
             {
@@ -84,7 +85,7 @@ public sealed partial class NwcAssembly
                 $"No .nwc or .nwd models listed in manifest '{manifestPath}' could be resolved.");
         }
 
-        progress?.Report(new NwcProgress("load-models", manifest.ModelPaths.Count, manifest.ModelPaths.Count));
+        progress?.Report(new NwcProgress("load-models", modelPaths.Count, modelPaths.Count));
         string fileName = Path.GetFileNameWithoutExtension(manifestPath);
         string assemblyName = fileName.EndsWith(".nwf", StringComparison.OrdinalIgnoreCase)
             ? Path.GetFileNameWithoutExtension(fileName)

@@ -15,10 +15,13 @@ public static class NwcTimeLinerXmlSerializer
     /// <summary>
     /// Serializes a 4D TimeLiner schedule to an XML file.
     /// </summary>
+    /// <exception cref="ArgumentException">Tasks nest deeper than 256 levels; the file is not created.</exception>
     public static void Save(NwcTimeLinerSchedule schedule, string filePath)
     {
         ArgumentNullException.ThrowIfNull(schedule);
         ArgumentNullException.ThrowIfNull(filePath);
+        // The document is built, and its depth checked, before the folder or file is touched
+        var doc = BuildDocument(schedule);
 
         string? dir = Path.GetDirectoryName(Path.GetFullPath(filePath));
         if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
@@ -27,17 +30,22 @@ public static class NwcTimeLinerXmlSerializer
         }
 
         using var fs = File.Create(filePath);
-        Write(schedule, fs);
+        SaveDocument(doc, fs);
     }
 
     /// <summary>
     /// Serializes a 4D TimeLiner schedule to an XML stream.
     /// </summary>
+    /// <exception cref="ArgumentException">Tasks nest deeper than 256 levels, which <see cref="Read"/> rejects; nothing is written.</exception>
     public static void Write(NwcTimeLinerSchedule schedule, Stream stream)
     {
         ArgumentNullException.ThrowIfNull(schedule);
         ArgumentNullException.ThrowIfNull(stream);
+        SaveDocument(BuildDocument(schedule), stream);
+    }
 
+    private static XDocument BuildDocument(NwcTimeLinerSchedule schedule)
+    {
         var root = new XElement("exchange",
             new XAttribute(XNamespace.Xmlns + "xsi", "http://www.w3.org/2001/XMLSchema-instance"),
             new XAttribute(XNamespace.Get("http://www.w3.org/2001/XMLSchema-instance") + "noNamespaceSchemaLocation", SchemaLocation),
@@ -48,16 +56,25 @@ public static class NwcTimeLinerXmlSerializer
 
         foreach (var task in schedule.Tasks)
         {
-            tasksElem.Add(SerializeTask(task));
+            tasksElem.Add(SerializeTask(task, depth: 1, nameof(schedule)));
         }
 
-        var doc = new XDocument(new XDeclaration("1.0", "UTF-8", null), root);
+        return new XDocument(new XDeclaration("1.0", "UTF-8", null), root);
+    }
+
+    private static void SaveDocument(XDocument doc, Stream stream)
+    {
         using var writer = new StreamWriter(stream, Encoding.UTF8, bufferSize: 4096, leaveOpen: true);
         doc.Save(writer);
     }
 
-    private static XElement SerializeTask(NwcTimeLinerTask task)
+    // The reader rejects tasks deeper than MaxTaskDepth, so the writer refuses them; checking here also bounds the
+    // recursion.
+    private static XElement SerializeTask(NwcTimeLinerTask task, int depth, string paramName)
     {
+        if (depth > MaxTaskDepth)
+            throw new ArgumentException($"TimeLiner tasks nest deeper than {MaxTaskDepth} levels, which the reader rejects.", paramName);
+
         var elem = new XElement("task",
             new XAttribute("id", task.Id),
             new XAttribute("name", task.Name),
@@ -115,7 +132,7 @@ public static class NwcTimeLinerXmlSerializer
             var subtasksElem = new XElement("tasks");
             foreach (var child in task.Children)
             {
-                subtasksElem.Add(SerializeTask(child));
+                subtasksElem.Add(SerializeTask(child, depth + 1, paramName));
             }
             elem.Add(subtasksElem);
         }
@@ -141,6 +158,8 @@ public static class NwcTimeLinerXmlSerializer
     /// <summary>
     /// Reads a 4D TimeLiner schedule from an XML stream.
     /// </summary>
+    /// <exception cref="System.Xml.XmlException">The stream is not well-formed XML.</exception>
+    /// <exception cref="InvalidDataException">Tasks nest deeper than 256 levels.</exception>
     public static NwcTimeLinerSchedule Read(Stream stream, string defaultName = "TimeLiner Schedule")
     {
         ArgumentNullException.ThrowIfNull(stream);
@@ -161,15 +180,26 @@ public static class NwcTimeLinerXmlSerializer
             int taskIndex = 0;
             foreach (var taskElem in tasksElem.Elements("task"))
             {
-                schedule.Tasks.Add(ParseTask(taskElem, schedule, ref taskIndex));
+                schedule.Tasks.Add(ParseTask(taskElem, schedule, ref taskIndex, depth: 1));
             }
         }
 
         return schedule;
     }
 
-    private static NwcTimeLinerTask ParseTask(XElement elem, NwcTimeLinerSchedule schedule, ref int taskIndex)
+    // Tasks are read recursively, and so are the trees that hold them later; past this depth a file is rejected
+    // instead of overflowing the stack, which no caller could catch.
+    internal const int MaxTaskDepth = 256;
+
+    private static NwcTimeLinerTask ParseTask(XElement elem, NwcTimeLinerSchedule schedule, ref int taskIndex, int depth)
     {
+        if (depth > MaxTaskDepth)
+        {
+            var error = new InvalidDataException($"TimeLiner tasks nest deeper than {MaxTaskDepth} levels.");
+            error.Data[NestingTooDeep] = true;
+            throw error;
+        }
+
         int index = ++taskIndex;
         string id = elem.Attribute("id")?.Value ?? string.Empty;
         if (string.IsNullOrWhiteSpace(id))
@@ -280,10 +310,14 @@ public static class NwcTimeLinerXmlSerializer
         {
             foreach (var childElem in subtasksElem.Elements("task"))
             {
-                task.Children.Add(ParseTask(childElem, schedule, ref taskIndex));
+                task.Children.Add(ParseTask(childElem, schedule, ref taskIndex, depth + 1));
             }
         }
 
         return task;
     }
+
+    /// <summary>Marks the <see cref="InvalidDataException"/> for tasks nested past <see cref="MaxTaskDepth"/>, which a
+    /// document reports as an unreadable schedule.</summary>
+    internal const string NestingTooDeep = "NwcIO.TimeLinerNestingTooDeep";
 }

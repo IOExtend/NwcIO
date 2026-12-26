@@ -399,6 +399,49 @@ public class AssemblyTests
         Assert.Same(model, child.Parent);
     }
 
+    [Theory]
+    [InlineData(256)]
+    [InlineData(257)]
+    public void OpenManifest_LoadsTheModelsWhateverTheManifestSetsHold(int folderDepth)
+    {
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-manifest-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            CreateComponentModel("A.rvt", 1, 0).Save(Path.Join(dir, "A.nwc"));
+            var manifest = new NwcIO.Model.Clash.NwcNwfManifest("Fed");
+            manifest.ModelPaths.Add("A.nwc");
+            string path = Path.Join(dir, "fed.nwf.xml");
+            manifest.Save(path);
+
+            // Selection sets that the model list does not use, nested as deep as the case asks
+            string folders = string.Concat(Enumerable.Repeat("<viewfolder name=\"f\" guid=\"00000000-0000-0000-0000-000000000000\">", folderDepth)) +
+                string.Concat(Enumerable.Repeat("</viewfolder>", folderDepth));
+            var xml = System.Xml.Linq.XDocument.Load(path);
+            xml.Root!.Add(System.Xml.Linq.XElement.Parse($"<Sets><exchange><selectionsets>{folders}</selectionsets></exchange></Sets>"));
+            xml.Save(path);
+
+            foreach (bool strict in new[] { false, true })
+            {
+                var assembly = NwcAssembly.OpenManifest(path, new NwcReaderOptions { Strict = strict });
+                Assert.Equal(Path.Join(dir, "A.nwc"), Assert.Single(assembly.Models).GetLoadedPath());
+            }
+
+            // The full manifest reader still applies the limit
+            if (folderDepth > 256)
+                Assert.Throws<InvalidDataException>(() => NwcIO.Model.Clash.NwcNwfManifest.Open(path));
+            else
+                Assert.Equal(256, Depth(Assert.Single(NwcIO.Model.Clash.NwcNwfManifest.Open(path).Sets)));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+
+        static int Depth(NwcIO.Model.Sets.NwcSetItem item) =>
+            item is NwcIO.Model.Sets.NwcSelectionSetFolder folder ? 1 + folder.Children.Select(Depth).DefaultIfEmpty(0).Max() : 0;
+    }
+
     private static NwcDocument CreateComponentModel(string sourcePath, int meshId, double offsetX, DateTime? sourceTimestampUtc = null)
     {
         return new NwcDocumentBuilder().SetFileInfo(sourcePath, timestampUtc: sourceTimestampUtc)
