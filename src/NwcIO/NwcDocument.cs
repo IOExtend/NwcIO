@@ -190,6 +190,20 @@ public sealed partial class NwcDocument
         cancellationToken.ThrowIfCancellationRequested();
         progress?.Report(new NwcProgress("read-container", 1, 1));
         await StreamClassifier.ClassifyAllAsync(container.Streams, cancellationToken).ConfigureAwait(false);
+        if (options.AcceptSourcePath is { } acceptSource)
+        {
+            // Check the recorded source before the model segments are validated, so a file made from another source
+            // is rejected as such and never read further.
+            var sourceHeader = container.Streams.FirstOrDefault(s => s.Kind == NwcStreamKind.PartitionHeader);
+            string? recordedSource = sourceHeader is null
+                ? null
+                : PartitionHeaderParser.Parse(await sourceHeader.LoadAsync().ConfigureAwait(false)).SourcePath;
+            if (!acceptSource(recordedSource))
+            {
+                throw new Internal.NwcSourceRejectedException(recordedSource);
+            }
+        }
+
         var segments = await ModelGraphReader.LocateAsync(container).ConfigureAwait(false);
 
         var fileInfo = new NwcFileInfo();
@@ -197,11 +211,6 @@ public sealed partial class NwcDocument
         if (headerStream is not null)
         {
             fileInfo = PartitionHeaderParser.Parse(await headerStream.LoadAsync().ConfigureAwait(false), readWriterUnit: segments is null);
-        }
-
-        if (options.AcceptSourcePath is { } acceptSource && !acceptSource(fileInfo.SourcePath))
-        {
-            throw new Internal.NwcSourceRejectedException(fileInfo.SourcePath);
         }
 
         fileInfo.FormatVersion ??= container.Sections.Select(s => s.InternalVersion).FirstOrDefault(v => v is not null);
