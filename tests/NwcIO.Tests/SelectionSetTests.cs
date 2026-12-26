@@ -81,6 +81,31 @@ public class SelectionSetTests
         Assert.DoesNotContain(OpenFramedSets("<selectionsets><x").Diagnostics, d => d.Code == "selection-sets-unreadable");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Open_ReportsSetFoldersNestedPastTheLimitWhateverTheSetIsNamed(bool framed)
+    {
+        // A set named after a node class must not make the stream read as a scene tree
+        static string Named(int depth) => NestedFolders(depth)
+            .Replace("<selectionsets>", "<selectionsets><selectionset name=\"LcRevitExport\"/>", StringComparison.Ordinal);
+        NwcDocument Open(string xml, bool strict)
+        {
+            var options = new NwcReaderOptions { Strict = strict };
+            if (framed) return OpenFramedSets(xml, options);
+            using var file = new MemoryStream(NwcContainerWriter.Write([Encoding.UTF8.GetBytes(xml)]));
+            return NwcDocument.Open(file, options);
+        }
+
+        var accepted = Open(Named(NwcXmlSetSerializer.MaxFolderDepth), strict: true);
+        Assert.Equal(["LcRevitExport", "f"], accepted.SelectionSets.Select(item => item.Name));
+
+        var tooDeep = Open(Named(NwcXmlSetSerializer.MaxFolderDepth + 1), strict: false);
+        Assert.Empty(tooDeep.SelectionSets);
+        Assert.Single(tooDeep.Diagnostics, d => d.Code == "selection-sets-unreadable");
+        Assert.Throws<InvalidDataException>(() => Open(Named(NwcXmlSetSerializer.MaxFolderDepth + 1), strict: true));
+    }
+
     [Fact]
     public void ManifestRead_ChecksSetDepthWithoutReindentingTheSetTree()
     {

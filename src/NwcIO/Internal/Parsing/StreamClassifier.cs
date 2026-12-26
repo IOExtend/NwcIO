@@ -60,6 +60,13 @@ internal static class StreamClassifier
             return NwcStreamKind.PartitionHeader;
         }
 
+        // Selection-set XML, framed or not, before the scene-tree text search below: a set may be named after a
+        // node class, such as "LcRevitExport"
+        if (LooksLikeSetXml(data, length))
+        {
+            return NwcStreamKind.SelectionSets;
+        }
+
         // Scene tree / property records: starts with [100][86] or contains a node class signature.
         // Revit exports write LcRevit*; other loaders write LcOa* object classes.
         if ((ReadInt32(data, 0) == 100 && ReadInt32(data, 4) == 86) ||
@@ -237,6 +244,26 @@ internal static class StreamClassifier
         }
 
         return true;
+    }
+
+    // [100][105][count][length] with a length the stream holds, or no frame, then XML: optional BOM and white space,
+    // then '<', and the <selectionsets> element within the first 256 bytes of the text
+    private static bool LooksLikeSetXml(ReadOnlySpan<byte> data, int length)
+    {
+        int start = 0;
+        if (data.Length >= 16 && ReadInt32(data, 0) == 100 && ReadInt32(data, 4) == 105)
+        {
+            int xmlLength = ReadInt32(data, 12);
+            if (xmlLength <= 0 || xmlLength > length - 16) return false;
+            start = 16;
+        }
+
+        var text = data[start..];
+        if (text.StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF])) text = text[3..];
+        int first = text.IndexOfAnyExcept(" \t\r\n"u8);
+        if (first < 0 || text[first] != (byte)'<') return false;
+        text = text[first..];
+        return text[..Math.Min(text.Length, 256)].IndexOf("<selectionsets>"u8) >= 0;
     }
 
     private static bool ContainsAscii(ReadOnlySpan<byte> data, int start, int end, string needle)
