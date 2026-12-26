@@ -15,10 +15,12 @@ public static class NwcTimeLinerXmlSerializer
     /// <summary>
     /// Serializes a 4D TimeLiner schedule to an XML file.
     /// </summary>
+    /// <exception cref="ArgumentException">Tasks nest deeper than 256 levels; the file is not created.</exception>
     public static void Save(NwcTimeLinerSchedule schedule, string filePath)
     {
         ArgumentNullException.ThrowIfNull(schedule);
         ArgumentNullException.ThrowIfNull(filePath);
+        EnsureReadableDepth(schedule);
 
         string? dir = Path.GetDirectoryName(Path.GetFullPath(filePath));
         if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
@@ -33,10 +35,12 @@ public static class NwcTimeLinerXmlSerializer
     /// <summary>
     /// Serializes a 4D TimeLiner schedule to an XML stream.
     /// </summary>
+    /// <exception cref="ArgumentException">Tasks nest deeper than 256 levels, which <see cref="Read"/> rejects; nothing is written.</exception>
     public static void Write(NwcTimeLinerSchedule schedule, Stream stream)
     {
         ArgumentNullException.ThrowIfNull(schedule);
         ArgumentNullException.ThrowIfNull(stream);
+        EnsureReadableDepth(schedule);
 
         var root = new XElement("exchange",
             new XAttribute(XNamespace.Xmlns + "xsi", "http://www.w3.org/2001/XMLSchema-instance"),
@@ -168,6 +172,21 @@ public static class NwcTimeLinerXmlSerializer
         }
 
         return schedule;
+    }
+
+    // The reader rejects tasks deeper than MaxTaskDepth, so the writers refuse them before writing anything.
+    // Walked with an explicit stack, since the tree may be deeper than the call stack allows.
+    private static void EnsureReadableDepth(NwcTimeLinerSchedule schedule)
+    {
+        var pending = new Stack<(NwcTimeLinerTask Task, int Depth)>();
+        foreach (var task in schedule.Tasks) pending.Push((task, 1));
+        while (pending.Count > 0)
+        {
+            var (task, depth) = pending.Pop();
+            if (depth > MaxTaskDepth)
+                throw new ArgumentException($"TimeLiner tasks nest deeper than {MaxTaskDepth} levels, which the reader rejects.", nameof(schedule));
+            foreach (var child in task.Children) pending.Push((child, depth + 1));
+        }
     }
 
     // Tasks are read recursively, and so are the trees that hold them later; past this depth a file is rejected

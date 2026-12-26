@@ -16,10 +16,12 @@ public static class NwcXmlSetSerializer
     /// <summary>
     /// Serializes a collection of selection set items (including folders and search sets) to a Navisworks XML file.
     /// </summary>
+    /// <exception cref="ArgumentException">Folders nest deeper than 256 levels; the file is not created.</exception>
     public static void Save(IEnumerable<NwcSetItem> sets, string filePath)
     {
         ArgumentNullException.ThrowIfNull(sets);
         ArgumentNullException.ThrowIfNull(filePath);
+        EnsureReadableDepth(sets);
 
         using var fs = File.Create(filePath);
         Write(sets, fs);
@@ -28,10 +30,12 @@ public static class NwcXmlSetSerializer
     /// <summary>
     /// Serializes a collection of selection set items to an XML stream.
     /// </summary>
+    /// <exception cref="ArgumentException">Folders nest deeper than 256 levels, which <see cref="Read"/> rejects; nothing is written.</exception>
     public static void Write(IEnumerable<NwcSetItem> sets, Stream stream)
     {
         ArgumentNullException.ThrowIfNull(sets);
         ArgumentNullException.ThrowIfNull(stream);
+        EnsureReadableDepth(sets);
 
         var root = new XElement("exchange",
             new XAttribute(XNamespace.Xmlns + "xsi", "http://www.w3.org/2001/XMLSchema-instance"),
@@ -184,6 +188,22 @@ public static class NwcXmlSetSerializer
         }
 
         return element;
+    }
+
+    // The reader rejects folders deeper than MaxFolderDepth, so the writers refuse them before writing anything.
+    // Walked with an explicit stack, since the tree may be deeper than the call stack allows.
+    private static void EnsureReadableDepth(IEnumerable<NwcSetItem> sets)
+    {
+        var pending = new Stack<(NwcSetItem Item, int Depth)>();
+        foreach (var item in sets) pending.Push((item, 1));
+        while (pending.Count > 0)
+        {
+            var (item, depth) = pending.Pop();
+            if (item is not NwcSelectionSetFolder folder) continue;
+            if (depth > MaxFolderDepth)
+                throw new ArgumentException($"Selection set folders nest deeper than {MaxFolderDepth} levels, which the reader rejects.", nameof(sets));
+            foreach (var child in folder.Children) pending.Push((child, depth + 1));
+        }
     }
 
     // Folders are read recursively, and so are the trees that hold them later; past this depth a file is rejected

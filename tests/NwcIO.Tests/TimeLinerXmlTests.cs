@@ -35,8 +35,65 @@ public class TimeLinerXmlTests
 
         // Through a document: a shallow schedule reads, and 6000 levels overflowed the stack and ended the process
         Assert.Single(OpenFramedSchedule(NestedTasks(3)).TimeLiner!.Tasks);
-        var error = Record.Exception(() => OpenFramedSchedule(NestedTasks(6_000)));
-        Assert.True(error is null or InvalidDataException, error?.ToString());
+        var error = Assert.Throws<InvalidDataException>(() => OpenFramedSchedule(NestedTasks(6_000)));
+        Assert.Contains("deeper than 256 levels", error.Message, StringComparison.Ordinal);
+    }
+
+    private static NwcTimeLinerSchedule TaskChain(int depth)
+    {
+        var schedule = new NwcTimeLinerSchedule("Deep");
+        var task = new NwcTimeLinerTask("t1", "t1", DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddDays(1));
+        schedule.Tasks.Add(task);
+        for (int level = 2; level <= depth; level++)
+        {
+            var child = new NwcTimeLinerTask($"t{level}", $"t{level}", DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddDays(1));
+            task.Children.Add(child);
+            task = child;
+        }
+        return schedule;
+    }
+
+    [Fact]
+    public void Write_RefusesTasksTheReaderWouldReject_BeforeWritingAnything()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-depth-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            // 256 levels round-trip through XML and through a document
+            var deepest = TaskChain(NwcTimeLinerXmlSerializer.MaxTaskDepth);
+            using (var xml = new MemoryStream())
+            {
+                NwcTimeLinerXmlSerializer.Write(deepest, xml);
+                xml.Position = 0;
+                Assert.Single(NwcTimeLinerXmlSerializer.Read(xml).Tasks);
+            }
+            var saved = NwcDocument.Open(new MemoryStream(new NwcDocumentBuilder().SetFileInfo("Deep.nwc").SetTimeLiner(deepest).Build().ToByteArray()));
+            var task = Assert.Single(saved.TimeLiner!.Tasks);
+            for (int level = 1; level < NwcTimeLinerXmlSerializer.MaxTaskDepth; level++)
+            {
+                task = Assert.Single(task.Children);
+            }
+            Assert.Equal("t256", task.Id);
+
+            // 257 are refused by every writer, and an existing file is left as it was
+            var tooDeep = TaskChain(NwcTimeLinerXmlSerializer.MaxTaskDepth + 1);
+            Assert.Throws<ArgumentException>(() => NwcTimeLinerXmlSerializer.Write(tooDeep, new MemoryStream()));
+            string xmlPath = Path.Join(dir, "schedule.xml");
+            string nwcPath = Path.Join(dir, "deep.nwc");
+            File.WriteAllText(xmlPath, "before");
+            File.WriteAllText(nwcPath, "before");
+            Assert.Throws<ArgumentException>(() => NwcTimeLinerXmlSerializer.Save(tooDeep, xmlPath));
+            var document = new NwcDocumentBuilder().SetFileInfo("Deep.nwc").SetTimeLiner(tooDeep).Build();
+            Assert.Throws<ArgumentException>(() => document.ToByteArray());
+            Assert.Throws<ArgumentException>(() => document.Save(nwcPath));
+            Assert.Equal("before", File.ReadAllText(xmlPath));
+            Assert.Equal("before", File.ReadAllText(nwcPath));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
     }
 
     private static NwcDocument OpenFramedSchedule(string xml)
