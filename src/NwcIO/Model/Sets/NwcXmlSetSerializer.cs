@@ -63,6 +63,8 @@ public static class NwcXmlSetSerializer
     /// <summary>
     /// Parses Navisworks Selection Sets XML from a stream.
     /// </summary>
+    /// <exception cref="System.Xml.XmlException">The stream is not well-formed XML.</exception>
+    /// <exception cref="InvalidDataException">Folders nest deeper than 256 levels.</exception>
     public static IReadOnlyList<NwcSetItem> Read(Stream stream)
     {
         ArgumentNullException.ThrowIfNull(stream);
@@ -73,7 +75,7 @@ public static class NwcXmlSetSerializer
         var list = new List<NwcSetItem>();
         foreach (var elem in setsContainer.Elements())
         {
-            var item = DeserializeItem(elem);
+            var item = DeserializeItem(elem, depth: 1);
             if (item is not null)
             {
                 list.Add(item);
@@ -184,8 +186,13 @@ public static class NwcXmlSetSerializer
         return element;
     }
 
-    private static NwcSetItem? DeserializeItem(XElement elem)
+    // Folders are read recursively, and so are the trees that hold them later; past this depth a file is rejected
+    // instead of overflowing the stack, which no caller could catch.
+    internal const int MaxFolderDepth = 256;
+
+    private static NwcSetItem? DeserializeItem(XElement elem, int depth)
     {
+
         string name = elem.Attribute("name")?.Value ?? string.Empty;
         string? guidStr = elem.Attribute("guid")?.Value;
         _ = Guid.TryParse(guidStr, out var guid);
@@ -194,6 +201,11 @@ public static class NwcXmlSetSerializer
 
         if (elem.Name.LocalName.Equals("viewfolder", StringComparison.OrdinalIgnoreCase))
         {
+            if (depth > MaxFolderDepth)
+            {
+                throw new InvalidDataException($"Selection set folders nest deeper than {MaxFolderDepth} levels.");
+            }
+
             var folder = new NwcSelectionSetFolder(name)
             {
                 SetGuid = guid != Guid.Empty ? guid : Guid.NewGuid(),
@@ -204,7 +216,7 @@ public static class NwcXmlSetSerializer
             {
                 if (child.Name.LocalName is "viewfolder" or "selectionset")
                 {
-                    var childItem = DeserializeItem(child);
+                    var childItem = DeserializeItem(child, depth + 1);
                     if (childItem is not null)
                     {
                         folder.Children.Add(childItem);

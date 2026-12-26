@@ -35,6 +35,45 @@ public class SelectionSetTests
         Assert.Empty(NwcDocument.Open(file).SelectionSets);
     }
 
+    private static string NestedFolders(int depth) =>
+        "<exchange><selectionsets>" +
+        string.Concat(Enumerable.Repeat("<viewfolder name=\"f\">", depth)) +
+        "<selectionset name=\"s\"/>" +
+        string.Concat(Enumerable.Repeat("</viewfolder>", depth)) +
+        "</selectionsets></exchange>";
+
+    [Fact]
+    public void Read_RejectsFoldersNestedPastTheLimitInsteadOfOverflowingTheStack()
+    {
+        using var deepest = new MemoryStream(Encoding.UTF8.GetBytes(NestedFolders(NwcXmlSetSerializer.MaxFolderDepth)));
+        var item = Assert.Single(NwcXmlSetSerializer.Read(deepest));
+        for (int level = 1; level < NwcXmlSetSerializer.MaxFolderDepth; level++)
+        {
+            item = Assert.Single(Assert.IsType<NwcSelectionSetFolder>(item).Children);
+        }
+
+        using var tooDeep = new MemoryStream(Encoding.UTF8.GetBytes(NestedFolders(NwcXmlSetSerializer.MaxFolderDepth + 1)));
+        Assert.Throws<InvalidDataException>(() => NwcXmlSetSerializer.Read(tooDeep));
+
+        // Through a document: shallow folders read, and 20000 levels overflowed the stack and ended the process
+        Assert.Single(OpenFramedSets(NestedFolders(3)).SelectionSets);
+        Assert.Empty(OpenFramedSets(NestedFolders(20_000)).SelectionSets);
+    }
+
+    private static NwcDocument OpenFramedSets(string xml)
+    {
+        using var payload = new MemoryStream();
+        using var writer = new BinaryWriter(payload);
+        byte[] text = Encoding.UTF8.GetBytes(xml);
+        writer.Write(100);
+        writer.Write(105);
+        writer.Write(1);
+        writer.Write(text.Length);
+        writer.Write(text);
+        using var file = new MemoryStream(NwcContainerWriter.Write([payload.ToArray()]));
+        return NwcDocument.Open(file);
+    }
+
     private static NwcDocument CreateSampleDocumentWithTree()
     {
         var root = new NwcNode { Id = 1, Name = "RootModel", Class = "LcOaModel" };

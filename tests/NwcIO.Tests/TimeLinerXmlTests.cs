@@ -13,6 +13,45 @@ public class TimeLinerXmlTests
     private static readonly int[] SetPilesNodes = [501, 502, 503];
     private static readonly int[] SetColumnsNodes = [601, 602];
 
+    private static string NestedTasks(int depth) =>
+        "<schedule>" +
+        string.Concat(Enumerable.Repeat("<tasks><task id=\"t\" name=\"t\">", depth)) +
+        string.Concat(Enumerable.Repeat("</task></tasks>", depth)) +
+        "</schedule>";
+
+    [Fact]
+    public void Read_RejectsTasksNestedPastTheLimitInsteadOfOverflowingTheStack()
+    {
+        using var deepest = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(NestedTasks(NwcTimeLinerXmlSerializer.MaxTaskDepth)));
+        var task = Assert.Single(NwcTimeLinerXmlSerializer.Read(deepest).Tasks);
+        for (int level = 1; level < NwcTimeLinerXmlSerializer.MaxTaskDepth; level++)
+        {
+            task = Assert.Single(task.Children);
+        }
+        Assert.Empty(task.Children);
+
+        using var tooDeep = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(NestedTasks(NwcTimeLinerXmlSerializer.MaxTaskDepth + 1)));
+        Assert.Throws<InvalidDataException>(() => NwcTimeLinerXmlSerializer.Read(tooDeep));
+
+        // Through a document: a shallow schedule reads, and 6000 levels overflowed the stack and ended the process
+        Assert.Single(OpenFramedSchedule(NestedTasks(3)).TimeLiner!.Tasks);
+        var error = Record.Exception(() => OpenFramedSchedule(NestedTasks(6_000)));
+        Assert.True(error is null or InvalidDataException, error?.ToString());
+    }
+
+    private static NwcDocument OpenFramedSchedule(string xml)
+    {
+        byte[] payload = System.Text.Encoding.UTF8.GetBytes(xml);
+        var stream = new byte[16 + payload.Length];
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(stream, 100);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(stream.AsSpan(4), 106);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(stream.AsSpan(8), 1);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(stream.AsSpan(12), payload.Length);
+        payload.CopyTo(stream, 16);
+        using var file = new MemoryStream(NwcIO.Internal.Container.NwcContainerWriter.Write([stream]));
+        return NwcDocument.Open(file);
+    }
+
     [Fact]
     public void Roundtrip_FullSchedule_MatchesOriginal()
     {

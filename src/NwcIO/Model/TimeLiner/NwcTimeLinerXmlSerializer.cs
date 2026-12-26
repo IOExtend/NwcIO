@@ -141,6 +141,8 @@ public static class NwcTimeLinerXmlSerializer
     /// <summary>
     /// Reads a 4D TimeLiner schedule from an XML stream.
     /// </summary>
+    /// <exception cref="System.Xml.XmlException">The stream is not well-formed XML.</exception>
+    /// <exception cref="InvalidDataException">Tasks nest deeper than 256 levels.</exception>
     public static NwcTimeLinerSchedule Read(Stream stream, string defaultName = "TimeLiner Schedule")
     {
         ArgumentNullException.ThrowIfNull(stream);
@@ -161,15 +163,24 @@ public static class NwcTimeLinerXmlSerializer
             int taskIndex = 0;
             foreach (var taskElem in tasksElem.Elements("task"))
             {
-                schedule.Tasks.Add(ParseTask(taskElem, schedule, ref taskIndex));
+                schedule.Tasks.Add(ParseTask(taskElem, schedule, ref taskIndex, depth: 1));
             }
         }
 
         return schedule;
     }
 
-    private static NwcTimeLinerTask ParseTask(XElement elem, NwcTimeLinerSchedule schedule, ref int taskIndex)
+    // Tasks are read recursively, and so are the trees that hold them later; past this depth a file is rejected
+    // instead of overflowing the stack, which no caller could catch.
+    internal const int MaxTaskDepth = 256;
+
+    private static NwcTimeLinerTask ParseTask(XElement elem, NwcTimeLinerSchedule schedule, ref int taskIndex, int depth)
     {
+        if (depth > MaxTaskDepth)
+        {
+            throw new InvalidDataException($"TimeLiner tasks nest deeper than {MaxTaskDepth} levels.");
+        }
+
         int index = ++taskIndex;
         string id = elem.Attribute("id")?.Value ?? string.Empty;
         if (string.IsNullOrWhiteSpace(id))
@@ -280,7 +291,7 @@ public static class NwcTimeLinerXmlSerializer
         {
             foreach (var childElem in subtasksElem.Elements("task"))
             {
-                task.Children.Add(ParseTask(childElem, schedule, ref taskIndex));
+                task.Children.Add(ParseTask(childElem, schedule, ref taskIndex, depth + 1));
             }
         }
 
