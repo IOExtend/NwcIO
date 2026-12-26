@@ -20,6 +20,10 @@ public sealed class NwcFileInfo
         return name.IsEmpty ? null : name.ToString();
     }
 
+    /// <summary>Whether the header held the whole source record (path, marker and time), so the source it names was
+    /// read in full rather than from a header that stops inside it.</summary>
+    internal bool SourceRecordComplete { get; set; }
+
     /// <summary>Timestamp stored in the file (Unix seconds, interpreted as UTC).</summary>
     public DateTime? SourceTimestampUtc { get; set; }
 

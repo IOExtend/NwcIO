@@ -77,6 +77,7 @@ internal static class PartitionHeaderParser
         }
 
         sourceComplete = true;
+        info.SourceRecordComplete = true;
         if (sourceOnly)
         {
             return info;

@@ -1113,6 +1113,92 @@ public class AssemblyTests
     }
 
     [Fact]
+    public async Task OpenNwf_LooksPastAnExplicitlyOpenedCacheWhoseSourceRecordIsNotWhole()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-cache-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Join(dir, "Arch"));
+        try
+        {
+            // An explicit link opens the nearest cache, whose header stops after the source name; the native link
+            // after it still finds the cache at the folder of the nwf
+            string nearest = Path.Join(dir, "Arch", "A.nwc");
+            File.WriteAllBytes(nearest, NwcIO.Internal.Container.NwcContainerWriter.Write([new LcGraphWriter().Long(7).Str("C:/old/A.rvt").ToArray()]));
+            CreateComponentModel("A.rvt", 1, offsetX: 0).Save(Path.Join(dir, "A.nwc"));
+            string nwf = Path.Join(dir, "fed.nwf");
+            WriteNwfWithXRefs(nwf, "Arch/A.nwc", "Z:/old/Arch/A.rvt");
+
+            foreach (bool keepCatalog in new[] { true, false })
+            {
+                foreach (bool strict in new[] { false, true })
+                {
+                    var options = new NwcReaderOptions { KeepStreamCatalog = keepCatalog, Strict = strict };
+                    foreach (var assembly in new[] { NwcAssembly.OpenNwf(nwf, options), await NwcAssembly.OpenNwfAsync(nwf, options) })
+                    {
+                        Assert.Equal([nwf, nearest, Path.Join(dir, "A.nwc")], assembly.Models.Select(model => model.GetLoadedPath()));
+                        Assert.Single(assembly.Models[2].Meshes);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task OpenNwf_LooksPastACacheFoundByNameThatCannotBeOpened()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-cache-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Join(dir, "Arch"));
+        string nearest = Path.Join(dir, "Arch", "A.nwc");
+        FileStream? held = null;
+        try
+        {
+            CreateComponentModel("A.rvt", 3, offsetX: 50).Save(nearest);
+            CreateComponentModel("A.rvt", 1, offsetX: 0).Save(Path.Join(dir, "A.nwc"));
+            CreateComponentModel("B.rvt", 2, offsetX: 100).Save(Path.Join(dir, "B.nwc"));
+            string nwf = Path.Join(dir, "fed.nwf");
+            WriteNwfWithXRefs(nwf, "Z:/old/Arch/A.rvt", "B.nwc");
+
+            // Locked by another process on Windows, or unreadable elsewhere; a user who can read it anyway (root)
+            // cannot make the case
+            if (OperatingSystem.IsWindows())
+            {
+                held = new FileStream(nearest, FileMode.Open, FileAccess.Read, FileShare.None);
+            }
+            else
+            {
+                File.SetUnixFileMode(nearest, UnixFileMode.None);
+                try
+                {
+                    File.OpenRead(nearest).Dispose();
+                    return;
+                }
+                catch (UnauthorizedAccessException)
+                {
+                }
+            }
+
+            foreach (var assembly in new[] { NwcAssembly.OpenNwf(nwf), await NwcAssembly.OpenNwfAsync(nwf) })
+            {
+                Assert.Equal([nwf, Path.Join(dir, "A.nwc"), Path.Join(dir, "B.nwc")], assembly.Models.Select(model => model.GetLoadedPath()));
+            }
+
+            // An explicit link to the same file still fails the open
+            string direct = Path.Join(dir, "direct.nwf");
+            WriteNwfWithXRefs(direct, "Arch/A.nwc");
+            Assert.ThrowsAny<Exception>(() => NwcAssembly.OpenNwf(direct));
+        }
+        finally
+        {
+            held?.Dispose();
+            if (!OperatingSystem.IsWindows() && File.Exists(nearest)) File.SetUnixFileMode(nearest, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task OpenNwf_JudgesALoadedCacheByTheFileTimeItWasReadAt()
     {
         string dir = Path.Join(Path.GetTempPath(), "nwcio-cache-" + Guid.NewGuid().ToString("N"));
