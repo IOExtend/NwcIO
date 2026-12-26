@@ -404,6 +404,8 @@ public sealed partial class NwcAssembly
     /// <summary>The source file a cache records, and when that file was last changed, if the header says.</summary>
     private readonly record struct RecordedSource(string? Path, DateTime? TimestampUtc);
 
+    private enum CacheVerdict { Loaded, Rejected, NotAContainer }
+
     /// <summary>
     /// Loads the references of a federation, each file once, through the Navisworks cache of a native file where
     /// needed, and collects what did not load.
@@ -454,8 +456,16 @@ public sealed partial class NwcAssembly
                     return;
                 }
 
-                var (accepted, recorded) = await LoadIfMadeFromAsync(cache, xref).ConfigureAwait(false);
-                if (!accepted)
+                var (verdict, recorded) = await LoadIfMadeFromAsync(cache, xref).ConfigureAwait(false);
+                if (verdict == CacheVerdict.NotAContainer)
+                {
+                    // A file that is no container at all is no cache: the lookup goes on, unless a native file pins it
+                    if (!native) continue;
+                    if (_loadedPaths.Add(Path.GetFullPath(candidate))) Skipped.Add(xref);
+                    return;
+                }
+
+                if (verdict == CacheVerdict.Rejected)
                 {
                     // A native file stops the search, so its cache is the one that kept the link from loading.
                     if (native)
@@ -495,22 +505,26 @@ public sealed partial class NwcAssembly
         /// <summary>Loads a cache found by name if the link's source check accepts it. A cache that is not loaded yet
         /// is opened with this link's check every time, so its current header is checked before its geometry is
         /// decoded or handed to a placement callback; only a model already loaded is judged from what it recorded.</summary>
-        private async ValueTask<(bool Accepted, RecordedSource Recorded)> LoadIfMadeFromAsync(string cache, NwcXRef xref)
+        private async ValueTask<(CacheVerdict Verdict, RecordedSource Recorded)> LoadIfMadeFromAsync(string cache, NwcXRef xref)
         {
             string full = Path.GetFullPath(cache);
             if (_loadedPaths.Contains(full) && _recorded.TryGetValue(full, out var loaded))
             {
-                return (!ContradictsLink(loaded.Path, xref), loaded);
+                return (ContradictsLink(loaded.Path, xref) ? CacheVerdict.Rejected : CacheVerdict.Loaded, loaded);
             }
+
+            // Only a file found by name is weighed this way; an explicit link to a broken file still fails the open
+            if (!NwcIO.Internal.Container.NwcContainerReader.StartsLikeContainer(cache))
+                return (CacheVerdict.NotAContainer, default);
 
             try
             {
                 await LoadOnceAsync(cache, path => !ContradictsLink(path, xref)).ConfigureAwait(false);
-                return (true, _recorded[full]);
+                return (CacheVerdict.Loaded, _recorded[full]);
             }
             catch (NwcSourceRejectedException rejected)
             {
-                return (false, new RecordedSource(rejected.SourcePath, rejected.SourceTimestampUtc));
+                return (CacheVerdict.Rejected, new RecordedSource(rejected.SourcePath, rejected.SourceTimestampUtc));
             }
         }
 
