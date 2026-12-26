@@ -469,9 +469,10 @@ public sealed partial class NwcAssembly
                 var (verdict, recorded, reason) = await LoadIfMadeFromAsync(cache, xref).ConfigureAwait(false);
                 if (verdict == CacheVerdict.NotAContainer)
                 {
-                    // Passed over, but not unnoticed: the caller sees which file stood in the way and why, once for each
-                    // file even when two of the places the link may point to name it
-                    if (reportedUnreadable.Add(Path.GetFullPath(cache))) UnreadableCaches.Add((xref, cache, reason!));
+                    // Passed over, but not unnoticed: the caller sees which file stood in the way and why, by its full path
+                    // and once for each file, even when two of the places the link may point to name it
+                    string fullCache = Path.GetFullPath(cache);
+                    if (reportedUnreadable.Add(fullCache)) UnreadableCaches.Add((xref, fullCache, reason!));
                     // A file that is no container at all is no cache: the lookup goes on, unless a native file pins it
                     if (!native) continue;
                     if (_loadedPaths.Add(Path.GetFullPath(candidate))) Skipped.Add(xref);
