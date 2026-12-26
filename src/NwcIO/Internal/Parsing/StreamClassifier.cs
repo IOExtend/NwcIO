@@ -26,11 +26,14 @@ internal static class StreamClassifier
         }
 
         // Post-pass: TOC catalogs preceding geometry chunks in Section 0
-        if (await CatalogChunksAsync(streams).ConfigureAwait(false) is { } chunks)
+        var toc = streams.FirstOrDefault(s => s.Kind == NwcStreamKind.Toc);
+        if (toc is not null && toc.DecompressedLength >= 8)
         {
-            for (int i = chunks.Start; i < chunks.End; i++)
+            int chunkCount = ReadInt32(await toc.GetDataAsync().ConfigureAwait(false), 4);
+            int start = Math.Max(0, toc.Index - chunkCount);
+            for (int i = start; i < toc.Index; i++)
             {
-                if (streams[i].SectionIndex == streams[chunks.End].SectionIndex && streams[i].Kind == NwcStreamKind.Unknown)
+                if (streams[i].SectionIndex == toc.SectionIndex && streams[i].Kind == NwcStreamKind.Unknown)
                 {
                     streams[i].Kind = NwcStreamKind.Geometry;
                 }
@@ -38,14 +41,69 @@ internal static class StreamClassifier
         }
     }
 
-    /// <summary>The streams a catalog may describe as chunks of geometry records: from <c>Start</c> up to the catalog
-    /// itself at <c>End</c>; null without a catalog.</summary>
-    internal static async ValueTask<(int Start, int End)?> CatalogChunksAsync(IReadOnlyList<LcRawStream> streams)
+    /// <summary>The set streams that the mesh reader takes in whole as part of one geometry record: a stream after the
+    /// first chunk the catalog lists, in the catalog's section, that lies entirely inside a record, by the catalog's
+    /// record lengths over the chunks' own lengths, which opens with a geometry header. Such a stream is the rest of a
+    /// record, such as its mesh name, whatever its own bytes look like. A stream that starts a record, or reaches past
+    /// the record it starts in, is not one.</summary>
+    internal static async ValueTask<HashSet<int>> GeometryContinuationsAsync(IReadOnlyList<LcRawStream> streams)
     {
+        var continuations = new HashSet<int>();
         var toc = streams.FirstOrDefault(s => s.Kind == NwcStreamKind.Toc);
-        if (toc is null || toc.DecompressedLength < 8) return null;
-        int chunkCount = ReadInt32(await toc.GetDataAsync().ConfigureAwait(false), 4);
-        return (Math.Max(0, toc.Index - chunkCount), toc.Index);
+        if (toc is null || toc.DecompressedLength < 16) return continuations;
+        byte[] catalog = await toc.GetDataAsync().ConfigureAwait(false);
+        int records = ReadInt32(catalog, 0);
+        int chunks = ReadInt32(catalog, 4);
+        int first = toc.Index - chunks;
+        // The bounds the mesh reader keeps to
+        if (records <= 0 || chunks <= 0 || chunks > 5000 || first < 0) return continuations;
+        int lengths = 8 + 4 * chunks;
+        if (lengths > catalog.Length || records > (catalog.Length - lengths) / 4) return continuations;
+
+        var candidates = Enumerable.Range(first + 1, chunks - 1)
+            .Where(i => streams[i].Kind == NwcStreamKind.SelectionSets && streams[i].SectionIndex == toc.SectionIndex)
+            .ToList();
+        if (candidates.Count == 0) return continuations;
+
+        var chunkStart = new long[chunks + 1];
+        for (int c = 0; c < chunks; c++) chunkStart[c + 1] = chunkStart[c] + streams[first + c].DecompressedLength;
+
+        long position = 0;
+        for (int r = 0; r < records && position < chunkStart[chunks]; r++)
+        {
+            long length = Math.Min(ReadInt32(catalog, lengths + 4 * r), chunkStart[chunks] - position);
+            if (length < 0) break;
+            long end = position + length;
+            foreach (int i in candidates)
+            {
+                int c = i - first;
+                if (position < chunkStart[c] && chunkStart[c + 1] <= end && length >= 24 &&
+                    await IsGeometryHeaderAsync(streams, first, chunkStart, position).ConfigureAwait(false))
+                {
+                    continuations.Add(i);
+                }
+            }
+
+            position = end;
+        }
+
+        return continuations;
+    }
+
+    // Whether the record at this offset of the chunks opens like the geometry records the mesh reader reads
+    private static async ValueTask<bool> IsGeometryHeaderAsync(IReadOnlyList<LcRawStream> streams, int first, long[] chunkStart, long position)
+    {
+        var header = new byte[16];
+        for (int b = 0; b < header.Length; b++)
+        {
+            long at = position + b;
+            int c = Array.FindLastIndex(chunkStart, start => start <= at);
+            if (c >= chunkStart.Length - 1) return false;
+            byte[] data = await streams[first + c].GetDataAsync().ConfigureAwait(false);
+            header[b] = data[at - chunkStart[c]];
+        }
+
+        return ReadInt32(header, 4) is 94 or 95 && ReadInt32(header, 12) == 60;
     }
 
     public static NwcStreamKind Classify(LcRawStream stream) => stream.VerifiedPrefixKind ?? Classify(stream.Data);
@@ -69,24 +127,13 @@ internal static class StreamClassifier
 
         // Scene tree / property records: starts with [100][86] or contains a node class signature.
         // Revit exports write LcRevit*; other loaders write LcOa* object classes.
-        if (ReadInt32(data, 0) == 100 && ReadInt32(data, 4) == 86)
-        {
-            return NwcStreamKind.SceneTree;
-        }
-
-        if (ContainsAscii(data, 0, Math.Min(data.Length, 256), "LcRevit") ||
+        if ((ReadInt32(data, 0) == 100 && ReadInt32(data, 4) == 86) ||
+            ContainsAscii(data, 0, Math.Min(data.Length, 256), "LcRevit") ||
             ContainsAscii(data, 0, Math.Min(data.Length, 256), "LcOaNode") ||
             ContainsAscii(data, 0, Math.Min(data.Length, 256), "LcOaGroup") ||
             ContainsAscii(data, 0, Math.Min(data.Length, 256), "LcOaScene"))
         {
-            // Set XML may name a set after a node class, such as "LcRevitExport"; only a stream whose whole payload is
-            // set XML is taken for one, and a stored prefix that cannot tell leaves it to the whole stream
-            return SetXml(data, length) switch
-            {
-                true => NwcStreamKind.SelectionSets,
-                null => null,
-                false => NwcStreamKind.SceneTree,
-            };
+            return NwcStreamKind.SceneTree;
         }
 
         // Writer-side per-mesh transform links: [magic "NWTL"][count][indices]. A link stream with
@@ -156,14 +203,6 @@ internal static class StreamClassifier
             int count = ReadInt32(data, 4);
             if (count > 0 && count == (length - 8) / 16)
             {
-                // A set frame whose XML fills the whole stream is a set stream of that size, not a GUID table
-                if (ReadInt32(data, 0) == 100 && count == 105)
-                {
-                    bool? sets = SetXml(data, length);
-                    if (sets is null) return null;
-                    if (sets.Value) return NwcStreamKind.SelectionSets;
-                }
-
                 return NwcStreamKind.Guids;
             }
         }
@@ -205,13 +244,7 @@ internal static class StreamClassifier
             return NwcStreamKind.TimeLiner;
         }
 
-        // Set XML that none of the checks above saw, such as UTF-16 text or a prologue longer than they look at
-        return SetXml(data, length) switch
-        {
-            true => NwcStreamKind.SelectionSets,
-            null => null,
-            false => NwcStreamKind.Unknown,
-        };
+        return NwcStreamKind.Unknown;
     }
 
     private static bool IsSavedViewsStream(ReadOnlySpan<byte> data)
@@ -269,68 +302,6 @@ internal static class StreamClassifier
         }
 
         return true;
-    }
-
-    // Selection-set XML: [100][105][count][length] followed by exactly that many bytes, or no frame, and then the whole
-    // payload must be well-formed XML with a <selectionsets> root or a <selectionsets> child of the root, as the set
-    // reader needs it. A cheap look at the first bytes (a BOM, white space and '<' and a name, or a UTF-16 BOM) comes
-    // first. Null when a stored prefix ends before the payload does, so the whole stream decides.
-    private static bool? SetXml(ReadOnlySpan<byte> data, int length)
-    {
-        int start = 0;
-        long end = length;
-        if (data.Length >= 16 && ReadInt32(data, 0) == 100 && ReadInt32(data, 4) == 105)
-        {
-            // The frame accounts for the whole stream, so XML inside a stream of another kind is not taken for it
-            int xmlLength = ReadInt32(data, 12);
-            if (xmlLength <= 0 || xmlLength != length - 16) return false;
-            start = 16;
-            end = 16L + xmlLength;
-        }
-
-        if (data.Length < start) return false;
-        bool partial = data.Length < end;
-        var payload = data[start..(int)Math.Min(data.Length, end)];
-        bool utf16 = payload.StartsWith((ReadOnlySpan<byte>)[0xFF, 0xFE]) || payload.StartsWith((ReadOnlySpan<byte>)[0xFE, 0xFF]);
-        if (!utf16)
-        {
-            var text = payload;
-            if (text.StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF])) text = text[3..];
-            int first = text.IndexOfAnyExcept(" \t\r\n"u8);
-            if (first < 0) return partial ? null : false;
-            text = text[first..];
-            if (text[0] != (byte)'<') return false;
-            if (text.Length < 2) return partial ? null : false;
-            byte next = text[1];
-            if (!(next is (byte)'?' or (byte)'!' or (byte)'_' or >= 0x80 || (next | 0x20) is >= (byte)'a' and <= (byte)'z')) return false;
-        }
-
-        if (partial) return null;
-
-        try
-        {
-            using var input = new MemoryStream(payload.ToArray(), writable: false);
-            using var reader = System.Xml.XmlReader.Create(input, new System.Xml.XmlReaderSettings
-            {
-                DtdProcessing = System.Xml.DtdProcessing.Prohibit,
-                XmlResolver = null,
-                IgnoreComments = true,
-                IgnoreProcessingInstructions = true,
-                IgnoreWhitespace = true,
-            });
-            bool sets = false;
-            while (reader.Read())
-            {
-                if (reader.NodeType == System.Xml.XmlNodeType.Element && reader.Depth <= 1 && reader.LocalName == "selectionsets")
-                    sets = true;
-            }
-
-            return sets;
-        }
-        catch (System.Xml.XmlException)
-        {
-            return false;
-        }
     }
 
     private static bool ContainsAscii(ReadOnlySpan<byte> data, int start, int end, string needle)
