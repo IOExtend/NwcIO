@@ -41,9 +41,9 @@ internal static class StreamClassifier
         }
     }
 
-    /// <summary>Whether the catalog puts this stream inside a geometry record: the mesh reader's chunks (the streams before
-    /// the catalog, by index), its record lengths, and a record that starts before the stream, reaches to its end and
-    /// opens with a geometry header. Such a stream may be the rest of a record whose mesh name reads as set XML, or a
+    /// <summary>Whether the catalog puts this stream's set data inside a geometry record: the mesh reader's chunks (the
+    /// streams before the catalog, by index), its record lengths, and a record that starts before the stream, reaches past
+    /// the bytes the set reader takes (a framed stream's declared XML, or the whole stream) and opens with a geometry header. Such a stream may be the rest of a record whose mesh name reads as set XML, or a
     /// set stream that a catalog miscounts; the bytes cannot tell which.</summary>
     internal static async ValueTask<bool> InsideGeometryRecordAsync(IReadOnlyList<LcRawStream> streams, int index)
     {
@@ -64,6 +64,12 @@ internal static class StreamClassifier
         var chunkStart = new long[end - first + 1];
         for (int c = first; c < end; c++) chunkStart[c - first + 1] = chunkStart[c - first] + streams[c].DecompressedLength;
         long from = chunkStart[index - first], to = chunkStart[index - first + 1];
+
+        // The bytes the set reader takes: a framed stream's declared XML, or the whole stream
+        byte[] frame = await streams[index].GetRangeAsync(0, 16).ConfigureAwait(false);
+        if (frame.Length == 16 && ReadInt32(frame, 0) == 100 && ReadInt32(frame, 4) == 105 &&
+            ReadInt32(frame, 12) is > 0 and int xmlLength && xmlLength <= to - from - 16)
+            to = from + 16 + xmlLength;
 
         // The record that holds the stream's first byte, as the mesh reader cuts the records
         long position = 0, total = chunkStart[^1];
@@ -93,14 +99,10 @@ internal static class StreamClassifier
         while (filled < header.Length && c < chunkStart.Length - 1)
         {
             long at = position + filled - chunkStart[c];
-            // Only as far into the chunk as the header reaches, so a deferred chunk is not inflated whole
-            byte[] data = await streams[first + c].GetPrefixAsync((int)Math.Min(at + header.Length - filled, int.MaxValue)).ConfigureAwait(false);
-            int take = (int)Math.Min(header.Length - filled, data.Length - at);
-            if (take > 0)
-            {
-                data.AsSpan((int)at, take).CopyTo(header.AsSpan(filled));
-                filled += take;
-            }
+            // Only the header's bytes are kept, so a deferred chunk is neither held whole nor up to the header
+            byte[] data = await streams[first + c].GetRangeAsync(at, header.Length - filled).ConfigureAwait(false);
+            data.CopyTo(header.AsSpan(filled));
+            filled += data.Length;
 
             c++;
         }

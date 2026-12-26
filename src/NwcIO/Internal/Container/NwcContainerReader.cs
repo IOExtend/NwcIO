@@ -337,7 +337,7 @@ internal static class NwcContainerReader
             var prefixBytes = prefix.AsSpan(0, Math.Min(length, prefix.Length));
             var prefixKind = payload is null ? StreamClassifier.ClassifyPrefix(prefixBytes, length) : null;
             // Only while a caller still inspects streams does a possible partition header keep its first bytes, which
-            // hold the source, so it can be checked unread; a deferred stream can always be read part of the way
+            // hold the source, and a way to read further into it, so it can be checked unread
             bool header = keepHeaderPrefix && prefixKind == NwcStreamKind.PartitionHeader;
             return payload is null
                 ? stream with
@@ -346,8 +346,9 @@ internal static class NwcContainerReader
                     VerifiedPrefixKind = prefixKind,
                     HeaderPrefix = header ? prefixBytes.ToArray() : null,
                     ReadPayload = destination => ReadPayload(source, offset, compressedLength, destination),
-                    // Any deferred stream can be read part of the way, such as the header of a geometry record
-                    ReadPrefix = destination => ReadPayloadPrefix(source, offset, compressedLength, destination),
+                    ReadPrefix = header ? destination => ReadPayloadPrefix(source, offset, compressedLength, destination) : null,
+                    // Any deferred stream can be read in part, such as the header of a geometry record inside it
+                    ReadRange = (start, destination) => ReadPayloadRange(source, offset, compressedLength, start, destination),
                     RequiresAsyncRead = source.Asynchronous,
                 }
                 : stream with { Data = payload };
@@ -493,6 +494,30 @@ internal static class NwcContainerReader
         var feed = new InflateFeed(source, offset, end: offset + compressedLength);
         using var zlib = new ZLibStream(feed, CompressionMode.Decompress);
         await ReadPayload(zlib, payload, source, offset).ConfigureAwait(false);
+    }
+
+    /// <summary>Inflates a stream that was already validated whole up to the end of a range, through a fixed buffer, and
+    /// keeps only the range.</summary>
+    private static async ValueTask ReadPayloadRange(BufferedInput source, long offset, long compressedLength, long start, Memory<byte> range)
+    {
+        var feed = new InflateFeed(source, offset, end: offset + compressedLength);
+        using var zlib = new ZLibStream(feed, CompressionMode.Decompress);
+        var skip = new byte[Math.Min(64 * 1024, Math.Max(1, start))];
+        for (long skipped = 0; skipped < start;)
+        {
+            source.CheckCancellation();
+            int count = (int)Math.Min(skip.Length, start - skipped);
+            int read = source.Asynchronous
+                ? await zlib.ReadAtLeastAsync(skip.AsMemory(0, count), count, throwOnEndOfStream: false, source.Token).ConfigureAwait(false)
+                : zlib.ReadAtLeast(skip.AsSpan(0, count), count, throwOnEndOfStream: false);
+            if (read != count) throw new InvalidDataException($"Zlib stream at offset {offset} changed after scanning.");
+            skipped += read;
+        }
+
+        int got = source.Asynchronous
+            ? await zlib.ReadAtLeastAsync(range, range.Length, throwOnEndOfStream: false, source.Token).ConfigureAwait(false)
+            : zlib.ReadAtLeast(range.Span, range.Length, throwOnEndOfStream: false);
+        if (got != range.Length) throw new InvalidDataException($"Zlib stream at offset {offset} changed after scanning.");
     }
 
     /// <summary>Inflates only the first bytes of a stream that was already validated whole.</summary>
