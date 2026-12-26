@@ -205,12 +205,17 @@ public sealed partial class NwcDocument
                 if (!complete && bytes.Length < stream.DecompressedLength)
                 {
                     int needed = (int)Math.Min(stream.DecompressedLength, (long)PartitionHeaderParser.SourceBytes(bytes));
-                    source = PartitionHeaderParser.ParseSource(await stream.GetPrefixAsync(Math.Max(needed, bytes.Length + 1)).ConfigureAwait(false), out _);
+                    source = PartitionHeaderParser.ParseSource(await stream.GetPrefixAsync(Math.Max(needed, bytes.Length + 1)).ConfigureAwait(false), out complete);
                 }
+
+                // A header that ends or breaks off before its source block is whole records no source to check
+                if (!complete) throw new InvalidDataException(IncompleteSource);
                 if (!accept(source.SourcePath)) throw new NwcSourceRejectedException(source.SourcePath, source.SourceTimestampUtc);
                 verdict.Value = true;
                 return true;
             };
+
+    private const string IncompleteSource = "The partition header does not hold a whole record of its source.";
 
     private static async ValueTask<NwcDocument> ParseContainer(
         NwcContainer container,
@@ -231,7 +236,8 @@ public sealed partial class NwcDocument
             // A file without a header records no source to check, so it is not taken for the linked file's cache
             var sourceHeader = container.Streams.FirstOrDefault(s => s.Kind == NwcStreamKind.PartitionHeader)
                 ?? throw new InvalidDataException("The file has no partition header that records its source.");
-            var recorded = PartitionHeaderParser.ParseSource(await sourceHeader.GetDataAsync().ConfigureAwait(false), out _);
+            var recorded = PartitionHeaderParser.ParseSource(await sourceHeader.GetDataAsync().ConfigureAwait(false), out bool complete);
+            if (!complete) throw new InvalidDataException(IncompleteSource);
             if (!acceptSource(recorded.SourcePath))
             {
                 throw new Internal.NwcSourceRejectedException(recorded.SourcePath, recorded.SourceTimestampUtc);
