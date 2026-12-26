@@ -1,6 +1,5 @@
 using NwcIO.Internal;
 using NwcIO.Internal.Json;
-using NwcIO.Internal.Parsing;
 
 namespace NwcIO.Model;
 
@@ -455,6 +454,7 @@ public sealed partial class NwcAssembly
             // first, an existing native file pins the lookup to the cache in its folder (or is skipped without one);
             // otherwise a cache with its name there is read if it was made from the linked file.
             (string Cache, string Source)? rejected = null;
+            var reportedUnreadable = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
             foreach (string candidate in xref.CandidatePaths(baseDirectory))
             {
                 string cache = CachePath(candidate);
@@ -469,8 +469,9 @@ public sealed partial class NwcAssembly
                 var (verdict, recorded, reason) = await LoadIfMadeFromAsync(cache, xref).ConfigureAwait(false);
                 if (verdict == CacheVerdict.NotAContainer)
                 {
-                    // Passed over, but not unnoticed: the caller sees which file stood in the way and why
-                    UnreadableCaches.Add((xref, cache, reason!));
+                    // Passed over, but not unnoticed: the caller sees which file stood in the way and why, once for each
+                    // file even when two of the places the link may point to name it
+                    if (reportedUnreadable.Add(Path.GetFullPath(cache))) UnreadableCaches.Add((xref, cache, reason!));
                     // A file that is no container at all is no cache: the lookup goes on, unless a native file pins it
                     if (!native) continue;
                     if (_loadedPaths.Add(Path.GetFullPath(candidate))) Skipped.Add(xref);
@@ -563,11 +564,8 @@ public sealed partial class NwcAssembly
             DateTime fileTime = File.GetLastWriteTimeUtc(path);
             var model = await OpenModel(path, readOptions, asynchronous, cancellationToken).ConfigureAwait(false);
             _loadedPaths.Add(full);
-            // The writer's placeholder source and its write time record no real source file
-            var info = model.FileInfo;
-            _recorded[full] = PartitionHeaderParser.IsWriterPlaceholder(info)
-                ? new RecordedSource(null, null, fileTime, info.SourceRecordComplete)
-                : new RecordedSource(info.SourcePath, info.SourceTimestampUtc, fileTime, info.SourceRecordComplete);
+            _recorded[full] = new RecordedSource(model.FileInfo.SourcePath, model.FileInfo.SourceTimestampUtc, fileTime,
+                model.FileInfo.SourceRecordComplete);
             Documents.Add(model);
         }
     }

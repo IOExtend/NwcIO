@@ -205,23 +205,13 @@ public sealed partial class NwcDocument
                 if (!complete && bytes.Length < stream.DecompressedLength)
                 {
                     int needed = (int)Math.Min(stream.DecompressedLength, (long)PartitionHeaderParser.SourceBytes(bytes));
-                    bytes = await stream.GetPrefixAsync(Math.Max(needed, bytes.Length + 1)).ConfigureAwait(false);
-                    source = PartitionHeaderParser.ParseSource(bytes, out complete);
+                    source = PartitionHeaderParser.ParseSource(await stream.GetPrefixAsync(Math.Max(needed, bytes.Length + 1)).ConfigureAwait(false), out complete);
                 }
 
                 // A stream that starts like a header but holds no whole source record, such as a split geometry chunk,
                 // is no header to check: a later stream may be the header, and the parse checks what remains
                 if (!complete) return false;
-
-                // The writer's placeholder source is told apart by its loader name, which follows the source record
-                if (source.SourcePath == PartitionHeaderParser.PlaceholderSource)
-                {
-                    int needed = (int)Math.Min(stream.DecompressedLength, PartitionHeaderParser.PlaceholderBytes(bytes));
-                    if (bytes.Length < needed) bytes = await stream.GetPrefixAsync(needed).ConfigureAwait(false);
-                }
-
-                if (!accept(PartitionHeaderParser.CheckedSource(bytes, source)))
-                    throw new NwcSourceRejectedException(source.SourcePath, source.SourceTimestampUtc);
+                if (!accept(source.SourcePath)) throw new NwcSourceRejectedException(source.SourcePath, source.SourceTimestampUtc);
                 verdict.Value = true;
                 return true;
             };
@@ -248,21 +238,18 @@ public sealed partial class NwcDocument
             // The first stream taken for a header that holds a whole source record is the one checked, so a chunk of
             // other data that only starts like a header does not stand in for it
             Model.NwcFileInfo? recorded = null;
-            string? checkedSource = null;
             foreach (var candidate in container.Streams.Where(s => s.Kind == NwcStreamKind.PartitionHeader))
             {
-                byte[] data = await candidate.GetDataAsync().ConfigureAwait(false);
-                var source = PartitionHeaderParser.ParseSource(data, out bool complete);
+                var source = PartitionHeaderParser.ParseSource(await candidate.GetDataAsync().ConfigureAwait(false), out bool complete);
                 if (complete)
                 {
                     recorded = source;
-                    checkedSource = PartitionHeaderParser.CheckedSource(data, source);
                     break;
                 }
             }
 
             if (recorded is null) throw new InvalidDataException(IncompleteSource);
-            if (!acceptSource(checkedSource))
+            if (!acceptSource(recorded.SourcePath))
             {
                 throw new Internal.NwcSourceRejectedException(recorded.SourcePath, recorded.SourceTimestampUtc);
             }

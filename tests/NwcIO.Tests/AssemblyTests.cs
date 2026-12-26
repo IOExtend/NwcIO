@@ -487,61 +487,23 @@ public class AssemblyTests
     }
 
     [Fact]
-    public async Task OpenNwf_ReadsACacheThatRecordsOnlyTheWritersPlaceholderSource()
+    public void OpenNwf_ReportsAFilePassedOverOnceWhenTwoPlacesNameIt()
     {
         string dir = Path.Join(Path.GetTempPath(), "nwcio-cache-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(dir);
+        Directory.CreateDirectory(Path.Join(dir, "Arch"));
         try
         {
-            // Made without a source, the cache records the writer's placeholder Model.rvt, which is no source at all
-            NwcDocument WithoutSource(int meshId) => new NwcDocumentBuilder()
-                .AddMesh(new NwcMesh
-                {
-                    Id = meshId,
-                    Vertices = [new(0, 0, 0), new(1, 0, 0), new(0, 1, 0)],
-                    Indices = [0, 1, 2],
-                    BoundingBox = new BoundingBox3d(new(0, 0, 0), new(1, 1, 0)),
-                })
-                .Build();
-            string cache = Path.Join(dir, "A.nwc");
-            WithoutSource(1).Save(cache);
-            var saved = NwcDocument.Open(cache).FileInfo;
-            Assert.Equal(("Model.rvt", "LcOpRevitExport"), (saved.SourcePath, saved.LoaderPlugin));
-
+            // An absolute link inside the federation folder: its own path and its longest suffix name the same file
+            string empty = Path.Join(dir, "Arch", "A.nwc");
+            File.WriteAllBytes(empty, []);
+            CreateComponentModel("A.rvt", 1, offsetX: 0).Save(Path.Join(dir, "A.nwc"));
             string nwf = Path.Join(dir, "fed.nwf");
-            WriteNwfWithXRefs(nwf, "Z:/old/A.rvt");
-            string explicitFirst = Path.Join(dir, "explicit.nwf");
-            WriteNwfWithXRefs(explicitFirst, "A.nwc", "Z:/old/A.rvt");
-            foreach (var assembly in new[]
-            {
-                NwcAssembly.OpenNwf(nwf), await NwcAssembly.OpenNwfAsync(nwf), NwcAssembly.OpenNwf(nwf, new NwcReaderOptions { Strict = true }),
-                NwcAssembly.OpenNwf(explicitFirst), await NwcAssembly.OpenNwfAsync(explicitFirst),
-            })
-            {
-                Assert.Equal(cache, assembly.Models[^1].GetLoadedPath());
-                Assert.Equal(2, assembly.Models.Count);
-                Assert.Empty(assembly.SkippedXRefs);
-                Assert.DoesNotContain(assembly.Diagnostics, d => d.Code.StartsWith("NwfCache", StringComparison.Ordinal));
-            }
+            WriteNwfWithXRefs(nwf, Path.Join(dir, "Arch", "A.rvt"));
 
-            // Without a recorded source time, a placeholder cache is judged by its file time against a native file
-            string native = Path.Join(dir, "A.rvt");
-            File.WriteAllText(native, "native");
-            File.SetLastWriteTimeUtc(cache, DateTime.UtcNow.AddHours(-2));
-            File.SetLastWriteTimeUtc(native, DateTime.UtcNow.AddHours(-1));
-            WriteNwfWithXRefs(nwf, native);
-            var stale = Assert.Single(NwcAssembly.OpenNwf(nwf).Diagnostics, d => d.Code.StartsWith("NwfCache", StringComparison.Ordinal));
-            Assert.Equal("NwfCacheOlderThanSource", stale.Code);
+            var assembly = NwcAssembly.OpenNwf(nwf);
 
-            // The same name with another loader, or with a folder, is a recorded source like any other
-            foreach (var (source, loader) in new[] { ("Model.rvt", "LcOpOtherExport"), ("C:/Projects/Model.rvt", "LcOpRevitExport") })
-            {
-                new NwcDocumentBuilder().SetFileInfo(source, loader).AddMesh(WithoutSource(1).Meshes[0]).Build().Save(cache);
-                WriteNwfWithXRefs(nwf, "Z:/old/A.rvt");
-                var assembly = NwcAssembly.OpenNwf(nwf);
-                Assert.Single(assembly.Models);
-                Assert.Equal("NwfCacheSourceMismatch", Assert.Single(assembly.Diagnostics, d => d.Code.StartsWith("NwfCache", StringComparison.Ordinal)).Code);
-            }
+            Assert.Equal(Path.Join(dir, "A.nwc"), assembly.Models[^1].GetLoadedPath());
+            AssertPassedOver(assembly, empty);
         }
         finally
         {
