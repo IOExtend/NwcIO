@@ -639,8 +639,8 @@ public class HierarchyParserTests
     {
         var message = Assert.Throws<InvalidDataException>(() => HierarchyParser.Read(Defective("payloadPastEnd185"), "Model")).Message;
 
-        Assert.Matches(
-            @"^LcOpNwdLogicalHierarchy at byte \d+, in class 185 object \d+ \(body from byte \d+\), inside class \d+ object \d+(, inside class \d+ object \d+)?( and 1 outer object| and \d+ outer objects)?: 1000 bytes pass the end of the data$",
+        Assert.Equal(
+            "LcOpNwdLogicalHierarchy at byte 232, in class 185 object 106 (body from byte 172), inside class 200 object 105, inside class 22 object 103 and 1 outer object: 1000 bytes pass the end of the data",
             message);
     }
 
