@@ -501,24 +501,24 @@ public class AssemblyTests
     [InlineData(true)]
     public async Task OpenNwf_ReadsALinkToANativeFileThroughTheCacheBesideIt(bool asynchronous)
     {
-        string dir = Path.Combine(Path.GetTempPath(), "nwcio-cache-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(Path.Combine(dir, "Arch"));
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-cache-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Join(dir, "Arch"));
         try
         {
-            CreateComponentModel("A.rvt", 1, offsetX: 0).Save(Path.Combine(dir, "A.nwc"));
-            CreateComponentModel("B.rvt", 2, offsetX: 100).Save(Path.Combine(dir, "B.nwc"));
-            CreateComponentModel("C.dwg", 3, offsetX: 200).Save(Path.Combine(dir, "Arch", "C.nwc"));
-            string nwf = Path.Combine(dir, "fed.nwf");
+            CreateComponentModel("A.rvt", 1, offsetX: 0).Save(Path.Join(dir, "A.nwc"));
+            CreateComponentModel("B.rvt", 2, offsetX: 100).Save(Path.Join(dir, "B.nwc"));
+            CreateComponentModel("C.dwg", 3, offsetX: 200).Save(Path.Join(dir, "Arch", "C.nwc"));
+            string nwf = Path.Join(dir, "fed.nwf");
             WriteNwfWithXRefs(
                 nwf,
                 "A.rvt",                             // only the cache was copied
                 "B.nwc",
-                Path.Combine(dir, "nowhere").Replace('\\', '/') + "/Arch/C.dwg"); // dead root: the cache keeps its subfolder
+                Path.Join(dir, "nowhere").Replace('\\', '/') + "/Arch/C.dwg"); // dead root: the cache keeps its subfolder
 
             var assembly = asynchronous ? await NwcAssembly.OpenNwfAsync(nwf) : NwcAssembly.OpenNwf(nwf);
 
             Assert.Equal(
-                [nwf, Path.Combine(dir, "A.nwc"), Path.Combine(dir, "B.nwc"), Path.Combine(dir, "Arch", "C.nwc")],
+                [nwf, Path.Join(dir, "A.nwc"), Path.Join(dir, "B.nwc"), Path.Join(dir, "Arch", "C.nwc")],
                 assembly.Models.Select(model => model.GetLoadedPath()));
             Assert.Empty(assembly.SkippedXRefs);
             Assert.Empty(assembly.UnresolvedXRefs);
@@ -533,13 +533,13 @@ public class AssemblyTests
     [Fact]
     public void OpenNwf_UsesOnlyTheCacheInTheFolderOfAnExistingNativeFile()
     {
-        string dir = Path.Combine(Path.GetTempPath(), "nwcio-cache-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(Path.Combine(dir, "Src"));
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-cache-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Join(dir, "Src"));
         try
         {
-            File.WriteAllText(Path.Combine(dir, "Src", "A.rvt"), "native");
-            CreateComponentModel("A.rvt", 1, offsetX: 0).Save(Path.Combine(dir, "A.nwc"));
-            string nwf = Path.Combine(dir, "fed.nwf");
+            File.WriteAllText(Path.Join(dir, "Src", "A.rvt"), "native");
+            CreateComponentModel("A.rvt", 1, offsetX: 0).Save(Path.Join(dir, "A.nwc"));
+            string nwf = Path.Join(dir, "fed.nwf");
             WriteNwfWithXRefs(nwf, "Src/A.rvt");
 
             var assembly = NwcAssembly.OpenNwf(nwf);
@@ -556,17 +556,17 @@ public class AssemblyTests
     [Fact]
     public void OpenNwf_WarnsWhenTheCacheIsOlderThanTheNativeFile()
     {
-        string dir = Path.Combine(Path.GetTempPath(), "nwcio-cache-" + Guid.NewGuid().ToString("N"));
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-cache-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         try
         {
-            string native = Path.Combine(dir, "A.rvt");
-            string cache = Path.Combine(dir, "A.nwc");
+            string native = Path.Join(dir, "A.rvt");
+            string cache = Path.Join(dir, "A.nwc");
             File.WriteAllText(native, "native");
             CreateComponentModel("A.rvt", 1, offsetX: 0).Save(cache);
             File.SetLastWriteTimeUtc(cache, new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc));
             File.SetLastWriteTimeUtc(native, new DateTime(2021, 1, 1, 0, 0, 0, DateTimeKind.Utc));
-            string nwf = Path.Combine(dir, "fed.nwf");
+            string nwf = Path.Join(dir, "fed.nwf");
             WriteNwfWithXRefs(nwf, native);
 
             var assembly = NwcAssembly.OpenNwf(nwf);
