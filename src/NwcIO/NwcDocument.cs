@@ -416,6 +416,7 @@ public sealed partial class NwcDocument
         var selectionSets = new List<Model.Sets.NwcSetItem>();
         if (options.ReadSelectionSets)
         {
+            var geometryRecords = new StreamClassifier.GeometryRecords(container.Streams);
             foreach (var s in container.Streams.Where(s => s.Kind == NwcStreamKind.SelectionSets))
             {
                 selectionSets.AddRange(SelectionSetParser.Parse(await s.LoadAsync().ConfigureAwait(false), out string? failure));
@@ -424,7 +425,7 @@ public sealed partial class NwcDocument
                     // An error, so that a strict open rejects the file and a save does not drop the sets unnoticed. A
                     // stream that the catalog puts inside a geometry record may be the rest of that record, whose mesh
                     // name reads as set XML, so there it is a warning; its sets are left out either way
-                    bool inRecord = await StreamClassifier.InsideGeometryRecordAsync(container.Streams, s.Index).ConfigureAwait(false);
+                    bool inRecord = await geometryRecords.ContainsAsync(s.Index).ConfigureAwait(false);
                     diagnostics.Add(new NwcDiagnostic(
                         inRecord ? NwcDiagnosticSeverity.Warning : NwcDiagnosticSeverity.Error,
                         "selection-sets-unreadable",

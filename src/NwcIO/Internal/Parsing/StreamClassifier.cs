@@ -41,26 +41,44 @@ internal static class StreamClassifier
         }
     }
 
-    /// <summary>Whether the catalog puts this stream's set data inside a geometry record: the mesh reader's chunks (the
-    /// streams before the catalog, by index), its record lengths, and a record that starts before the stream, reaches past
-    /// the bytes the set reader takes (a framed stream's declared XML, or the whole stream) and opens with a geometry header. Such a stream may be the rest of a record whose mesh name reads as set XML, or a
-    /// set stream that a catalog miscounts; the bytes cannot tell which.</summary>
-    internal static async ValueTask<bool> InsideGeometryRecordAsync(IReadOnlyList<LcRawStream> streams, int index)
+    /// <summary>The catalog of a container's geometry records, read for the streams that ask about it, at most once.</summary>
+    internal sealed class GeometryRecords(IReadOnlyList<LcRawStream> streams)
     {
-        var toc = streams.FirstOrDefault(s => s.Kind == NwcStreamKind.Toc);
-        if (toc is null || toc.DecompressedLength < 16) return false;
-        byte[] catalog = await toc.GetDataAsync().ConfigureAwait(false);
-        int records = ReadInt32(catalog, 0);
-        int chunks = ReadInt32(catalog, 4);
-        if (records <= 0 || chunks <= 0 || chunks > 5000) return false;
+        private readonly LcRawStream? _toc = streams.FirstOrDefault(s => s.Kind == NwcStreamKind.Toc);
+        private byte[]? _header;
+        private byte[]? _catalog;
+
+        /// <summary>Whether the catalog puts this stream's set data inside a geometry record: the mesh reader's chunks (the
+        /// streams before the catalog, by index), its record lengths, and a record that starts before the stream, reaches
+        /// past the bytes the set reader takes (a framed stream's declared XML, or the whole stream) and opens with a
+        /// geometry header. Such a stream may be the rest of a record whose mesh name reads as set XML, or a set stream that
+        /// a catalog miscounts; the bytes cannot tell which. A stream outside the mesh reader's chunks is told from the
+        /// catalog's first bytes, and the catalog is read whole once, for the first stream inside them.</summary>
+        internal async ValueTask<bool> ContainsAsync(int index)
+        {
+            if (_toc is null || _toc.DecompressedLength < 16) return false;
+            _header ??= await _toc.GetRangeAsync(0, 8).ConfigureAwait(false);
+            if (_header.Length < 8) return false;
+            int records = ReadInt32(_header, 0);
+            int chunks = ReadInt32(_header, 4);
+            if (records <= 0 || chunks <= 0 || chunks > 5000) return false;
+
+            // The chunks the mesh reader takes
+            int first = _toc.Index - chunks;
+            if (first < 0) first = 1;
+            int end = Math.Min(streams.Count, first + chunks);
+            if (index <= first || index >= end) return false;
+
+            _catalog ??= await _toc.GetDataAsync().ConfigureAwait(false);
+            return await InsideGeometryRecordAsync(streams, _catalog, records, chunks, first, end, index).ConfigureAwait(false);
+        }
+    }
+
+    private static async ValueTask<bool> InsideGeometryRecordAsync(
+        IReadOnlyList<LcRawStream> streams, byte[] catalog, int records, int chunks, int first, int end, int index)
+    {
         int lengths = 8 + 4 * chunks;
         if (lengths > catalog.Length || records > (catalog.Length - lengths) / 4) return false;
-
-        // The chunks the mesh reader takes
-        int first = toc.Index - chunks;
-        if (first < 0) first = 1;
-        int end = Math.Min(streams.Count, first + chunks);
-        if (index <= first || index >= end) return false;
         var chunkStart = new long[end - first + 1];
         for (int c = first; c < end; c++) chunkStart[c - first + 1] = chunkStart[c - first] + streams[c].DecompressedLength;
         long from = chunkStart[index - first], to = chunkStart[index - first + 1];

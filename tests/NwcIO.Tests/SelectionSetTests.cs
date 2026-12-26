@@ -223,6 +223,43 @@ public class SelectionSetTests
     }
 
     [Fact]
+    public void Open_ReportsManyDeepSetsAfterALargeCatalogWithoutReadingTheCatalogForEach()
+    {
+        // 128 deep framed set streams after a catalog of many records: they are outside its chunks, so each is an error
+        // and the catalog is not inflated for them
+        var triangle = new NwcMesh { Id = 3, Vertices = [new(0, 0, 0), new(1, 0, 0), new(0, 1, 0)], Indices = [0, 1, 2] };
+        NwcStreamSerializer.BuildGeometryAndTocStreams([triangle], out byte[] record, out _);
+        byte[] text = Encoding.UTF8.GetBytes(NestedFolders(NwcXmlSetSerializer.MaxFolderDepth + 1));
+        byte[] set = [.. Words(100, 105, 1, text.Length), .. text];
+        long Allocated(int records)
+        {
+            // One chunk of whole records, each of them listed
+            byte[] chunk = [.. Enumerable.Range(0, records).SelectMany(_ => record)];
+            int[] catalog = [records, 1, chunk.Length, .. Enumerable.Repeat(record.Length, records)];
+            byte[][] streams = [chunk, Words(catalog), .. Enumerable.Repeat(set, 128)];
+            string path = Path.Join(Path.GetTempPath(), "nwcio-sets-" + Guid.NewGuid().ToString("N") + ".nwc");
+            File.WriteAllBytes(path, NwcContainerWriter.Write(streams));
+            try
+            {
+                var options = new NwcReaderOptions { KeepStreamCatalog = false, ReadMeshes = false };
+                NwcDocument.Open(path, options);
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                var document = NwcDocument.Open(path, options);
+                long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+                Assert.Equal(128, document.Diagnostics.Count(d => d.Code == "selection-sets-unreadable" && d.Severity == NwcDiagnosticSeverity.Error));
+                return allocated;
+            }
+            finally
+            {
+                File.Delete(path);
+            }
+        }
+
+        long small = Allocated(1024), large = Allocated(250_000);
+        Assert.True(large - small < 8_000_000, $"allocated {large} bytes with 250,000 records and {small} with 1,024");
+    }
+
+    [Fact]
     public void Open_WarnsForAFramedSetInsideARecordThatEndsBeforeItsChunk()
     {
         // A mesh's last indices, ID and name length read as a set header for its name, which is deep set XML; the record
