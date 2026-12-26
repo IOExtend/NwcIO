@@ -332,58 +332,83 @@ public sealed partial class NwcAssembly
         var primaryDoc = await OpenModel(nwfPath, options, asynchronous, cancellationToken).ConfigureAwait(false);
         var baseDir = Path.GetDirectoryName(Path.GetFullPath(nwfPath)) ?? ".";
 
-        var loader = new ReferenceLoader(primaryDoc, options, asynchronous, cancellationToken);
-        int total = 1 + (primaryDoc.XRefs?.References.Count ?? 0);
+        var loadedDocs = new List<NwcDocument> { primaryDoc };
+        var references = primaryDoc.XRefs?.References ?? [];
+        int total = 1 + references.Count;
         progress?.Report(new NwcProgress("load-models", 1, total));
-
-        if (primaryDoc.XRefs is not null && primaryDoc.XRefs.References.Count > 0)
-        {
-            int processed = 1;
-            foreach (var xref in primaryDoc.XRefs.References)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                await loader.AddAsync(xref, baseDir).ConfigureAwait(false);
-
-                // Every reference counts, including entries that did not load a model.
-                processed++;
-                progress?.Report(new NwcProgress("load-models", processed, total));
-            }
-        }
+        var loaded = await LoadReferences(references, baseDir, loadedDocs, options, progress, 1, total, asynchronous, cancellationToken)
+            .ConfigureAwait(false);
 
         cancellationToken.ThrowIfCancellationRequested();
         string assemblyName = Path.GetFileNameWithoutExtension(nwfPath);
-        var assembly = Create(assemblyName, loader.Documents);
-        var unresolved = loader.Unresolved;
-        var skipped = loader.Skipped;
-        var staleCaches = loader.StaleCaches;
-        var mismatchedCaches = loader.MismatchedCaches;
-        assembly.UnresolvedXRefs = unresolved;
-        assembly.SkippedXRefs = skipped;
-        if (unresolved.Count > 0 || skipped.Count > 0 || staleCaches.Count > 0 || mismatchedCaches.Count > 0)
-        {
-            var diagnostics = assembly.Diagnostics.ToList();
-            diagnostics.AddRange(mismatchedCaches.Select(x => new NwcDiagnostic(
-                NwcDiagnosticSeverity.Warning,
-                "NwfCacheSourceMismatch",
-                $"NWF reference '{x.XRef.EffectivePath}' was not read from '{x.Cache}', which was made from '{x.Source}'.")));
-            diagnostics.AddRange(staleCaches.Select(x => new NwcDiagnostic(
-                NwcDiagnosticSeverity.Warning,
-                "NwfCacheOlderThanSource",
-                $"NWF reference '{x.XRef.EffectivePath}' was read from '{x.Cache}', which is older than '{x.Source}'.")));
-            diagnostics.AddRange(unresolved.Select(x => new NwcDiagnostic(
-                NwcDiagnosticSeverity.Warning,
-                "NwfUnresolvedXref",
-                $"Unresolved NWF reference: '{x.EffectivePath}'.")));
-            diagnostics.AddRange(skipped.Select(x => new NwcDiagnostic(
-                NwcDiagnosticSeverity.Warning,
-                "NwfSkippedXref",
-                $"Skipped unsupported NWF reference: '{x.EffectivePath}'.")));
-            assembly.Diagnostics = diagnostics;
-        }
-
+        var assembly = Create(assemblyName, loadedDocs);
+        loaded.ApplyTo(assembly, "NWF reference");
         cancellationToken.ThrowIfCancellationRequested();
         return assembly;
     }
+
+    /// <summary>The references of a federation that did not load as a model, and the caches read in place of newer native files.</summary>
+    private sealed record LoadedReferences(
+        List<NwcXRef> Unresolved,
+        List<NwcXRef> Skipped,
+        List<(NwcXRef XRef, string Cache, string Source)> StaleCaches,
+        List<(NwcXRef XRef, string Cache, string Source)> MismatchedCaches)
+    {
+        public void ApplyTo(NwcAssembly assembly, string kind)
+        {
+            assembly.UnresolvedXRefs = Unresolved;
+            assembly.SkippedXRefs = Skipped;
+            if (Unresolved.Count == 0 && Skipped.Count == 0 && StaleCaches.Count == 0 && MismatchedCaches.Count == 0) return;
+
+            var diagnostics = assembly.Diagnostics.ToList();
+            diagnostics.AddRange(MismatchedCaches.Select(x => new NwcDiagnostic(
+                NwcDiagnosticSeverity.Warning,
+                "NwfCacheSourceMismatch",
+                $"{kind} '{x.XRef.EffectivePath}' was not read from '{x.Cache}', which was made from '{x.Source}'.")));
+            diagnostics.AddRange(StaleCaches.Select(x => new NwcDiagnostic(
+                NwcDiagnosticSeverity.Warning,
+                "NwfCacheOlderThanSource",
+                $"{kind} '{x.XRef.EffectivePath}' was read from '{x.Cache}', which is older than '{x.Source}'.")));
+            diagnostics.AddRange(Unresolved.Select(x => new NwcDiagnostic(
+                NwcDiagnosticSeverity.Warning,
+                "NwfUnresolvedXref",
+                $"Unresolved {kind}: '{x.EffectivePath}'.")));
+            diagnostics.AddRange(Skipped.Select(x => new NwcDiagnostic(
+                NwcDiagnosticSeverity.Warning,
+                "NwfSkippedXref",
+                $"Skipped unsupported {kind}: '{x.EffectivePath}'.")));
+            assembly.Diagnostics = diagnostics;
+        }
+    }
+
+    /// <summary>Loads each reference once, through the Navisworks cache of a native file where needed, reporting
+    /// progress from <paramref name="processed"/> + 1 up to <paramref name="total"/>.</summary>
+    private static async ValueTask<LoadedReferences> LoadReferences(
+        IReadOnlyList<NwcXRef> references,
+        string baseDir,
+        List<NwcDocument> loadedDocs,
+        NwcReaderOptions? options,
+        IProgress<NwcProgress>? progress,
+        int processed,
+        int total,
+        bool asynchronous,
+        CancellationToken cancellationToken,
+        bool statedPathsOnly = false)
+    {
+        var loader = new ReferenceLoader(loadedDocs, options, asynchronous, cancellationToken) { StatedPathsOnly = statedPathsOnly };
+        foreach (var xref in references)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await loader.AddAsync(xref, baseDir).ConfigureAwait(false);
+
+            // Every reference counts, including entries that did not load a model.
+            processed++;
+            progress?.Report(new NwcProgress("load-models", processed, total));
+        }
+
+        return new LoadedReferences(loader.Unresolved, loader.Skipped, loader.StaleCaches, loader.MismatchedCaches);
+    }
+
 
     private static bool IsModelPath(string path) =>
         path.EndsWith(".nwc", StringComparison.OrdinalIgnoreCase) ||
@@ -411,12 +436,24 @@ public sealed partial class NwcAssembly
     /// Loads the references of a federation, each file once, through the Navisworks cache of a native file where
     /// needed, and collects what did not load.
     /// </summary>
-    private sealed class ReferenceLoader(NwcDocument first, NwcReaderOptions? options, bool asynchronous, CancellationToken cancellationToken)
+    private sealed class ReferenceLoader(List<NwcDocument> documents, NwcReaderOptions? options, bool asynchronous, CancellationToken cancellationToken)
     {
         private readonly HashSet<string> _loadedPaths = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         private readonly Dictionary<string, RecordedSource> _recorded = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
-        public List<NwcDocument> Documents { get; } = [first];
+        public List<NwcDocument> Documents => documents;
+
+        /// <summary>Read each entry only at the path it states, absolute or relative to the base directory, as a list
+        /// file's entries are, rather than also at the shorter suffixes an NWF link of a moved project may need; a list
+        /// cannot name another federation, so a .nwf or .nwl entry is skipped without a lookup.</summary>
+        public bool StatedPathsOnly { get; init; }
+
+        private IEnumerable<string> Candidates(NwcXRef xref, string baseDirectory)
+        {
+            if (!StatedPathsOnly) return xref.CandidatePaths(baseDirectory);
+            string path = Path.DirectorySeparatorChar == '\\' ? xref.EffectivePath : xref.EffectivePath.Replace('\\', '/');
+            return [Path.IsPathRooted(path) ? path : Path.Join(baseDirectory, path)];
+        }
         public List<NwcXRef> Unresolved { get; } = [];
         public List<NwcXRef> Skipped { get; } = [];
         public List<(NwcXRef XRef, string Cache, string Source)> StaleCaches { get; } = [];
@@ -424,9 +461,16 @@ public sealed partial class NwcAssembly
 
         public async ValueTask AddAsync(NwcXRef xref, string baseDirectory)
         {
+            if (StatedPathsOnly && ExtensionOf(xref.EffectivePath).ToLowerInvariant() is ".nwf" or ".nwl")
+            {
+                Skipped.Add(xref);
+                return;
+            }
+
             if (!IsNativeSource(xref))
             {
-                if (!xref.TryResolve(baseDirectory, out string resolved))
+                string? resolved = Candidates(xref, baseDirectory).FirstOrDefault(File.Exists);
+                if (resolved is null)
                 {
                     Unresolved.Add(xref);
                 }
@@ -446,7 +490,7 @@ public sealed partial class NwcAssembly
             // first, an existing native file pins the lookup to the cache in its folder (or is skipped without one);
             // otherwise a cache with its name there is read if it was made from the linked file.
             (string Cache, string Source)? rejected = null;
-            foreach (string candidate in xref.CandidatePaths(baseDirectory))
+            foreach (string candidate in Candidates(xref, baseDirectory))
             {
                 string cache = CachePath(candidate);
                 bool native = File.Exists(candidate);
