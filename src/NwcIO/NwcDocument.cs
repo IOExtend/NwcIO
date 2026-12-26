@@ -176,8 +176,25 @@ public sealed partial class NwcDocument
         return NwcContainerReader.Read(stream, options.MaxDecompressedStreamBytes, options.MaxTotalDecompressedBytes,
             deferPayloads: !keepStreamCatalog,
             container => ParseContainer(container, options, keepStreamCatalog, fallbackRootName, progress, cancellationToken).GetSynchronousResult(),
-            cancellationToken);
+            cancellationToken, SourceCheck(options));
     }
+
+    /// <summary>
+    /// Checks the recorded source as soon as the first stream is inflated when it is the partition header, so a file
+    /// made from another source is rejected before later streams are inflated or their limits apply.
+    /// </summary>
+    private static Func<LcRawStream, ValueTask>? SourceCheck(NwcReaderOptions options) =>
+        options.AcceptSourcePath is not { } accept
+            ? null
+            : async first =>
+            {
+                // A partition header is small; a large first stream is something else and is checked later.
+                if (first.DecompressedLength > 64 * 1024) return;
+                var loaded = await first.LoadAsync().ConfigureAwait(false);
+                if (StreamClassifier.ClassifyPrefix(loaded.Data, loaded.Data.Length) != NwcStreamKind.PartitionHeader) return;
+                var header = PartitionHeaderParser.Parse(loaded);
+                if (!accept(header.SourcePath)) throw new NwcSourceRejectedException(header.SourcePath, header.SourceTimestampUtc);
+            };
 
     private static async ValueTask<NwcDocument> ParseContainer(
         NwcContainer container,
@@ -195,12 +212,12 @@ public sealed partial class NwcDocument
             // Check the recorded source before the model segments are validated, so a file made from another source
             // is rejected as such and never read further.
             var sourceHeader = container.Streams.FirstOrDefault(s => s.Kind == NwcStreamKind.PartitionHeader);
-            string? recordedSource = sourceHeader is null
-                ? null
-                : PartitionHeaderParser.Parse(await sourceHeader.LoadAsync().ConfigureAwait(false)).SourcePath;
-            if (!acceptSource(recordedSource))
+            var recorded = sourceHeader is null
+                ? new NwcFileInfo()
+                : PartitionHeaderParser.Parse(await sourceHeader.LoadAsync().ConfigureAwait(false));
+            if (!acceptSource(recorded.SourcePath))
             {
-                throw new Internal.NwcSourceRejectedException(recordedSource);
+                throw new Internal.NwcSourceRejectedException(recorded.SourcePath, recorded.SourceTimestampUtc);
             }
         }
 
@@ -368,7 +385,17 @@ public sealed partial class NwcDocument
             var tlStream = container.Streams.FirstOrDefault(s => s.Kind == NwcStreamKind.TimeLiner);
             if (tlStream is not null)
             {
-                timeLiner = TimeLinerParser.Parse(await tlStream.LoadAsync().ConfigureAwait(false));
+                timeLiner = TimeLinerParser.Parse(await tlStream.LoadAsync().ConfigureAwait(false), out string? failure);
+                if (failure is not null)
+                {
+                    // An error, so that a strict open still rejects the file; an ordinary open keeps the rest. The stream is
+                    // only a candidate: a split geometry chunk can start like the header, so no schedule is claimed.
+                    diagnostics.Add(new NwcDiagnostic(
+                        NwcDiagnosticSeverity.Error,
+                        "timeliner-unreadable",
+                        $"XML parsing failed for an unverified TimeLiner candidate stream, so no schedule was read from it: {failure}",
+                        tlStream.Index));
+                }
             }
         }
 
@@ -576,7 +603,7 @@ public sealed partial class NwcDocument
         return await NwcContainerReader.ReadAsync(stream, options.MaxDecompressedStreamBytes, options.MaxTotalDecompressedBytes,
             deferPayloads: !keepStreamCatalog,
             container => ParseContainer(container, options, keepStreamCatalog, fallbackRootName, progress, cancellationToken),
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken, SourceCheck(options)).ConfigureAwait(false);
     }
 
     /// <summary>Saves the document to a file using asynchronous I/O.</summary>

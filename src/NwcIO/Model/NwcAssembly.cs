@@ -420,7 +420,7 @@ public sealed partial class NwcAssembly
         ".rvt", ".rfa", ".rte", ".dwg", ".dxf", ".dwf", ".dwfx", ".dgn", ".prp", ".prw", ".ifc", ".skp", ".3ds", ".prj",
         ".fbx", ".rvm", ".stp", ".step", ".igs", ".iges", ".ipt", ".iam", ".ipj", ".jt", ".sat", ".sab", ".prt", ".asm",
         ".sldprt", ".sldasm", ".catpart", ".catproduct", ".cgr", ".model", ".session", ".exp", ".3dm", ".stl", ".wrl",
-        ".wrz", ".x_t", ".x_b", ".xpr", ".xas", ".neu", ".g", ".dri", ".man", ".zfc", ".zfs", ".vue",
+        ".wrz", ".x_t", ".x_b", ".xpr", ".xas", ".neu", ".g", ".dri", ".man", ".zfc", ".zfs", ".vue", ".obj",
     };
 
     private static bool IsNativeSource(NwcXRef xref) => NativeSourceExtensions.Contains(ExtensionOf(xref.EffectivePath));
@@ -523,7 +523,7 @@ public sealed partial class NwcAssembly
             }
             catch (NwcSourceRejectedException rejected)
             {
-                _recorded[full] = new RecordedSource(rejected.SourcePath, null);
+                _recorded[full] = new RecordedSource(rejected.SourcePath, rejected.SourceTimestampUtc);
             }
 
             return _recorded[full];
