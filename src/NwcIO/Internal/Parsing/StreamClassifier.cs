@@ -33,7 +33,8 @@ internal static class StreamClassifier
             int start = Math.Max(0, toc.Index - chunkCount);
             for (int i = start; i < toc.Index; i++)
             {
-                if (streams[i].SectionIndex == toc.SectionIndex && streams[i].Kind == NwcStreamKind.Unknown)
+                // A chunk of a geometry record can start like set XML, as a mesh name may; the catalog says it is geometry
+                if (streams[i].SectionIndex == toc.SectionIndex && streams[i].Kind is NwcStreamKind.Unknown or NwcStreamKind.SelectionSets)
                 {
                     streams[i].Kind = NwcStreamKind.Geometry;
                 }
@@ -62,9 +63,12 @@ internal static class StreamClassifier
 
         // Selection-set XML, framed or not, before the scene-tree text search below: a set may be named after a
         // node class, such as "LcRevitExport"
-        if (LooksLikeSetXml(data, length))
+        switch (SetXml(data, length))
         {
-            return NwcStreamKind.SelectionSets;
+            case true:
+                return NwcStreamKind.SelectionSets;
+            case null:
+                return null;
         }
 
         // Scene tree / property records: starts with [100][86] or contains a node class signature.
@@ -246,24 +250,50 @@ internal static class StreamClassifier
         return true;
     }
 
-    // [100][105][count][length] with a length the stream holds, or no frame, then XML: optional BOM and white space,
-    // then '<', and the <selectionsets> element within the first 256 bytes of the text
-    private static bool LooksLikeSetXml(ReadOnlySpan<byte> data, int length)
+    // Selection-set XML: [100][105][count][length] with a length the stream holds, or no frame, then within that payload
+    // an optional BOM and white space, a tag that starts with a name, and a <selectionsets> element (its name followed by
+    // white space, '>' or '/') within the 256 bytes after it. Null when a stored prefix ends before that is known.
+    private static bool? SetXml(ReadOnlySpan<byte> data, int length)
     {
         int start = 0;
+        long end = length;
         if (data.Length >= 16 && ReadInt32(data, 0) == 100 && ReadInt32(data, 4) == 105)
         {
             int xmlLength = ReadInt32(data, 12);
             if (xmlLength <= 0 || xmlLength > length - 16) return false;
             start = 16;
+            end = 16L + xmlLength;
         }
 
-        var text = data[start..];
+        if (data.Length < start) return false;
+        bool partial = data.Length < end;
+        var text = data[start..(int)Math.Min(data.Length, end)];
         if (text.StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF])) text = text[3..];
         int first = text.IndexOfAnyExcept(" \t\r\n"u8);
-        if (first < 0 || text[first] != (byte)'<') return false;
+        if (first < 0) return partial ? null : false;
         text = text[first..];
-        return text[..Math.Min(text.Length, 256)].IndexOf("<selectionsets>"u8) >= 0;
+        if (text[0] != (byte)'<') return false;
+        if (text.Length < 2) return partial ? null : false;
+        byte next = text[1];
+        if (!(next is (byte)'?' or (byte)'!' or (byte)'_' || (next | 0x20) is >= (byte)'a' and <= (byte)'z')) return false;
+
+        // The element may start anywhere in the first 256 bytes, and its name and delimiter must fit too
+        const int Window = 256 + 15;
+        var window = text[..Math.Min(text.Length, Window)];
+        int from = 0;
+        while (window[from..].IndexOf("<selectionsets"u8) is int found and >= 0)
+        {
+            int after = from + found + "<selectionsets".Length;
+            if (after < window.Length &&
+                window[after] is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n' or (byte)'>' or (byte)'/')
+            {
+                return true;
+            }
+
+            from = after;
+        }
+
+        return partial && text.Length < Window ? null : false;
     }
 
     private static bool ContainsAscii(ReadOnlySpan<byte> data, int start, int end, string needle)
