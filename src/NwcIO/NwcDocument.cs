@@ -351,35 +351,19 @@ public sealed partial class NwcDocument
         cancellationToken.ThrowIfCancellationRequested();
         if (options.ReadTimeLiner)
         {
-            // The first TimeLiner stream is the schedule, as before. When its framed XML does not parse, a later
-            // TimeLiner stream may be the real one, since a geometry chunk can start with the same tag; the failure
-            // is reported only when none of them reads.
-            LcRawStream? failedStream = null;
-            string? failure = null;
-            foreach (var tlStream in container.Streams.Where(s => s.Kind == NwcStreamKind.TimeLiner))
+            var tlStream = container.Streams.FirstOrDefault(s => s.Kind == NwcStreamKind.TimeLiner);
+            if (tlStream is not null)
             {
-                timeLiner = TimeLinerParser.Parse(await tlStream.LoadAsync().ConfigureAwait(false), out string? timeLinerFailure);
-                if (timeLinerFailure is null)
+                timeLiner = TimeLinerParser.Parse(await tlStream.LoadAsync().ConfigureAwait(false), out string? failure);
+                if (failure is not null)
                 {
-                    if (failedStream is null || timeLiner is not null) break;
-                    continue;
+                    // An error, so that a strict open still rejects the file; an ordinary open keeps the rest
+                    diagnostics.Add(new NwcDiagnostic(
+                        NwcDiagnosticSeverity.Error,
+                        "timeliner-unreadable",
+                        $"The TimeLiner schedule could not be read and was skipped: {failure}",
+                        tlStream.Index));
                 }
-
-                if (failedStream is null)
-                {
-                    failedStream = tlStream;
-                    failure = timeLinerFailure;
-                }
-            }
-
-            if (failedStream is not null && timeLiner is null)
-            {
-                // An error, so that a strict open still rejects the file; an ordinary open keeps the rest
-                diagnostics.Add(new NwcDiagnostic(
-                    NwcDiagnosticSeverity.Error,
-                    "timeliner-unreadable",
-                    $"The TimeLiner schedule could not be read and was skipped: {failure}",
-                    failedStream.Index));
             }
         }
 

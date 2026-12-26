@@ -11,12 +11,6 @@ internal sealed class GeometryChunkReader(IReadOnlyList<LcRawStream> chunks, int
     private byte[] _inflateBuffer = [];
     private int _offset;
 
-    // The index of the chunk the next byte comes from, given that a read starts in the chunk after a finished one
-    public int NextByteChunk => _offset < _data.Count ? _nextChunk - 1 : _nextChunk;
-
-    // The index of the chunk the last byte read came from
-    public int LastReadChunk => _nextChunk - 1;
-
     // The returned slice is valid only until the next read.
     public ValueTask<ArraySegment<byte>> ReadAsync(int length, CancellationToken cancellationToken)
     {
