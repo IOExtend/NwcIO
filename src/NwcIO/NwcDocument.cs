@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using NwcIO.Internal;
 using NwcIO.Internal.Container;
 using NwcIO.Internal.Parsing;
@@ -173,10 +174,11 @@ public sealed partial class NwcDocument
         options.ValidatePlacementCallbacks();
 
         bool keepStreamCatalog = options.KeepStreamCatalog;
+        var verdict = new StrongBox<bool>();
         return NwcContainerReader.Read(stream, options.MaxDecompressedStreamBytes, options.MaxTotalDecompressedBytes,
             deferPayloads: !keepStreamCatalog,
-            container => ParseContainer(container, options, keepStreamCatalog, fallbackRootName, progress, cancellationToken).GetSynchronousResult(),
-            cancellationToken, SourceCheck(options));
+            container => ParseContainer(container, options, keepStreamCatalog, fallbackRootName, progress, verdict, cancellationToken).GetSynchronousResult(),
+            cancellationToken, SourceCheck(options, verdict));
     }
 
     /// <summary>
@@ -184,7 +186,7 @@ public sealed partial class NwcDocument
     /// size, so a file made from another source is rejected before later streams are inflated or their limits apply.
     /// Only the source path and time at the start of the header are read.
     /// </summary>
-    private static Func<LcRawStream, ValueTask<bool>>? SourceCheck(NwcReaderOptions options) =>
+    private static Func<LcRawStream, ValueTask<bool>>? SourceCheck(NwcReaderOptions options, StrongBox<bool> verdict) =>
         options.AcceptSourcePath is not { } accept
             ? null
             : async stream =>
@@ -195,8 +197,14 @@ public sealed partial class NwcDocument
                     ? stream.VerifiedPrefixKind
                     : StreamClassifier.ClassifyPrefix(stream.Data, stream.Data.Length);
                 if (kind != NwcStreamKind.PartitionHeader) return false;
-                var source = PartitionHeaderParser.ParseSource(await stream.GetDataAsync().ConfigureAwait(false));
+
+                // A deferred header kept its first bytes; the whole header is inflated only when the source runs past them
+                byte[] bytes = stream.HeaderPrefix ?? await stream.GetDataAsync().ConfigureAwait(false);
+                var source = PartitionHeaderParser.ParseSource(bytes, out bool complete);
+                if (!complete && bytes.Length < stream.DecompressedLength)
+                    source = PartitionHeaderParser.ParseSource(await stream.GetDataAsync().ConfigureAwait(false), out _);
                 if (!accept(source.SourcePath)) throw new NwcSourceRejectedException(source.SourcePath, source.SourceTimestampUtc);
+                verdict.Value = true;
                 return true;
             };
 
@@ -206,19 +214,20 @@ public sealed partial class NwcDocument
         bool keepStreamCatalog,
         string? fallbackRootName,
         IProgress<NwcProgress>? progress,
+        StrongBox<bool> sourceChecked,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         progress?.Report(new NwcProgress("read-container", 1, 1));
         await StreamClassifier.ClassifyAllAsync(container.Streams, cancellationToken).ConfigureAwait(false);
-        if (options.AcceptSourcePath is { } acceptSource)
+        if (options.AcceptSourcePath is { } acceptSource && !sourceChecked.Value)
         {
-            // Check the recorded source before the model segments are validated, so a file made from another source
-            // is rejected as such and never read further.
+            // A header the inflate pass did not check (or no header) is checked before the model segments are
+            // validated, so a file made from another source is rejected as such and never read further.
             var sourceHeader = container.Streams.FirstOrDefault(s => s.Kind == NwcStreamKind.PartitionHeader);
             var recorded = sourceHeader is null
                 ? new NwcFileInfo()
-                : PartitionHeaderParser.Parse(await sourceHeader.LoadAsync().ConfigureAwait(false));
+                : PartitionHeaderParser.ParseSource(await sourceHeader.GetDataAsync().ConfigureAwait(false), out _);
             if (!acceptSource(recorded.SourcePath))
             {
                 throw new Internal.NwcSourceRejectedException(recorded.SourcePath, recorded.SourceTimestampUtc);
@@ -604,10 +613,11 @@ public sealed partial class NwcDocument
         options.ValidatePlacementCallbacks();
 
         bool keepStreamCatalog = options.KeepStreamCatalog;
+        var verdict = new StrongBox<bool>();
         return await NwcContainerReader.ReadAsync(stream, options.MaxDecompressedStreamBytes, options.MaxTotalDecompressedBytes,
             deferPayloads: !keepStreamCatalog,
-            container => ParseContainer(container, options, keepStreamCatalog, fallbackRootName, progress, cancellationToken),
-            cancellationToken, SourceCheck(options)).ConfigureAwait(false);
+            container => ParseContainer(container, options, keepStreamCatalog, fallbackRootName, progress, verdict, cancellationToken),
+            cancellationToken, SourceCheck(options, verdict)).ConfigureAwait(false);
     }
 
     /// <summary>Saves the document to a file using asynchronous I/O.</summary>

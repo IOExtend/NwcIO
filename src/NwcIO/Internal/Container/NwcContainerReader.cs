@@ -15,6 +15,14 @@ namespace NwcIO.Internal.Container;
 internal static class NwcContainerReader
 {
     private static ReadOnlySpan<byte> SectionMarker => "#LcUStream"u8;
+
+    /// <summary>Whether a file starts the way every container does, as the reader first checks.</summary>
+    internal static bool StartsLikeContainer(string path)
+    {
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1);
+        Span<byte> start = stackalloc byte[16];
+        return file.ReadAtLeast(start, start.Length, throwOnEndOfStream: false) == start.Length && start.StartsWith(SectionMarker);
+    }
     private const int InflateBufferSize = 64 * 1024;
     private const int MaxDeflateExpansion = 258 * 8; // At least one bit per length code and at most 258 bytes per match.
 
@@ -332,11 +340,15 @@ internal static class NwcContainerReader
                 GapBefore = 0,
                 SectionIndex = -1,
             };
+            var prefixBytes = prefix.AsSpan(0, Math.Min(length, prefix.Length));
+            var prefixKind = payload is null ? StreamClassifier.ClassifyPrefix(prefixBytes, length) : null;
             return payload is null
                 ? stream with
                 {
                     DeferredLength = length,
-                    VerifiedPrefixKind = StreamClassifier.ClassifyPrefix(prefix.AsSpan(0, Math.Min(length, prefix.Length)), length),
+                    VerifiedPrefixKind = prefixKind,
+                    // A partition header keeps its first bytes, which hold the source, so it can be checked unread
+                    HeaderPrefix = prefixKind == NwcStreamKind.PartitionHeader ? prefixBytes.ToArray() : null,
                     ReadPayload = destination => ReadPayload(source, offset, compressedLength, destination),
                     RequiresAsyncRead = source.Asynchronous,
                 }

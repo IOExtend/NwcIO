@@ -75,6 +75,9 @@ internal sealed record LcRawStream
     public int DecompressedLength => _data?.Length ?? DeferredLength;
     internal NwcStreamKind? VerifiedPrefixKind { get; init; }
 
+    /// <summary>The first bytes of a deferred partition header, as far as the inflate pass kept them.</summary>
+    internal byte[]? HeaderPrefix { get; init; }
+
     public NwcStreamKind Kind { get; set; } = NwcStreamKind.Unknown;
 
     /// <summary>Index of the LcUStream section this stream belongs to.</summary>

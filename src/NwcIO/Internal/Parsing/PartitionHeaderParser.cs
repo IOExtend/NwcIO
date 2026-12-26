@@ -15,13 +15,16 @@ internal static class PartitionHeaderParser
 {
     internal const string WriterUnitPrefix = "IOExtend.NwcWriter.LengthUnit/1:";
 
-    public static NwcFileInfo Parse(LcRawStream stream, bool readWriterUnit = false) => Parse(stream.Data, readWriterUnit, sourceOnly: false);
+    public static NwcFileInfo Parse(LcRawStream stream, bool readWriterUnit = false) => Parse(stream.Data, readWriterUnit, sourceOnly: false, out _);
 
-    /// <summary>Reads only the source path and its timestamp, which come first in the header.</summary>
-    public static NwcFileInfo ParseSource(byte[] data) => Parse(data, readWriterUnit: false, sourceOnly: true);
+    /// <summary>Reads only the source path and its timestamp, which come first in the header. <paramref name="complete"/>
+    /// is false when the header stopped before those fields, as a prefix of it may.</summary>
+    public static NwcFileInfo ParseSource(byte[] data, out bool complete) =>
+        Parse(data, readWriterUnit: false, sourceOnly: true, out complete);
 
-    private static NwcFileInfo Parse(byte[] data, bool readWriterUnit, bool sourceOnly)
+    private static NwcFileInfo Parse(byte[] data, bool readWriterUnit, bool sourceOnly, out bool sourceComplete)
     {
+        sourceComplete = false;
         var info = new NwcFileInfo();
         int pos = 8; // skip int64 marker
 
@@ -65,6 +68,7 @@ internal static class PartitionHeaderParser
             info.SourceTimestampUtc = DateTimeOffset.FromUnixTimeSeconds(seconds).UtcDateTime;
         }
 
+        sourceComplete = true;
         if (sourceOnly)
         {
             return info;
