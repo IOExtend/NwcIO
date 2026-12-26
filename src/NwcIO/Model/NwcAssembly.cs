@@ -352,7 +352,8 @@ public sealed partial class NwcAssembly
         List<NwcXRef> Unresolved,
         List<NwcXRef> Skipped,
         List<(NwcXRef XRef, string Cache, string Source)> StaleCaches,
-        List<(NwcXRef XRef, string Cache, string Source)> MismatchedCaches)
+        List<(NwcXRef XRef, string Cache, string Source)> MismatchedCaches,
+        List<(NwcXRef XRef, string Cache, string Reason)> UnreadableCaches)
     {
         public void ApplyTo(NwcAssembly assembly, string kind)
         {
@@ -371,10 +372,14 @@ public sealed partial class NwcAssembly
                 .Select(d => d.Message);
 
         private IEnumerable<NwcDiagnostic> Diagnostics(string kind) =>
-            MismatchedCaches.Select(x => new NwcDiagnostic(
+            UnreadableCaches.Select(x => new NwcDiagnostic(
+                NwcDiagnosticSeverity.Warning,
+                "NwfCacheUnreadable",
+                $"{kind} '{x.XRef.EffectivePath}' was not read from '{x.Cache}': {x.Reason}"))
+            .Concat(MismatchedCaches.Select(x => new NwcDiagnostic(
                 NwcDiagnosticSeverity.Warning,
                 "NwfCacheSourceMismatch",
-                $"{kind} '{x.XRef.EffectivePath}' was not read from '{x.Cache}', which was made from '{x.Source}'."))
+                $"{kind} '{x.XRef.EffectivePath}' was not read from '{x.Cache}', which was made from '{x.Source}'.")))
             .Concat(StaleCaches.Select(x => new NwcDiagnostic(
                 NwcDiagnosticSeverity.Warning,
                 "NwfCacheOlderThanSource",
@@ -414,7 +419,7 @@ public sealed partial class NwcAssembly
             progress?.Report(new NwcProgress("load-models", processed, total));
         }
 
-        return new LoadedReferences(loader.Unresolved, loader.Skipped, loader.StaleCaches, loader.MismatchedCaches);
+        return new LoadedReferences(loader.Unresolved, loader.Skipped, loader.StaleCaches, loader.MismatchedCaches, loader.UnreadableCaches);
     }
 
 
@@ -458,6 +463,8 @@ public sealed partial class NwcAssembly
 
     private enum CacheVerdict { Loaded, Rejected, NotAContainer }
 
+    private const string IncompleteSourceReason = "Its header does not hold a whole record of its source.";
+
     /// <summary>
     /// Loads the references of a federation, each file once, through the Navisworks cache of a native file where
     /// needed, and collects what did not load.
@@ -484,6 +491,7 @@ public sealed partial class NwcAssembly
         public List<NwcXRef> Skipped { get; } = [];
         public List<(NwcXRef XRef, string Cache, string Source)> StaleCaches { get; } = [];
         public List<(NwcXRef XRef, string Cache, string Source)> MismatchedCaches { get; } = [];
+        public List<(NwcXRef XRef, string Cache, string Reason)> UnreadableCaches { get; } = [];
 
         public async ValueTask AddAsync(NwcXRef xref, string baseDirectory)
         {
@@ -516,6 +524,7 @@ public sealed partial class NwcAssembly
             // first, an existing native file pins the lookup to the cache in its folder (or is skipped without one);
             // otherwise a cache with its name there is read if it was made from the linked file.
             (string Cache, string Source)? rejected = null;
+            var reportedUnreadable = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
             foreach (string candidate in Candidates(xref, baseDirectory))
             {
                 string cache = CachePath(candidate);
@@ -527,9 +536,13 @@ public sealed partial class NwcAssembly
                     return;
                 }
 
-                var (verdict, recorded) = await LoadIfMadeFromAsync(cache, xref).ConfigureAwait(false);
+                var (verdict, recorded, reason) = await LoadIfMadeFromAsync(cache, xref).ConfigureAwait(false);
                 if (verdict == CacheVerdict.NotAContainer)
                 {
+                    // Passed over, but not unnoticed: the caller sees which file stood in the way and why, by its full path
+                    // and once per cache path for each link, even when two of the places the link may point to name it
+                    string fullCache = Path.GetFullPath(cache);
+                    if (reportedUnreadable.Add(fullCache)) UnreadableCaches.Add((xref, fullCache, reason!));
                     // A file that is no container at all is no cache: the lookup goes on, unless a native file pins it
                     if (!native) continue;
                     if (_loadedPaths.Add(Path.GetFullPath(candidate))) Skipped.Add(xref);
@@ -577,15 +590,15 @@ public sealed partial class NwcAssembly
         /// <summary>Loads a cache found by name if the link's source check accepts it. A cache that is not loaded yet
         /// is opened with this link's check every time, so its current header is checked before its geometry is
         /// decoded or handed to a placement callback; only a model already loaded is judged from what it recorded.</summary>
-        private async ValueTask<(CacheVerdict Verdict, RecordedSource Recorded)> LoadIfMadeFromAsync(string cache, NwcXRef xref)
+        private async ValueTask<(CacheVerdict Verdict, RecordedSource Recorded, string? Reason)> LoadIfMadeFromAsync(string cache, NwcXRef xref)
         {
             string full = Path.GetFullPath(cache);
             if (_loadedPaths.Contains(full) && _recorded.TryGetValue(full, out var loaded))
             {
                 // A model an explicit link opened from a header that stops inside its source record names no source
                 // this link can be checked against: it stays in the assembly, and the lookup goes on past it
-                if (!loaded.Complete) return (CacheVerdict.NotAContainer, loaded);
-                return (ContradictsLink(loaded.Path, xref) ? CacheVerdict.Rejected : CacheVerdict.Loaded, loaded);
+                if (!loaded.Complete) return (CacheVerdict.NotAContainer, loaded, IncompleteSourceReason);
+                return (ContradictsLink(loaded.Path, xref) ? CacheVerdict.Rejected : CacheVerdict.Loaded, loaded, null);
             }
 
             // A file found by name that cannot be read as far as the source in its header is no cache of anything:
@@ -599,17 +612,17 @@ public sealed partial class NwcAssembly
                     sourceRead = true;
                     return !ContradictsLink(path, xref);
                 }).ConfigureAwait(false);
-                return (CacheVerdict.Loaded, _recorded[full]);
+                return (CacheVerdict.Loaded, _recorded[full], null);
             }
             catch (Exception ex) when (!sourceRead && ex is InvalidDataException or IOException or UnauthorizedAccessException)
             {
                 // Also a file that is locked, unreadable or gone by the time it is opened: it is passed over like one
                 // that is no cache, while an error after its source was accepted still fails the open
-                return (CacheVerdict.NotAContainer, default);
+                return (CacheVerdict.NotAContainer, default, ex.Message);
             }
             catch (NwcSourceRejectedException rejected)
             {
-                return (CacheVerdict.Rejected, new RecordedSource(rejected.SourcePath, rejected.SourceTimestampUtc));
+                return (CacheVerdict.Rejected, new RecordedSource(rejected.SourcePath, rejected.SourceTimestampUtc), null);
             }
         }
 
