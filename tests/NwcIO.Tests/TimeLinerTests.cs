@@ -1,5 +1,6 @@
 using System.Text;
 using NwcIO.Internal.Container;
+using NwcIO.Model;
 using NwcIO.Model.TimeLiner;
 using Xunit;
 
@@ -350,5 +351,213 @@ public class TimeLinerTests
         Assert.Equal("A1", task.Id);
         Assert.Equal("Groundworks", task.Name);
         Assert.Equal(75000m, task.PlannedCost);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Open_ReportsADamagedTimeLinerScheduleThatItSkips(bool keepStreamCatalog)
+    {
+        var damaged = Encoding.UTF8.GetBytes("<timeliner><tasks><task");
+        using var payload = new MemoryStream();
+        using (var writer = new BinaryWriter(payload, Encoding.UTF8, leaveOpen: true))
+        {
+            writer.Write(100);
+            writer.Write(106);
+            writer.Write(1);
+            writer.Write(damaged.Length);
+            writer.Write(damaged);
+        }
+
+        using var ms = new MemoryStream();
+        NwcContainerWriter.Write(ms, [payload.ToArray()]);
+
+        ms.Position = 0;
+        var document = NwcDocument.Open(ms, new NwcReaderOptions { KeepStreamCatalog = keepStreamCatalog });
+        Assert.Null(document.TimeLiner);
+        var diagnostic = Assert.Single(document.Diagnostics, d => d.Code == "timeliner-unreadable");
+        Assert.Equal(NwcDiagnosticSeverity.Error, diagnostic.Severity);
+        Assert.Equal(0, diagnostic.StreamIndex);
+        Assert.StartsWith(UnparsedCandidateMessage, diagnostic.Message, StringComparison.Ordinal);
+
+        ms.Position = 0;
+        Assert.Throws<InvalidDataException>(() =>
+            NwcDocument.Open(ms, new NwcReaderOptions { KeepStreamCatalog = keepStreamCatalog, Strict = true }));
+    }
+
+    // It must not say that a schedule was stored: other data can start like the header
+    private const string UnparsedCandidateMessage =
+        "XML parsing failed for an unverified TimeLiner candidate stream, so no schedule was read from it: ";
+
+    // Split before its last two indices, this mesh record leaves a chunk that reads as [100][106][count 1][length 6]
+    // followed by the name, while the words are two indices, the mesh id and the name length
+    [Fact]
+    public void Open_DoesNotClaimAScheduleForASplitGeometryChunkThatStartsLikeAFrame()
+    {
+        var vertices = Enumerable.Range(0, 107).Select(i => new Vector3d(i, i % 2, 0)).ToArray();
+        var mesh = new NwcMesh { Id = 1, Name = "<Panel", Vertices = vertices, Indices = [0, 100, 106] };
+        NwcStreamSerializer.BuildGeometryAndTocStreams([mesh], out byte[] record, out byte[] wholeToc);
+        byte[] head = record[..^24];
+        byte[] tail = record[^24..];
+        Assert.Equal([100, 106, 1, 6], Enumerable.Range(0, 4).Select(i => BitConverter.ToInt32(tail, i * 4)));
+        byte[] splitToc = [.. new[] { 1, 2, head.Length, tail.Length, record.Length }.SelectMany(v => BitConverter.GetBytes(v))];
+
+        var document = OpenStreams(head, tail, splitToc);
+
+        var read = Assert.Single(document.Meshes);
+        Assert.Equal(1, read.Id);
+        Assert.Equal("<Panel", read.Name);
+        Assert.Equal([0, 100, 106], read.Indices);
+        Assert.Equal(vertices, read.Vertices);
+        Assert.Null(document.TimeLiner);
+        var diagnostic = Assert.Single(document.Diagnostics, d => d.Code == "timeliner-unreadable");
+        Assert.Equal(1, diagnostic.StreamIndex);
+        Assert.StartsWith(UnparsedCandidateMessage, diagnostic.Message, StringComparison.Ordinal);
+
+        // the same record in one chunk is only geometry
+        var whole = OpenStrict(record, wholeToc);
+        Assert.Equal([0, 100, 106], Assert.Single(whole.Meshes).Indices);
+        Assert.DoesNotContain(whole.Diagnostics, d => d.Code == "timeliner-unreadable");
+    }
+
+    private static byte[] TimeLinerFrame(byte[] xml, int declaredLength)
+    {
+        using var payload = new MemoryStream();
+        using (var writer = new BinaryWriter(payload, Encoding.UTF8, leaveOpen: true))
+        {
+            writer.Write(100);
+            writer.Write(106);
+            writer.Write(1);
+            writer.Write(declaredLength);
+            writer.Write(xml);
+        }
+
+        return payload.ToArray();
+    }
+
+    private static NwcDocument OpenStreams(params byte[][] streams)
+    {
+        using var ms = new MemoryStream();
+        NwcContainerWriter.Write(ms, streams);
+        ms.Position = 0;
+        return NwcDocument.Open(ms);
+    }
+
+    private static void AssertReportedAndStrictThrows(params byte[][] streams)
+    {
+        var document = OpenStreams(streams);
+        Assert.Null(document.TimeLiner);
+        Assert.Single(document.Diagnostics, d => d.Code == "timeliner-unreadable");
+
+        using var ms = new MemoryStream();
+        NwcContainerWriter.Write(ms, streams);
+        ms.Position = 0;
+        Assert.Throws<InvalidDataException>(() => NwcDocument.Open(ms, new NwcReaderOptions { Strict = true }));
+    }
+
+    private static byte[] OneTaskXml(string name = "Pour slab")
+    {
+        using var xml = new MemoryStream();
+        var start = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        NwcTimeLinerXmlSerializer.Write(new NwcTimeLinerSchedule("Slab", [new NwcTimeLinerTask("T1", name, start, start.AddDays(1))]), xml);
+        return xml.ToArray();
+    }
+
+    public static TheoryData<string> ReadableFramedPayloads => ["utf-16le", "utf-16be", "spaces", "quoted-csv", "csv-letter-case"];
+
+    [Theory]
+    [MemberData(nameof(ReadableFramedPayloads))]
+    public void Open_ReadsAFramedScheduleWhateverItsEncodingAndLeadingWhitespace(string kind)
+    {
+        // without its declaration, which XML allows no whitespace before
+        string xmlText = System.Text.RegularExpressions.Regex.Replace(
+            Encoding.UTF8.GetString(OneTaskXml()).TrimStart('\uFEFF'), @"^<\?xml[^>]*\?>\s*", "");
+        byte[] payload = kind switch
+        {
+            "utf-16le" => [.. Encoding.Unicode.GetPreamble(), .. Encoding.Unicode.GetBytes("\n" + xmlText)],
+            "utf-16be" => [.. Encoding.BigEndianUnicode.GetPreamble(), .. Encoding.BigEndianUnicode.GetBytes("\n" + xmlText)],
+            "spaces" => Encoding.UTF8.GetBytes(new string(' ', 128) + xmlText),
+            "csv-letter-case" => Encoding.UTF8.GetBytes("Task Id,Task name,Task Type,Planned Start,Planned End,Actual Start,Actual End,Planned Cost,ActualCost,Attached Set,Progress\r\n"
+                + "A1,Groundworks,Construct,2026-09-01 00:00:00,2026-09-15 00:00:00,,,,,,\r\n"),
+            _ => Encoding.UTF8.GetBytes("\"Task ID\",\"Task Name\",Task Type,Planned Start,Planned End,Actual Start,Actual End,Planned Cost,ActualCost,Attached Set,Progress\r\n"
+                + "A1,Groundworks,Construct,2026-09-01 00:00:00,2026-09-15 00:00:00,,,,,,\r\n"),
+        };
+
+        var document = OpenStreams(TimeLinerFrame(payload, payload.Length));
+        Assert.DoesNotContain(document.Diagnostics, d => d.Code == "timeliner-unreadable");
+        Assert.Single(document.TimeLiner!.Tasks);
+    }
+
+    // The legacy CSV payloads that the reader salvages tasks from are still read when framed
+    [Theory]
+    [InlineData("\"Task ID,Task Name\nT1,A,Construct,2020-01-01,2020-02-01")]
+    [InlineData("Id,Name,Type,PlannedStart,PlannedEnd\nT1,Complete,Construct,2020-01-01,2020-01-02\n")]
+    [InlineData("h\nT1,A,Construct,2020-01-01,2020-02-01\n")]
+    [InlineData("h\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\nT1,A,Construct,2020-01-01,2020-02-01\n")]
+    [InlineData("Id,Name,Type,PlannedStart,PlannedEnd,ActualStart\nT1,Groundworks,Construct,,,2026-01-03\n")]
+    public void Open_ReadsAFramedLegacyCsvWithoutTheUsualHeader(string csv)
+    {
+        byte[] payload = Encoding.UTF8.GetBytes(csv);
+        var document = OpenStreams(TimeLinerFrame(payload, payload.Length));
+        Assert.DoesNotContain(document.Diagnostics, d => d.Code == "timeliner-unreadable");
+        Assert.Equal("T1", Assert.Single(document.TimeLiner!.Tasks).Id);
+    }
+
+    // A stream without the frame is a TimeLiner stream only by the CSV signature, which a mesh name such as
+    // "<Task ID,Task Name" in a split geometry chunk also holds; it stays quiet, even in strict mode
+    [Fact]
+    public void Open_SkipsAnUnframedStreamWithTheCsvSignatureThatIsNotXmlQuietly()
+    {
+        byte[] chunk = Encoding.UTF8.GetBytes("<Task ID,Task Name\u0001\u0002");
+        var document = OpenStreams(chunk);
+        Assert.Null(document.TimeLiner);
+        Assert.DoesNotContain(document.Diagnostics, d => d.Code == "timeliner-unreadable");
+
+        using var ms = new MemoryStream();
+        NwcContainerWriter.Write(ms, [chunk]);
+        ms.Position = 0;
+        var strict = NwcDocument.Open(ms, new NwcReaderOptions { Strict = true });
+        Assert.Null(strict.TimeLiner);
+
+        // the same damage inside the frame is reported
+        AssertReportedAndStrictThrows(TimeLinerFrame(chunk, chunk.Length));
+    }
+
+    [Fact]
+    public void Open_ReadsAnEmptyTimeLinerFrameAsNoSchedule()
+    {
+        var document = OpenStreams(TimeLinerFrame([], 0));
+        Assert.Empty(document.TimeLiner?.Tasks ?? []);
+        Assert.DoesNotContain(document.Diagnostics, d => d.Code == "timeliner-unreadable");
+    }
+
+    // A zero length with bytes after the header falls back to the whole stream, as before, so legacy CSV is kept
+    [Fact]
+    public void Open_ReadsCsvAfterAFrameThatDeclaresNoLength()
+    {
+        byte[] csv = Encoding.UTF8.GetBytes("Id,Name,Type,PlannedStart,PlannedEnd\nT1,Groundworks,Construct,2026-01-01,2026-01-02\n");
+        byte[] frame = TimeLinerFrame(csv, 0);
+        Assert.Equal("T1", Assert.Single(OpenStreams(frame).TimeLiner!.Tasks).Id);
+        Assert.Equal("T1", Assert.Single(OpenStrict(frame).TimeLiner!.Tasks).Id);
+    }
+
+    private static NwcDocument OpenStrict(params byte[][] streams)
+    {
+        using var ms = new MemoryStream();
+        NwcContainerWriter.Write(ms, streams);
+        ms.Position = 0;
+        return NwcDocument.Open(ms, new NwcReaderOptions { Strict = true });
+    }
+
+    [Fact]
+    public void Open_ReportsNothingForADocumentWithoutATimeLinerSchedule()
+    {
+        using var ms = new MemoryStream();
+        new NwcDocumentBuilder().SetFileInfo("NoSchedule.nwc").Build().Save(ms);
+        ms.Position = 0;
+
+        var document = NwcDocument.Open(ms, new NwcReaderOptions { Strict = true });
+        Assert.Null(document.TimeLiner);
+        Assert.DoesNotContain(document.Diagnostics, d => d.Code == "timeliner-unreadable");
     }
 }
