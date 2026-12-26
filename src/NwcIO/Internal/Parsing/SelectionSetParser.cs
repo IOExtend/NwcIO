@@ -12,8 +12,14 @@ internal static class SelectionSetParser
     public static IReadOnlyList<NwcSetItem> Parse(LcRawStream stream, out string? failure)
     {
         ArgumentNullException.ThrowIfNull(stream);
+        return Parse(stream.Data, out failure);
+    }
+
+    /// <summary>Reads the sets of a stream's bytes, as <see cref="Parse(LcRawStream, out string?)"/> does.</summary>
+    public static IReadOnlyList<NwcSetItem> Parse(byte[] data, out string? failure)
+    {
+        ArgumentNullException.ThrowIfNull(data);
         failure = null;
-        var data = stream.Data;
         if (data.Length < 8) return Array.Empty<NwcSetItem>();
 
         try

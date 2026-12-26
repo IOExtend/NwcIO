@@ -259,13 +259,17 @@ public class SelectionSetTests
         Assert.True(large - small < 8_000_000, $"allocated {large} bytes with 250,000 records and {small} with 1,024");
     }
 
-    [Fact]
-    public async Task Open_WarnsForBareSetXmlInsideARecordWhenWhiteSpaceFollowsTheRecord()
+    [Theory]
+    [InlineData("    ")]
+    [InlineData("<!--x-->")]
+    [InlineData("<?pi x?>")]
+    [InlineData(" <!-- a - b --> <?b?>\n")]
+    public async Task Open_WarnsForBareSetXmlInsideARecordWhenAnEpilogueFollowsTheRecord(string epilogue)
     {
-        // Four spaces after the record, in the tail chunk but not in its catalog length: the set reader takes the XML
-        // and ignores the white space after it, which the record need not hold
+        // White space, a comment or a processing instruction after the record, in the tail chunk but not in its catalog
+        // length: the set reader takes the document and ignores the epilogue after it, which the record need not hold
         var (record, head, tail, _) = SplitAtName(NestedFolders(NwcXmlSetSerializer.MaxFolderDepth + 1));
-        byte[] spaced = [.. tail, .. "    "u8];
+        byte[] spaced = [.. tail, .. Encoding.UTF8.GetBytes(epilogue)];
         byte[] file = NwcContainerWriter.Write([head, spaced, Words(1, 2, head.Length, spaced.Length, record.Length)]);
         foreach (bool keepCatalog in new[] { true, false })
         {
@@ -278,6 +282,23 @@ public class SelectionSetTests
             var opened = await NwcDocument.OpenAsync(asyncInput, options);
             Assert.Single(opened.Meshes);
         }
+    }
+
+    [Fact]
+    public void Open_InflatesADeepSetStreamOnceToReportIt()
+    {
+        // A standalone framed set, with random text in its XML so its stream does not compress away, read with the
+        // catalog not kept: the stream is inflated once for its sets and for the check of its diagnostic
+        var random = new Random(5);
+        string filler = string.Concat(Enumerable.Range(0, 1 << 20).Select(_ => (char)random.Next('a', 'z' + 1)));
+        string text = NestedFolders(NwcXmlSetSerializer.MaxFolderDepth + 1).Replace("<selectionsets>", $"<selectionsets><!--{filler}-->", StringComparison.Ordinal);
+        byte[] xml = Encoding.UTF8.GetBytes(text);
+        byte[] file = NwcContainerWriter.Write([[.. Words(100, 105, 1, xml.Length), .. xml]]);
+        using var counting = new CountingStream(new MemoryStream(file));
+        var document = NwcDocument.Open(counting, new NwcReaderOptions { KeepStreamCatalog = false });
+        Assert.Equal(NwcDiagnosticSeverity.Error, Assert.Single(document.Diagnostics, d => d.Code == "selection-sets-unreadable").Severity);
+        // The container reader checks the stream as it scans; the set reader then inflates it once (four passes before)
+        Assert.True(counting.BytesRead < file.Length * 7L / 2, $"read {counting.BytesRead} bytes of a {file.Length}-byte file");
     }
 
     private sealed class CountingStream(Stream inner) : Stream

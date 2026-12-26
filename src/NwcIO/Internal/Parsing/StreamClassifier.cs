@@ -51,6 +51,11 @@ internal static class StreamClassifier
         private long[]? _chunkStart;
         private readonly Dictionary<long, bool> _opensWithGeometry = [];
 
+        // Where the last walk of the catalog stopped: streams are asked about in order, so the next walk goes on from
+        // there rather than from the first record
+        private int _cursorRecord;
+        private long _cursorPosition;
+
         /// <summary>Whether the catalog puts this stream's set data inside a geometry record: the mesh reader's chunks (the
         /// streams before the catalog, by index), its record lengths, and a record that starts before the stream, reaches
         /// past the bytes the set reader takes (a framed stream's declared XML, or the whole stream up to the white space
@@ -86,13 +91,15 @@ internal static class StreamClassifier
             long to = from + SetDataLength(data);
 
             // The record that holds the stream's first byte, as the mesh reader cuts the records
-            long position = 0, total = _chunkStart[^1];
-            for (int r = 0; r < records && position < total; r++)
+            if (_cursorPosition > from) (_cursorRecord, _cursorPosition) = (0, 0);
+            long position = _cursorPosition, total = _chunkStart[^1];
+            for (int r = _cursorRecord; r < records && position < total; r++)
             {
                 long length = Math.Min(ReadInt32(_catalog, lengths + 4 * r), total - position);
                 if (length < 0) return false;
                 if (position + length > from)
                 {
+                    (_cursorRecord, _cursorPosition) = (r, position);
                     if (position >= from || position + length < to || length < 24) return false;
                     if (!_opensWithGeometry.TryGetValue(position, out bool opens))
                     {
@@ -111,15 +118,22 @@ internal static class StreamClassifier
     }
 
     // The bytes of a set stream the set reader takes: a framed stream's header and declared XML, or the whole stream but
-    // the white space after its document
+    // the epilogue after its document, the white space, comments and processing instructions that may follow it
     private static long SetDataLength(byte[] data)
     {
         if (data.Length >= 16 && ReadInt32(data, 0) == 100 && ReadInt32(data, 4) == 105 &&
             ReadInt32(data, 12) is > 0 and int xmlLength && xmlLength <= data.Length - 16)
             return 16 + xmlLength;
-        int length = data.Length;
-        while (length > 0 && data[length - 1] is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n') length--;
-        return length;
+        var text = data.AsSpan();
+        while (true)
+        {
+            text = text.TrimEnd(" \t\r\n"u8);
+            // A comment holds no "--", and a processing instruction no "?>", so each starts at the last opener before its end
+            int start = text.EndsWith("-->"u8) ? text[..^3].LastIndexOf("<!--"u8)
+                : text.EndsWith("?>"u8) ? text[..^2].LastIndexOf("<?"u8) : -1;
+            if (start < 0) return text.Length;
+            text = text[..start];
+        }
     }
 
     // Whether the record at this offset of the chunks opens like the geometry records the mesh reader decodes; each
