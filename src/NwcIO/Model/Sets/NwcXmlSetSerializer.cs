@@ -50,11 +50,11 @@ public static class NwcXmlSetSerializer
         var selectionsets = new XElement("selectionsets");
         root.Add(selectionsets);
 
-        // Check and serialize each item before the next is requested: a single-pass source may reuse one item.
+        // Serialize each item before the next is requested: a single-pass source may reuse one item. The folder depth
+        // is checked as the tree is built, before the stream or a file is touched.
         foreach (var item in sets)
         {
-            EnsureReadableDepth(item, nameof(sets));
-            selectionsets.Add(SerializeItem(item));
+            selectionsets.Add(SerializeItem(item, depth: 1, nameof(sets)));
         }
 
         return new XDocument(new XDeclaration("1.0", "UTF-8", null), root);
@@ -101,10 +101,15 @@ public static class NwcXmlSetSerializer
         return list;
     }
 
-    private static XElement SerializeItem(NwcSetItem item)
+    // The reader rejects folders deeper than MaxFolderDepth, so the writer refuses them; checking here also bounds
+    // the recursion.
+    private static XElement SerializeItem(NwcSetItem item, int depth, string paramName)
     {
         if (item is NwcSelectionSetFolder folder)
         {
+            if (depth > MaxFolderDepth)
+                throw new ArgumentException($"Selection set folders nest deeper than {MaxFolderDepth} levels, which the reader rejects.", paramName);
+
             var folderElem = new XElement("viewfolder",
                 new XAttribute("name", folder.Name),
                 new XAttribute("guid", folder.SetGuid.ToString()));
@@ -116,7 +121,7 @@ public static class NwcXmlSetSerializer
 
             foreach (var child in folder.Children)
             {
-                folderElem.Add(SerializeItem(child));
+                folderElem.Add(SerializeItem(child, depth + 1, paramName));
             }
             return folderElem;
         }
@@ -200,22 +205,6 @@ public static class NwcXmlSetSerializer
         }
 
         return element;
-    }
-
-    // The reader rejects folders deeper than MaxFolderDepth, so the writers refuse them before writing anything.
-    // Walked with an explicit stack, since the tree may be deeper than the call stack allows.
-    private static void EnsureReadableDepth(NwcSetItem top, string paramName)
-    {
-        var pending = new Stack<(NwcSetItem Item, int Depth)>();
-        pending.Push((top, 1));
-        while (pending.Count > 0)
-        {
-            var (item, depth) = pending.Pop();
-            if (item is not NwcSelectionSetFolder folder) continue;
-            if (depth > MaxFolderDepth)
-                throw new ArgumentException($"Selection set folders nest deeper than {MaxFolderDepth} levels, which the reader rejects.", paramName);
-            foreach (var child in folder.Children) pending.Push((child, depth + 1));
-        }
     }
 
     // Folders are read recursively, and so are the trees that hold them later; past this depth a file is rejected

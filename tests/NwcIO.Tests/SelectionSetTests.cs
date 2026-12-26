@@ -123,6 +123,24 @@ public class SelectionSetTests
     }
 
     [Fact]
+    public void Write_ChecksFolderDepthWithoutAllocatingPerFlatSet()
+    {
+        var sets = Enumerable.Range(0, 20_000).Select(i => (NwcSetItem)new NwcSelectionSet($"set{i}", [i])).ToList();
+        using var stream = new MemoryStream(16 << 20);
+        NwcXmlSetSerializer.Write(sets, stream);
+        long written = stream.Length;
+
+        stream.SetLength(0);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        NwcXmlSetSerializer.Write(sets, stream);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(written, stream.Length);
+        // A depth check with a stack of its own per set cost about 120 bytes per set more
+        Assert.True(allocated < 600L * sets.Count, $"writing {sets.Count} sets allocated {allocated} bytes");
+    }
+
+    [Fact]
     public void Write_And_Save_EnumerateTheirSetsOnce()
     {
         string dir = Path.Join(Path.GetTempPath(), "nwcio-sets-" + Guid.NewGuid().ToString("N"));
