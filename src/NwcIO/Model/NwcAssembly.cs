@@ -401,8 +401,9 @@ public sealed partial class NwcAssembly
 
     private static bool IsNativeSource(NwcXRef xref) => NativeSourceExtensions.Contains(ExtensionOf(xref.EffectivePath));
 
-    /// <summary>The source file a cache records, and when that file was last changed, if the header says.</summary>
-    private readonly record struct RecordedSource(string? Path, DateTime? TimestampUtc);
+    /// <summary>The source file a cache records, when that file was last changed, if the header says, and the time of
+    /// the cache file that was read.</summary>
+    private readonly record struct RecordedSource(string? Path, DateTime? TimestampUtc, DateTime FileTimeUtc = default);
 
     private enum CacheVerdict { Loaded, Rejected, NotAContainer }
 
@@ -481,10 +482,11 @@ public sealed partial class NwcAssembly
                 if (native)
                 {
                     // Header timestamps are whole seconds; a copied cache keeps the recorded time, not its file time.
+                    // Without one, the cache is judged by the time of the file that was read, not one written since.
                     DateTime sourceTime = File.GetLastWriteTimeUtc(candidate);
                     bool stale = recorded.TimestampUtc is { } recordedTime
                         ? sourceTime.AddTicks(-(sourceTime.Ticks % TimeSpan.TicksPerSecond)) > recordedTime
-                        : sourceTime > File.GetLastWriteTimeUtc(cache);
+                        : sourceTime > recorded.FileTimeUtc;
                     if (stale) StaleCaches.Add((xref, cache, candidate));
                 }
 
@@ -542,9 +544,10 @@ public sealed partial class NwcAssembly
             string full = Path.GetFullPath(path);
             if (_loadedPaths.Contains(full)) return;
             var readOptions = check is null ? options : (options ?? NwcReaderOptions.Default).WithSourceCheck(check);
+            DateTime fileTime = File.GetLastWriteTimeUtc(path);
             var model = await OpenModel(path, readOptions, asynchronous, cancellationToken).ConfigureAwait(false);
             _loadedPaths.Add(full);
-            _recorded[full] = new RecordedSource(model.FileInfo.SourcePath, model.FileInfo.SourceTimestampUtc);
+            _recorded[full] = new RecordedSource(model.FileInfo.SourcePath, model.FileInfo.SourceTimestampUtc, fileTime);
             Documents.Add(model);
         }
     }
