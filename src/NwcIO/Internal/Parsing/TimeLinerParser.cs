@@ -7,9 +7,16 @@ namespace NwcIO.Internal.Parsing;
 
 internal static class TimeLinerParser
 {
-    public static NwcTimeLinerSchedule? Parse(LcRawStream stream)
+    public static NwcTimeLinerSchedule? Parse(LcRawStream stream) => Parse(stream, out _);
+
+    /// <summary>
+    /// Reads the schedule. A damaged payload gives null, with the reason in <paramref name="failure"/>, so that the
+    /// document can report it; an empty or absent schedule gives null with no failure.
+    /// </summary>
+    public static NwcTimeLinerSchedule? Parse(LcRawStream stream, out string? failure)
     {
         ArgumentNullException.ThrowIfNull(stream);
+        failure = null;
         var data = stream.Data;
         if (data.Length < 8) return null;
 
@@ -21,20 +28,21 @@ internal static class TimeLinerParser
             var payloadLength = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(12));
             if (payloadLength > 0 && payloadLength <= data.Length - 16)
             {
-                return TryReadPayload(data, 16, payloadLength);
+                return TryReadPayload(data, 16, payloadLength, out failure);
             }
         }
 
         // Direct XML or legacy CSV payload
-        return TryReadPayload(data, 0, data.Length);
+        return TryReadPayload(data, 0, data.Length, out failure);
     }
 
     /// <summary>
     /// Reads the payload, or returns null when it is damaged, so that a broken TimeLiner stream leaves the rest of
-    /// the document readable, as a broken selection set stream does.
+    /// the document readable; the reason goes to the document's diagnostics.
     /// </summary>
-    private static NwcTimeLinerSchedule? TryReadPayload(byte[] data, int offset, int length)
+    private static NwcTimeLinerSchedule? TryReadPayload(byte[] data, int offset, int length, out string? failure)
     {
+        failure = null;
         try
         {
             using var ms = new MemoryStream(data, offset, length, writable: false);
@@ -42,6 +50,7 @@ internal static class TimeLinerParser
         }
         catch (Exception ex) when (ex is InvalidDataException or FormatException or System.Xml.XmlException or IOException)
         {
+            failure = ex.Message;
             return null;
         }
     }

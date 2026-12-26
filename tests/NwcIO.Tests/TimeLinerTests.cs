@@ -1,5 +1,6 @@
 using System.Text;
 using NwcIO.Internal.Container;
+using NwcIO.Model;
 using NwcIO.Model.TimeLiner;
 using Xunit;
 
@@ -350,5 +351,48 @@ public class TimeLinerTests
         Assert.Equal("A1", task.Id);
         Assert.Equal("Groundworks", task.Name);
         Assert.Equal(75000m, task.PlannedCost);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Open_ReportsADamagedTimeLinerScheduleThatItSkips(bool keepStreamCatalog)
+    {
+        var damaged = Encoding.UTF8.GetBytes("<timeliner><tasks><task");
+        using var payload = new MemoryStream();
+        using (var writer = new BinaryWriter(payload, Encoding.UTF8, leaveOpen: true))
+        {
+            writer.Write(100);
+            writer.Write(106);
+            writer.Write(1);
+            writer.Write(damaged.Length);
+            writer.Write(damaged);
+        }
+
+        using var ms = new MemoryStream();
+        NwcContainerWriter.Write(ms, [payload.ToArray()]);
+
+        ms.Position = 0;
+        var document = NwcDocument.Open(ms, new NwcReaderOptions { KeepStreamCatalog = keepStreamCatalog });
+        Assert.Null(document.TimeLiner);
+        var diagnostic = Assert.Single(document.Diagnostics, d => d.Code == "timeliner-unreadable");
+        Assert.Equal(NwcDiagnosticSeverity.Error, diagnostic.Severity);
+        Assert.Equal(0, diagnostic.StreamIndex);
+
+        ms.Position = 0;
+        Assert.Throws<InvalidDataException>(() =>
+            NwcDocument.Open(ms, new NwcReaderOptions { KeepStreamCatalog = keepStreamCatalog, Strict = true }));
+    }
+
+    [Fact]
+    public void Open_ReportsNothingForADocumentWithoutATimeLinerSchedule()
+    {
+        using var ms = new MemoryStream();
+        new NwcDocumentBuilder().SetFileInfo("NoSchedule.nwc").Build().Save(ms);
+        ms.Position = 0;
+
+        var document = NwcDocument.Open(ms, new NwcReaderOptions { Strict = true });
+        Assert.Null(document.TimeLiner);
+        Assert.DoesNotContain(document.Diagnostics, d => d.Code == "timeliner-unreadable");
     }
 }

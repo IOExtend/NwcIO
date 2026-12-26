@@ -354,7 +354,16 @@ public sealed partial class NwcDocument
             var tlStream = container.Streams.FirstOrDefault(s => s.Kind == NwcStreamKind.TimeLiner);
             if (tlStream is not null)
             {
-                timeLiner = TimeLinerParser.Parse(await tlStream.LoadAsync().ConfigureAwait(false));
+                timeLiner = TimeLinerParser.Parse(await tlStream.LoadAsync().ConfigureAwait(false), out string? timeLinerFailure);
+                if (timeLinerFailure is not null)
+                {
+                    // An error, so that a strict open still rejects the file; an ordinary open keeps the rest
+                    diagnostics.Add(new NwcDiagnostic(
+                        NwcDiagnosticSeverity.Error,
+                        "timeliner-unreadable",
+                        $"The TimeLiner schedule could not be read and was skipped: {timeLinerFailure}",
+                        tlStream.Index));
+                }
             }
         }
 
