@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO.Compression;
 using System.Text;
 using System.Xml.Linq;
@@ -218,6 +219,26 @@ public sealed class ClashGroupingTests
         Assert.NotNull(g2.Viewpoint);
         Assert.True(Math.Abs(g2.ClashPoint.X - 50.15) < 0.2);
         Assert.Equal(-0.12, g2.Distance); // Worst penetration
+    }
+
+    [Fact]
+    public void GroupByProximity_WritesTheDistanceWithoutTheCurrentCulture()
+    {
+        var original = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("ru-RU");
+            var test = new NwcClashTest("Culture");
+            test.Results.AddRange([CreateClash("A", new Vector3d(0, 0, 0), -0.05), CreateClash("B", new Vector3d(0.1, 0, 0), -0.05)]);
+
+            NwcClashGrouper.GroupByProximity(test, clusterDistance: 0.5, minClusterSize: 2);
+
+            Assert.Equal("Spatial cluster of 2 clashes within 0.50 document units proximity.", Assert.Single(test.Groups).Description);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = original;
+        }
     }
 
     [Fact]
