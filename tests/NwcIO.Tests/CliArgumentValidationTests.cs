@@ -1348,7 +1348,53 @@ public class CliArgumentValidationTests
                 var (exit, stdout, err) = Run([caseList, Path.Join(sensitive, "FED.nwl")]);
                 Assert.True(exit == 0, stdout + err);
                 Assert.Equal("a.nwc\n", File.ReadAllText(caseList));
+
+                // A hard link whose name differs only in case is another entry: JSON replaces it and leaves the list
+                File.Delete(Path.Join(sensitive, "FED.nwl"));
+                if (!TryHardLink(caseList, Path.Join(sensitive, "FED.nwl"))) return;
+                var (linked, linkedOut, linkedErr) = Run([caseList, Path.Join(sensitive, "FED.nwl")]);
+                Assert.True(linked == 0, linkedOut + linkedErr);
+                Assert.Equal("a.nwc\n", File.ReadAllText(caseList));
             }
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void NwlInput_RefusesAJsonOutputThatIsTheTargetOfTheSymbolicLinkItWasOpenedBy()
+    {
+        // JSON replaces the entry it names: the target of the link the list was opened by is that list's entry, even
+        // when the list has another hard link, while the other hard link is another entry and is written
+        string dir = Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            WriteModel(Path.Join(dir, "a.nwc"));
+            string list = Path.Join(dir, "fed.nwl");
+            File.WriteAllText(list, "a.nwc\n");
+            string other = Path.Join(dir, "other.nwl");
+            if (!TryHardLink(list, other)) return;
+            string view = Path.Join(dir, "view.nwl");
+            try
+            {
+                File.CreateSymbolicLink(view, list);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return; // this account may not make symbolic links
+            }
+
+            var (exit, _, err) = Run([view, list]);
+            Assert.Equal(1, exit);
+            Assert.Contains("would replace it", err, StringComparison.Ordinal);
+            Assert.Equal("a.nwc\n", File.ReadAllText(view));
+
+            var (ok, okOut, okErr) = Run([view, other]);
+            Assert.True(ok == 0, okOut + okErr);
+            Assert.Equal("a.nwc\n", File.ReadAllText(view));
         }
         finally
         {

@@ -1684,6 +1684,19 @@ public class AssemblyTests
             var assembly = NwcAssembly.OpenNwl(nwl);
             Assert.Equal(3, assembly.Models.Count);
             Assert.Equal([2, 3, 1], assembly.Models.Select(model => model.Meshes.Single().Id));
+            Assert.Empty(assembly.SkippedXRefs);
+
+            // Each explicit spelling of a data stream, and a name with a final dot, reads its model on its own too
+            foreach (var (list, mesh) in new[] { ("host.nwc::$DATA", 1), ("host.nwc:b.nwc:$DATA", 2), ("host.nwc.", 1), ("host.nwc:b.nwc\nhost.nwc:b.nwc:$DATA", 2) })
+            {
+                File.WriteAllText(nwl, list + "\n");
+                foreach (string path in new[] { nwl, @"\\?\" + Path.GetFullPath(nwl) })
+                {
+                    var alone = NwcAssembly.OpenNwl(path);
+                    Assert.Equal(mesh, Assert.Single(alone.Models).Meshes.Single().Id);
+                    Assert.Empty(alone.SkippedXRefs);
+                }
+            }
         }
         finally
         {
@@ -1707,6 +1720,13 @@ public class AssemblyTests
             File.WriteAllText(nwl, "a.nwc\nA.nwc\na.nwc\n");
             var assembly = NwcAssembly.OpenNwl(nwl);
             Assert.Equal([1, 2], assembly.Models.Select(model => model.Meshes.Single().Id));
+
+            // A hard link to the second model is that model, listed before the two names or after them
+            if (!CliArgumentValidationTests.TryHardLink(Path.Join(dir, "A.nwc"), Path.Join(dir, "link.nwc"))) return;
+            File.WriteAllText(nwl, "link.nwc\na.nwc\nA.nwc\n");
+            Assert.Equal([2, 1], NwcAssembly.OpenNwl(nwl).Models.Select(model => model.Meshes.Single().Id));
+            File.WriteAllText(nwl, "a.nwc\nA.nwc\nlink.nwc\n");
+            Assert.Equal([1, 2], NwcAssembly.OpenNwl(nwl).Models.Select(model => model.Meshes.Single().Id));
         }
         finally
         {
@@ -1724,6 +1744,7 @@ public class AssemblyTests
         Directory.CreateDirectory(dir);
         Directory.CreateDirectory(other);
         string variable = "NWCIO_TEST_" + Guid.NewGuid().ToString("N");
+        string stemVariable = variable + "_STEM";
         Environment.SetEnvironmentVariable(variable, other);
         try
         {
@@ -1759,10 +1780,22 @@ public class AssemblyTests
             var error = await Assert.ThrowsAsync<FileNotFoundException>(async () => _ = asynchronous ? await NwcAssembly.OpenNwlAsync(failing) : NwcAssembly.OpenNwl(failing));
             Assert.Contains($"%{variable}%", error.Message, StringComparison.Ordinal);
             Assert.DoesNotContain(other, error.Message, StringComparison.Ordinal);
+
+            // A variable that names the file, whose cache records a source of the same stem with another extension
+            string stem = "stem-" + Guid.NewGuid().ToString("N");
+            Environment.SetEnvironmentVariable(stemVariable, stem);
+            File.WriteAllText(Path.Join(dir, stem + ".dwg"), "x");
+            CreateComponentModel(Path.Join(other, stem + ".ifc"), 6, offsetX: 300).Save(Path.Join(dir, stem + ".nwc"));
+            string named = Path.Join(dir, "named.nwl");
+            File.WriteAllText(named, $"%{stemVariable}%.dwg\n");
+            var nameError = await Assert.ThrowsAsync<FileNotFoundException>(async () => _ = asynchronous ? await NwcAssembly.OpenNwlAsync(named) : NwcAssembly.OpenNwl(named));
+            Assert.Contains("made from another file", nameError.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain(stem, nameError.Message, StringComparison.Ordinal);
         }
         finally
         {
             Environment.SetEnvironmentVariable(variable, null);
+            Environment.SetEnvironmentVariable(stemVariable, null);
             Directory.Delete(dir, recursive: true);
             Directory.Delete(other, recursive: true);
         }

@@ -1945,8 +1945,24 @@ internal static class Program
     {
         if (!File.Exists(destination) && !Directory.Exists(destination)) return false;
         if (FileIdentity(input) is not null && FileIdentity(destination) is not null)
-            return entry ? IsSameEntry(input, destination) : IsSameFile(input, destination);
+            return entry ? IsSameEntry(ReadEntry(input), destination) : IsSameFile(input, destination);
         return string.Equals(CanonicalPath(destination), inputFull, pathComparison);
+    }
+
+    /// <summary>The directory entry a path reads: the final target of a symbolic link, or the path itself. A writer that
+    /// replaces the entry it names replaces a link's target only when it is given the target, so the input is compared
+    /// by the entry behind it.</summary>
+    internal static string ReadEntry(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            return info.LinkTarget is not null && info.ResolveLinkTarget(returnFinalTarget: true) is { } target ? target.FullName : path;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return path;
+        }
     }
 
     internal static bool IsSameFile(string first, string second) =>
@@ -1961,9 +1977,13 @@ internal static class Program
         if (FileIdentity(first) is not { } a || FileIdentity(second) is not { } b || a.Device != b.Device || a.File != b.File)
             return false;
         if (a.Links <= 1) return true;
-        var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        // The names of the entries themselves, so a short 8.3 spelling reads as the long name it stands for
-        if (!string.Equals(FileSystemEntry.EntryName(first), FileSystemEntry.EntryName(second), comparison)) return false;
+        // The names of the entries themselves, so a short 8.3 spelling reads as the long name it stands for; names the file
+        // system gave are compared exactly, since a case-sensitive folder holds names that differ only in case
+        var (nameA, storedA) = FileSystemEntry.StoredEntryName(first);
+        var (nameB, storedB) = FileSystemEntry.StoredEntryName(second);
+        var comparison = storedA && storedB ? StringComparison.Ordinal
+            : OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (!string.Equals(nameA, nameB, comparison)) return false;
         // The same name in two folders that are one folder, or in folders whose identity cannot be read
         var folderA = FileIdentity(Path.GetDirectoryName(Path.GetFullPath(first)) ?? first);
         var folderB = FileIdentity(Path.GetDirectoryName(Path.GetFullPath(second)) ?? second);

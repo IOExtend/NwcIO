@@ -87,24 +87,28 @@ internal static class FileSystemEntry
     /// 8.3 spelling reads as the long name, a file opened through one of its hard links keeps that link's name, and a named
     /// stream (<c>a.json:list.nwl</c>) reads as the entry of the file that holds it. Elsewhere, and where the file system
     /// does not say, the last segment of the full path.</summary>
-    internal static string EntryName(string path)
+    internal static string EntryName(string path) => StoredEntryName(path).Name;
+
+    /// <summary>The entry name as <see cref="EntryName"/> gives it, and whether the file system gave it rather than the
+    /// spelling of the path.</summary>
+    internal static (string Name, bool Stored) StoredEntryName(string path)
     {
         string spelled = Path.GetFileName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)));
-        if (!OperatingSystem.IsWindows()) return spelled;
+        if (!OperatingSystem.IsWindows()) return (spelled, false);
         spelled = WithoutStream(spelled);
         try
         {
             using var handle = OpenForQuery(path);
-            if (handle.IsInvalid) return spelled;
+            if (handle.IsInvalid) return (spelled, false);
             var buffer = new char[32_768];
             // FILE_NAME_NORMALIZED | VOLUME_NAME_NONE: the path within its volume, with every segment's long name
             uint length = GetFinalPathNameByHandle(handle, buffer, (uint)buffer.Length, 0x4);
-            if (length == 0 || length >= buffer.Length) return spelled;
-            return WithoutStream(Path.GetFileName(new string(buffer, 0, (int)length).TrimEnd('\\')));
+            if (length == 0 || length >= buffer.Length) return (spelled, false);
+            return (WithoutStream(Path.GetFileName(new string(buffer, 0, (int)length).TrimEnd('\\'))), true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DllNotFoundException or EntryPointNotFoundException)
         {
-            return spelled;
+            return (spelled, false);
         }
     }
 

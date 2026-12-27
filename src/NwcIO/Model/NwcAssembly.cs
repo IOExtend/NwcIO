@@ -387,7 +387,9 @@ public sealed partial class NwcAssembly
             .Concat(MismatchedCaches.Select(x => new NwcDiagnostic(
                 NwcDiagnosticSeverity.Warning,
                 "NwfCacheSourceMismatch",
-                $"{kind} '{x.XRef.EffectivePath}' was not read from '{x.Cache}', which was made from '{x.Source}'.")))
+                x.Source.Length == 0
+                    ? $"{kind} '{x.XRef.EffectivePath}' was not read from '{x.Cache}', which was made from another file."
+                    : $"{kind} '{x.XRef.EffectivePath}' was not read from '{x.Cache}', which was made from '{x.Source}'.")))
             .Concat(StaleCaches.Select(x => new NwcDiagnostic(
                 NwcDiagnosticSeverity.Warning,
                 "NwfCacheOlderThanSource",
@@ -509,9 +511,24 @@ public sealed partial class NwcAssembly
         return ordinary is not null && Path.GetFullPath(ordinary) == ordinary ? ordinary : full;
     }
 
-    private static bool IsModelPath(string path) =>
-        path.EndsWith(".nwc", StringComparison.OrdinalIgnoreCase) ||
-        path.EndsWith(".nwd", StringComparison.OrdinalIgnoreCase);
+    private static bool IsModelPath(string path)
+    {
+        string name = ModelName(path);
+        return name.EndsWith(".nwc", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".nwd", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>The name a file is read by: on Windows, an ordinary path as the system resolves it (without a dot or
+    /// space that ends it) and without the <c>:$DATA</c> type of a data stream, so <c>a.nwc.</c>, <c>a.nwc::$DATA</c> and
+    /// <c>a.nwc:b.nwc:$DATA</c> read as <c>a.nwc</c> and the stream <c>b.nwc</c>; a verbatim path keeps its spelling.</summary>
+    internal static string ModelName(string path)
+    {
+        if (!OperatingSystem.IsWindows()) return path;
+        string name = path.StartsWith(@"\\?\", StringComparison.Ordinal) || path.StartsWith(@"\\.\", StringComparison.Ordinal)
+            ? path
+            : Path.GetFullPath(path);
+        if (name.EndsWith(":$DATA", StringComparison.OrdinalIgnoreCase)) name = name[..^6];
+        return name.EndsWith(':') ? name[..^1] : name;
+    }
 
     // Native files Navisworks reads and caches as .nwc. A reference with another extension, such as a texture,
     // is never read through a cache.
@@ -580,6 +597,8 @@ public sealed partial class NwcAssembly
                 if (!_loadedAs.TryGetValue(key.ToUpperInvariant(), out var loaded) || loaded.Spelling == key ||
                     id is null || loaded.Identity is null || loaded.Identity == id)
                     return key;
+                // A file already loaded by another name keeps the key it was loaded under
+                if (_keysByIdentity.TryGetValue(id.Value, out string? other)) return other;
                 return key + "\0" + id.Value.Device + ":" + id.Value.File + ":" + id.Value.Stream;
             }
 
@@ -725,9 +744,9 @@ public sealed partial class NwcAssembly
 
             if (rejected is { } mismatch)
             {
-                // The source a cache records may lie in the folder the variable names: only its file name, which is all
-                // the check compares, is reported then
-                MismatchedCaches.Add((stated, expanded ? ShownCache(mismatch.Cache) : mismatch.Cache, expanded ? FileNameOf(mismatch.Source) : mismatch.Source));
+                // The source a cache records may be spelled with the variable's value, in its folder or its name, so it
+                // is not reported then
+                MismatchedCaches.Add((stated, expanded ? ShownCache(mismatch.Cache) : mismatch.Cache, expanded ? "" : mismatch.Source));
                 Skipped.Add(stated);
             }
             else
