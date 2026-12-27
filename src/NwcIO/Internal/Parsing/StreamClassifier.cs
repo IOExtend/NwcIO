@@ -113,27 +113,96 @@ internal static class StreamClassifier
                 position += length;
             }
 
+            // No record reaches the stream: the walk ends here, and so does the next one for a later stream
+            (_cursorRecord, _cursorPosition) = (records, position);
             return false;
         }
     }
 
-    // The bytes of a set stream the set reader takes: a framed stream's header and declared XML, or the whole stream but
-    // the epilogue after its document, the white space, comments and processing instructions that may follow it
+    // The bytes of a set stream the set reader takes: a framed stream's header and declared XML, or the whole stream up to
+    // the end of its root element, without the white space, comments and processing instructions that may follow it
     private static long SetDataLength(byte[] data)
     {
         if (data.Length >= 16 && ReadInt32(data, 0) == 100 && ReadInt32(data, 4) == 105 &&
             ReadInt32(data, 12) is > 0 and int xmlLength && xmlLength <= data.Length - 16)
             return 16 + xmlLength;
-        var text = data.AsSpan();
-        while (true)
+        return RootElementEnd(data) ?? data.Length;
+    }
+
+    /// <summary>Where the root element of an XML document ends, found by its markup from the start: comments,
+    /// processing instructions, CDATA sections, a document type declaration and quoted attribute values are passed over
+    /// whole, so markup inside them is never taken for a tag. Null when the bytes do not read that way.</summary>
+    internal static int? RootElementEnd(ReadOnlySpan<byte> xml)
+    {
+        int depth = 0, i = 0;
+        while (i < xml.Length)
         {
-            text = text.TrimEnd(" \t\r\n"u8);
-            // A comment holds no "--", and a processing instruction no "?>", so each starts at the last opener before its end
-            int start = text.EndsWith("-->"u8) ? text[..^3].LastIndexOf("<!--"u8)
-                : text.EndsWith("?>"u8) ? text[..^2].LastIndexOf("<?"u8) : -1;
-            if (start < 0) return text.Length;
-            text = text[..start];
+            int open = xml[i..].IndexOf((byte)'<');
+            if (open < 0) return null;
+            i += open;
+            var rest = xml[i..];
+            int end;
+            if (rest.StartsWith("<!--"u8)) end = Skip(rest, "-->"u8, 4);
+            else if (rest.StartsWith("<![CDATA["u8)) end = Skip(rest, "]]>"u8, 9);
+            else if (rest.StartsWith("<?"u8)) end = Skip(rest, "?>"u8, 2);
+            else if (rest.StartsWith("<!"u8)) end = DeclarationEnd(rest);
+            else
+            {
+                end = TagEnd(rest);
+                if (end < 0) return null;
+                bool closing = rest.Length > 1 && rest[1] == (byte)'/';
+                bool empty = !closing && rest[end - 2] == (byte)'/';
+                if (closing) depth--;
+                else if (!empty) depth++;
+                if (depth < 0) return null;
+                if (depth == 0) return i + end;
+            }
+
+            if (end < 0) return null;
+            i += end;
         }
+
+        return null;
+    }
+
+    // The length of markup up to and with its terminator, searched for after its opener; -1 when it does not end
+    private static int Skip(ReadOnlySpan<byte> markup, ReadOnlySpan<byte> terminator, int opener)
+    {
+        int at = markup[opener..].IndexOf(terminator);
+        return at < 0 ? -1 : opener + at + terminator.Length;
+    }
+
+    // The length of a tag up to its '>', outside quoted attribute values
+    private static int TagEnd(ReadOnlySpan<byte> tag)
+    {
+        byte quote = 0;
+        for (int j = 1; j < tag.Length; j++)
+        {
+            byte b = tag[j];
+            if (quote != 0) { if (b == quote) quote = 0; }
+            else if (b is (byte)'"' or (byte)'\'') quote = b;
+            else if (b == (byte)'>') return j + 1;
+        }
+
+        return -1;
+    }
+
+    // The length of a declaration such as a document type, with an internal subset in brackets and quoted literals
+    private static int DeclarationEnd(ReadOnlySpan<byte> declaration)
+    {
+        byte quote = 0;
+        int brackets = 0;
+        for (int j = 2; j < declaration.Length; j++)
+        {
+            byte b = declaration[j];
+            if (quote != 0) { if (b == quote) quote = 0; }
+            else if (b is (byte)'"' or (byte)'\'') quote = b;
+            else if (b == (byte)'[') brackets++;
+            else if (b == (byte)']') brackets--;
+            else if (b == (byte)'>' && brackets <= 0) return j + 1;
+        }
+
+        return -1;
     }
 
     // Whether the record at this offset of the chunks opens like the geometry records the mesh reader decodes; each

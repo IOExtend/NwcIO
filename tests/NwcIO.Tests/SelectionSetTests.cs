@@ -1,5 +1,6 @@
 using System.Text;
 using NwcIO.Internal.Container;
+using NwcIO.Internal.Parsing;
 using NwcIO.Model;
 using NwcIO.Model.Sets;
 using Xunit;
@@ -260,10 +261,22 @@ public class SelectionSetTests
     }
 
     [Theory]
+    [InlineData("<a/>", 4)]
+    [InlineData("<?xml version=\"1.0\"?><!DOCTYPE a [<!ENTITY e \"]>\">]><a b=\">\"><![CDATA[</a>]]><!--</a>--><?p </a>?></a><!--x-->", 102)]
+    [InlineData("<a><b/><c></c></a> <?pi <?nested?>", 18)]
+    [InlineData("<a><b></a>", null)]
+    [InlineData("<a", null)]
+    public void RootElementEnd_FindsTheEndOfTheRootByItsMarkup(string xml, int? end)
+    {
+        Assert.Equal(end, StreamClassifier.RootElementEnd(Encoding.UTF8.GetBytes(xml)));
+    }
+
+    [Theory]
     [InlineData("    ")]
     [InlineData("<!--x-->")]
     [InlineData("<?pi x?>")]
     [InlineData(" <!-- a - b --> <?b?>\n")]
+    [InlineData("<?pi literal <?nested?>")]
     public async Task Open_WarnsForBareSetXmlInsideARecordWhenAnEpilogueFollowsTheRecord(string epilogue)
     {
         // White space, a comment or a processing instruction after the record, in the tail chunk but not in its catalog
