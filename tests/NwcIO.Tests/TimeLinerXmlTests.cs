@@ -68,6 +68,57 @@ public class TimeLinerXmlTests
     }
 
     [Fact]
+    public void WideNestedXml_UsesNearlyTheSameAllocationAsFlatXml()
+    {
+        const int count = 20_000;
+        var flat = new NwcTimeLinerSchedule("Wide");
+        var nested = TaskChain(1);
+        var parent = Assert.Single(nested.Tasks);
+        for (int i = 0; i < count; i++)
+        {
+            var leaf = new NwcTimeLinerTask($"leaf-{i}", "Leaf", DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddDays(1));
+            flat.Tasks.Add(leaf);
+            parent.Children.Add(leaf);
+        }
+
+        using var flatXml = new MemoryStream();
+        using var nestedXml = new MemoryStream();
+        NwcTimeLinerXmlSerializer.Write(flat, flatXml);
+        NwcTimeLinerXmlSerializer.Write(nested, nestedXml);
+        _ = ReadMeasured(flatXml);
+        _ = ReadMeasured(nestedXml);
+
+        var (read, nestedRead) = ReadMeasured(nestedXml);
+        var (_, flatRead) = ReadMeasured(flatXml);
+        long flatWrite = WriteMeasured(flat);
+        long nestedWrite = WriteMeasured(nested);
+
+        var children = Assert.Single(read.Tasks).Children;
+        Assert.Equal(count, children.Count);
+        Assert.Equal(flat.Tasks.Select(task => task.Id), children.Select(task => task.Id));
+        Assert.Empty(read.Warnings);
+        // Leave room for the extra parent and bookkeeping, not for copies of all its children.
+        const long allowance = count * 16L;
+        Assert.True(nestedRead <= flatRead + allowance && nestedWrite <= flatWrite + allowance,
+            $"Allocated bytes (flat/nested): read {flatRead}/{nestedRead}; write {flatWrite}/{nestedWrite}");
+
+        static (NwcTimeLinerSchedule Schedule, long Allocated) ReadMeasured(MemoryStream stream)
+        {
+            stream.Position = 0;
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            var schedule = NwcTimeLinerXmlSerializer.Read(stream);
+            return (schedule, GC.GetAllocatedBytesForCurrentThread() - before);
+        }
+
+        static long WriteMeasured(NwcTimeLinerSchedule schedule)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            NwcTimeLinerXmlSerializer.Write(schedule, Stream.Null);
+            return GC.GetAllocatedBytesForCurrentThread() - before;
+        }
+    }
+
+    [Fact]
     public void ReadAndWrite_HandleTasksAtTheLimitOnASmallThreadStack()
     {
         // macOS gives secondary threads 512 KB, and there 257 nested reads overflowed the stack on .NET 8; a thread of
