@@ -44,6 +44,120 @@ public class TimeLinerXmlTests
     }
 
     [Fact]
+    public void Read_DoesNotAllocateAPendingStackPerFlatTask()
+    {
+        var xml = new StringBuilder("<exchange name=\"Flat\"><tasks>");
+        for (int i = 0; i < 20_000; i++)
+        {
+            xml.Append(CultureInfo.InvariantCulture, $"<task id=\"t{i}\" name=\"t{i}\"><planned start=\"2026-01-01T00:00:00.0000000+00:00\" end=\"2026-01-02T00:00:00.0000000+00:00\" /></task>");
+        }
+        xml.Append("</tasks></exchange>");
+        byte[] bytes = Encoding.UTF8.GetBytes(xml.ToString());
+        using (var warm = new MemoryStream(bytes))
+            _ = NwcTimeLinerXmlSerializer.Read(warm);
+
+        using var stream = new MemoryStream(bytes);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var read = NwcTimeLinerXmlSerializer.Read(stream);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(20_000, read.Tasks.Count);
+        Assert.Empty(read.Warnings);
+        // A pending stack of its own for each root grew with the number of top-level tasks
+        Assert.True(allocated < 1000L * read.Tasks.Count, $"reading {read.Tasks.Count} flat tasks allocated {allocated} bytes");
+    }
+
+    [Fact]
+    public void WideNestedXml_UsesNearlyTheSameAllocationAsFlatXml()
+    {
+        const int count = 20_000;
+        var flat = new NwcTimeLinerSchedule("Wide");
+        var nested = TaskChain(1);
+        var parent = Assert.Single(nested.Tasks);
+        for (int i = 0; i < count; i++)
+        {
+            var leaf = new NwcTimeLinerTask($"leaf-{i}", "Leaf", DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddDays(1));
+            flat.Tasks.Add(leaf);
+            parent.Children.Add(leaf);
+        }
+
+        using var flatXml = new MemoryStream();
+        using var nestedXml = new MemoryStream();
+        NwcTimeLinerXmlSerializer.Write(flat, flatXml);
+        NwcTimeLinerXmlSerializer.Write(nested, nestedXml);
+        _ = ReadMeasured(flatXml);
+        _ = ReadMeasured(nestedXml);
+
+        var (read, nestedRead) = ReadMeasured(nestedXml);
+        var (_, flatRead) = ReadMeasured(flatXml);
+        long flatWrite = WriteMeasured(flat);
+        long nestedWrite = WriteMeasured(nested);
+
+        var children = Assert.Single(read.Tasks).Children;
+        Assert.Equal(count, children.Count);
+        Assert.Equal(flat.Tasks.Select(task => task.Id), children.Select(task => task.Id));
+        Assert.Empty(read.Warnings);
+        // Leave room for the extra parent and bookkeeping, not for copies of all its children.
+        const long allowance = count * 16L;
+        Assert.True(nestedRead <= flatRead + allowance && nestedWrite <= flatWrite + allowance,
+            $"Allocated bytes (flat/nested): read {flatRead}/{nestedRead}; write {flatWrite}/{nestedWrite}");
+
+        static (NwcTimeLinerSchedule Schedule, long Allocated) ReadMeasured(MemoryStream stream)
+        {
+            stream.Position = 0;
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            var schedule = NwcTimeLinerXmlSerializer.Read(stream);
+            return (schedule, GC.GetAllocatedBytesForCurrentThread() - before);
+        }
+
+        static long WriteMeasured(NwcTimeLinerSchedule schedule)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            NwcTimeLinerXmlSerializer.Write(schedule, Stream.Null);
+            return GC.GetAllocatedBytesForCurrentThread() - before;
+        }
+    }
+
+    [Fact]
+    public void ReadAndWrite_HandleTasksAtTheLimitOnASmallThreadStack()
+    {
+        // macOS gives secondary threads 512 KB, and there 257 nested reads overflowed the stack on .NET 8; a thread of
+        // 256 KB reads and writes the deepest schedule allowed
+        Exception? failure = null;
+        int depth = 0;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                using var deepest = new MemoryStream(Encoding.UTF8.GetBytes(NestedTasks(NwcTimeLinerXmlSerializer.MaxTaskDepth)));
+                var schedule = NwcTimeLinerXmlSerializer.Read(deepest);
+                for (var task = Assert.Single(schedule.Tasks); ; task = Assert.Single(task.Children))
+                {
+                    depth++;
+                    if (task.Children.Count == 0) break;
+                }
+
+                using var written = new MemoryStream();
+                NwcTimeLinerXmlSerializer.Write(schedule, written);
+                written.Position = 0;
+                Assert.Single(NwcTimeLinerXmlSerializer.Read(written).Tasks);
+                Assert.Equal(NwcTimeLinerXmlSerializer.MaxTaskDepth, schedule.FlattenTasks().Count());
+                NwcTimeLinerMsProjectXmlSerializer.Write(schedule, new MemoryStream());
+                NwcTimeLinerPrimaveraXerSerializer.Write(schedule, new MemoryStream());
+                NwcTimeLinerCsvSerializer.Write(schedule, new MemoryStream());
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+        }, maxStackSize: 256 * 1024);
+        thread.Start();
+        thread.Join();
+        Assert.Null(failure);
+        Assert.Equal(NwcTimeLinerXmlSerializer.MaxTaskDepth, depth);
+    }
+
+    [Fact]
     public void Read_RejectsTasksNestedPastTheLimitInsteadOfOverflowingTheStack()
     {
         using var deepest = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(NestedTasks(NwcTimeLinerXmlSerializer.MaxTaskDepth)));

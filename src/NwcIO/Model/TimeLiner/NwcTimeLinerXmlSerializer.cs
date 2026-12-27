@@ -54,12 +54,35 @@ public static class NwcTimeLinerXmlSerializer
         var tasksElem = new XElement("tasks");
         root.Add(tasksElem);
 
-        foreach (var task in schedule.Tasks)
+        // Keep one cursor per open task, not one entry per sibling. Attach each subtree only when complete,
+        // so adding a child does not make LINQ to XML walk all its ancestors.
+        var pending = new Stack<(List<NwcTimeLinerTask>.Enumerator Children, XElement Task, XElement Subtasks)>();
+        foreach (var top in schedule.Tasks)
         {
-            tasksElem.Add(SerializeTask(task, depth: 1, nameof(schedule)));
+            Visit(top, tasksElem);
+            while (pending.TryPop(out var level))
+            {
+                if (level.Children.MoveNext())
+                {
+                    pending.Push(level);
+                    Visit(level.Children.Current, level.Subtasks);
+                }
+                else
+                {
+                    level.Task.Add(level.Subtasks);
+                    (pending.TryPeek(out var parent) ? parent.Subtasks : tasksElem).Add(level.Task);
+                }
+            }
         }
 
         return new XDocument(new XDeclaration("1.0", "UTF-8", null), root);
+
+        void Visit(NwcTimeLinerTask task, XElement into)
+        {
+            var elem = SerializeTask(task, pending.Count + 1, nameof(schedule));
+            if (task.Children.Count == 0) into.Add(elem);
+            else pending.Push((task.Children.GetEnumerator(), elem, new XElement("tasks")));
+        }
     }
 
     private static void SaveDocument(XDocument doc, Stream stream)
@@ -68,8 +91,8 @@ public static class NwcTimeLinerXmlSerializer
         doc.Save(writer);
     }
 
-    // The reader rejects tasks deeper than MaxTaskDepth, so the writer refuses them; checking here also bounds the
-    // recursion.
+    // One task's own values, without its subtasks; the reader rejects tasks deeper than MaxTaskDepth, so the writer
+    // refuses them.
     private static XElement SerializeTask(NwcTimeLinerTask task, int depth, string paramName)
     {
         if (depth > MaxTaskDepth)
@@ -127,16 +150,6 @@ public static class NwcTimeLinerXmlSerializer
             elem.Add(nodesElem);
         }
 
-        if (task.Children.Count > 0)
-        {
-            var subtasksElem = new XElement("tasks");
-            foreach (var child in task.Children)
-            {
-                subtasksElem.Add(SerializeTask(child, depth + 1, paramName));
-            }
-            elem.Add(subtasksElem);
-        }
-
         return elem;
     }
 
@@ -177,30 +190,48 @@ public static class NwcTimeLinerXmlSerializer
         var tasksElem = root.Element("tasks") ?? (root.Name.LocalName == "tasks" ? root : null);
         if (tasksElem is not null)
         {
-            int taskIndex = 0;
-            foreach (var taskElem in tasksElem.Elements("task"))
-            {
-                schedule.Tasks.Add(ParseTask(taskElem, schedule, ref taskIndex, depth: 1));
-            }
+            ReadTasks(tasksElem, schedule);
         }
 
         return schedule;
     }
 
-    // Tasks are read recursively, and so are the trees that hold them later; past this depth a file is rejected
-    // instead of overflowing the stack, which no caller could catch.
+    // The trees that hold tasks are walked recursively later; past this depth a file is rejected instead of
+    // overflowing the stack, which no caller could catch.
     internal const int MaxTaskDepth = 256;
 
-    private static NwcTimeLinerTask ParseTask(XElement elem, NwcTimeLinerSchedule schedule, ref int taskIndex, int depth)
+    // Read in document order with one cursor per open task list. Recursion used a separate call frame at every
+    // level and overflowed the 512 KB that macOS gives a secondary thread.
+    private static void ReadTasks(XElement tasksElem, NwcTimeLinerSchedule schedule)
     {
-        if (depth > MaxTaskDepth)
+        XName taskName = "task";
+        int taskIndex = 0;
+        var pending = new Stack<(IEnumerator<XElement> Children, List<NwcTimeLinerTask> Into)>();
+        pending.Push((tasksElem.Elements(taskName).GetEnumerator(), schedule.Tasks));
+        while (pending.TryPop(out var level))
         {
-            var error = new InvalidDataException($"TimeLiner tasks nest deeper than {MaxTaskDepth} levels.");
-            error.Data[NestingTooDeep] = true;
-            throw error;
-        }
+            if (!level.Children.MoveNext()) continue;
+            pending.Push(level);
+            if (pending.Count > MaxTaskDepth)
+            {
+                var error = new InvalidDataException($"TimeLiner tasks nest deeper than {MaxTaskDepth} levels.");
+                error.Data[NestingTooDeep] = true;
+                throw error;
+            }
 
-        int index = ++taskIndex;
+            var elem = level.Children.Current;
+            var task = ReadTask(elem, schedule, ++taskIndex);
+            level.Into.Add(task);
+            if (elem.Element("tasks") is { } subtasksElem)
+            {
+                pending.Push((subtasksElem.Elements(taskName).GetEnumerator(), task.Children));
+            }
+        }
+    }
+
+    // One task's own values, without its subtasks
+    private static NwcTimeLinerTask ReadTask(XElement elem, NwcTimeLinerSchedule schedule, int index)
+    {
         string id = elem.Attribute("id")?.Value ?? string.Empty;
         if (string.IsNullOrWhiteSpace(id))
         {
@@ -302,15 +333,6 @@ public static class NwcTimeLinerXmlSerializer
                 {
                     task.AttachedNodeIds.Add(nodeId);
                 }
-            }
-        }
-
-        var subtasksElem = elem.Element("tasks");
-        if (subtasksElem is not null)
-        {
-            foreach (var childElem in subtasksElem.Elements("task"))
-            {
-                task.Children.Add(ParseTask(childElem, schedule, ref taskIndex, depth + 1));
             }
         }
 

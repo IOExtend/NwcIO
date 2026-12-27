@@ -71,20 +71,18 @@ public static class NwcTimeLinerPrimaveraXerSerializer
         var orderedTasks = new List<NwcTimeLinerTask>();
         int nextWbsId = 101;
 
-        void AssignWbs(NwcTimeLinerTask task, int parentWbsId)
+        // A task's subtasks right after it, walked with a stack of its own rather than a call per level
+        var pending = new Stack<(NwcTimeLinerTask Task, int ParentWbsId)>();
+        for (int i = schedule.Tasks.Count - 1; i >= 0; i--)
+            pending.Push((schedule.Tasks[i], 100));
+        while (pending.TryPop(out var item))
         {
-            taskWbsIds[task] = nextWbsId++;
-            parentWbsIds[task] = parentWbsId;
-            orderedTasks.Add(task);
-            foreach (var child in task.Children)
-            {
-                AssignWbs(child, taskWbsIds[task]);
-            }
-        }
-
-        foreach (var task in schedule.Tasks)
-        {
-            AssignWbs(task, 100);
+            int wbsId = nextWbsId++;
+            taskWbsIds[item.Task] = wbsId;
+            parentWbsIds[item.Task] = item.ParentWbsId;
+            orderedTasks.Add(item.Task);
+            for (int i = item.Task.Children.Count - 1; i >= 0; i--)
+                pending.Push((item.Task.Children[i], wbsId));
         }
 
         writer.WriteLine("%T\tPROJWBS");

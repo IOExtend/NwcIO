@@ -47,27 +47,28 @@ public static class NwcTimeLinerMsProjectXmlSerializer
         var tasksElem = new XElement(Ns + "Tasks");
         root.Add(tasksElem);
 
-        int uidCounter = 1;
-        SerializeTasksRecursive(tasksElem, schedule.Tasks, outlineLevel: 1, prefix: "", ref uidCounter);
+        // Tasks in outline order, a task's subtasks right after it, walked with one stack for the whole schedule: a
+        // method per level put a frame of its own on the stack for each one
+        int uid = 1;
+        var pending = new Stack<(NwcTimeLinerTask Task, int OutlineLevel, string OutlineNumber)>();
+        for (int i = schedule.Tasks.Count - 1; i >= 0; i--)
+            pending.Push((schedule.Tasks[i], 1, $"{i + 1}"));
+        while (pending.TryPop(out var item))
+        {
+            tasksElem.Add(SerializeTask(item.Task, uid++, item.OutlineLevel, item.OutlineNumber));
+            for (int i = item.Task.Children.Count - 1; i >= 0; i--)
+                pending.Push((item.Task.Children[i], item.OutlineLevel + 1, $"{item.OutlineNumber}.{i + 1}"));
+        }
 
         var doc = new XDocument(new XDeclaration("1.0", "UTF-8", "yes"), root);
         using var writer = new StreamWriter(stream, Encoding.UTF8, bufferSize: 4096, leaveOpen: true);
         doc.Save(writer);
     }
 
-    private static void SerializeTasksRecursive(
-        XElement tasksContainer,
-        List<NwcTimeLinerTask> tasks,
-        int outlineLevel,
-        string prefix,
-        ref int uidCounter)
+    // One task's own element, without its subtasks
+    private static XElement SerializeTask(NwcTimeLinerTask task, int uid, int outlineLevel, string outlineNum)
     {
-        for (int i = 0; i < tasks.Count; i++)
         {
-            var task = tasks[i];
-            int uid = uidCounter++;
-            string outlineNum = string.IsNullOrEmpty(prefix) ? $"{i + 1}" : $"{prefix}.{i + 1}";
-
             var taskElem = new XElement(Ns + "Task",
                 new XElement(Ns + "UID", uid),
                 new XElement(Ns + "ID", uid),
@@ -118,12 +119,7 @@ public static class NwcTimeLinerMsProjectXmlSerializer
                 taskElem.Add(new XElement(Ns + "Notes", notesBuilder.ToString()));
             }
 
-            tasksContainer.Add(taskElem);
-
-            if (task.Children.Count > 0)
-            {
-                SerializeTasksRecursive(tasksContainer, task.Children, outlineLevel + 1, outlineNum, ref uidCounter);
-            }
+            return taskElem;
         }
     }
 
