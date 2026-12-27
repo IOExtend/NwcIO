@@ -1468,6 +1468,30 @@ public class CliArgumentValidationTests
                 Assert.Equal("a.nwc\n", File.ReadAllText(list));
                 Assert.False(File.Exists(Path.Join(dir, "target", "list.nwl")));
             }
+
+            // An output that is a link to "link/../list.nwl": the system reaches target/list.nwl through it, but a writer
+            // that writes into the file writes the list, so it is refused with and without a file at target/list.nwl
+            string other = Path.Join(dir, "target", "list.nwl");
+            foreach (bool otherExists in new[] { false, true })
+            {
+                if (otherExists) File.WriteAllText(other, "other\n");
+                foreach (string name in new[] { "out.nwc", "out.glb" })
+                {
+                    string output = Path.Join(dir, name);
+                    File.CreateSymbolicLink(output, Path.Join("link", "..", "list.nwl"));
+                    foreach (string[] args in new[] { new[] { list, output }, [list, "-", "--glb", output] })
+                    {
+                        var (exit, _, err) = Run(args);
+                        Assert.Equal(1, exit);
+                        Assert.Contains("would replace it", err, StringComparison.Ordinal);
+                        Assert.Equal("a.nwc\n", File.ReadAllText(list));
+                    }
+
+                    File.Delete(output);
+                }
+
+                Assert.Equal(otherExists, File.Exists(other));
+            }
         }
         finally
         {

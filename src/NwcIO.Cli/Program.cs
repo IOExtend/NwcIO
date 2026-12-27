@@ -1943,6 +1943,11 @@ internal static class Program
     /// canonical path where it does not.</summary>
     internal static bool WouldReplace(string input, string inputFull, string destination, bool entry, StringComparison pathComparison)
     {
+        // A writer that writes into the file follows a link at the destination to its final target with any ".." in it
+        // folded as spelled, which can be another file than the one the system reaches through the link
+        if (!entry && WriterTarget(destination) is { } written &&
+            (string.Equals(CanonicalPath(written), inputFull, pathComparison) || IsSameFile(input, written)))
+            return true;
         if (!File.Exists(destination) && !Directory.Exists(destination)) return false;
         bool identified = FileIdentity(input) is not null && FileIdentity(destination) is not null;
         if (!entry)
@@ -1962,6 +1967,21 @@ internal static class Program
         // Where the entry read cannot be identified, compared by its path and by the file
         return string.Equals(read, named, pathComparison) || string.Equals(CanonicalPath(destination), inputFull, pathComparison) ||
             (identified && IsSameFile(input, destination));
+    }
+
+    /// <summary>Where a writer that writes into the file puts a destination that is a symbolic link: its final target as
+    /// <see cref="FileSystemInfo.ResolveLinkTarget"/> spells it; null for a destination that is not a link.</summary>
+    private static string? WriterTarget(string destination)
+    {
+        try
+        {
+            var info = new FileInfo(Path.GetFullPath(destination));
+            return info.LinkTarget is null ? null : info.ResolveLinkTarget(returnFinalTarget: true)?.FullName;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
     }
 
     /// <summary>The directory entries a path goes through to the file it reads: the path itself, each symbolic link it
