@@ -1446,6 +1446,36 @@ public class CliArgumentValidationTests
         }
     }
     [Fact]
+    public void NwlInput_RefusesAnOutputThatIsTheListSpelledThroughALinkAndDotDot()
+    {
+        // .NET folds "link/.." as it is spelled before it opens a path, so "link/../list.nwl" is the list beside the link,
+        // whatever folder the link leads to
+        if (OperatingSystem.IsWindows()) return;
+        string dir = Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Join(dir, "target", "child"));
+        try
+        {
+            WriteModel(Path.Join(dir, "a.nwc"));
+            string list = Path.Join(dir, "list.nwl");
+            File.WriteAllText(list, "a.nwc\n");
+            Directory.CreateSymbolicLink(Path.Join(dir, "link"), Path.Join("target", "child"));
+            string spelled = Path.Join(dir, "link", "..", "list.nwl");
+
+            foreach (string[] args in new[] { new[] { list, spelled }, [list, "-", "--nwc", spelled], [spelled, list] })
+            {
+                var (exit, _, _) = Run(args);
+                Assert.Equal(1, exit);
+                Assert.Equal("a.nwc\n", File.ReadAllText(list));
+                Assert.False(File.Exists(Path.Join(dir, "target", "list.nwl")));
+            }
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
     public void WithoutStream_NamesTheEntryThatHoldsANamedStream()
     {
         Assert.Equal("host.json", NwcIO.Internal.IO.FileSystemEntry.WithoutStream("host.json:list.nwl"));

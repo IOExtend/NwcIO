@@ -527,6 +527,31 @@ public class AssemblyTests
         }
     }
 
+    [Fact]
+    public void OpenNwl_LoadsAnEntrySpelledThroughALinkAndDotDotAsTheFileThatIsRead()
+    {
+        // "link/../model.nwc" opens the model beside the link, as .NET folds it, not the one beside the link's target
+        if (OperatingSystem.IsWindows()) return;
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-dotdot-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Join(dir, "target", "child"));
+        try
+        {
+            CreateComponentModel("A.rvt", 1, offsetX: 0).Save(Path.Join(dir, "model.nwc"));
+            CreateComponentModel("B.rvt", 2, offsetX: 100).Save(Path.Join(dir, "target", "model.nwc"));
+            Directory.CreateSymbolicLink(Path.Join(dir, "link"), Path.Join("target", "child"));
+            string nwl = Path.Join(dir, "list.nwl");
+            File.WriteAllText(nwl, "target/model.nwc\nlink/../model.nwc\n");
+
+            var assembly = NwcAssembly.OpenNwl(nwl);
+            Assert.Equal([2, 1], assembly.Models.Select(model => model.Meshes.Single().Id));
+            Assert.Empty(assembly.SkippedXRefs);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData("model.rvt", false)]
     [InlineData("model.nwc", false)]

@@ -1900,9 +1900,9 @@ internal static class Program
     /// and the volume's own name compare equal too. A distinct hard link stays a distinct entry.</summary>
     internal static string CanonicalPath(string path, int depth = 0)
     {
-        // On Linux and macOS ".." leaves the folder a link led to, so a path is resolved one name at a time and not folded
-        // as it is spelled first
-        if (!OperatingSystem.IsWindows()) return Resolved(path, leaf: true, depth);
+        // .NET folds a ".." in a path as it is spelled before it reads or writes, so the path is folded first; on Linux and
+        // macOS a ".." in a link's target then leaves the folder the link led to, so it is resolved one name at a time
+        if (!OperatingSystem.IsWindows()) return Resolved(Path.GetFullPath(path), leaf: true, depth);
         string full = Path.GetFullPath(path);
         if (OperatingSystem.IsWindows()) full = WithoutDevicePrefix(full);
 
@@ -1985,17 +1985,18 @@ internal static class Program
 
             if (target is null) break;
             // A relative target is read from the folder the link is in
-            current = EntryPath(Path.IsPathRooted(target) ? target : Path.Join(Path.GetDirectoryName(current), target));
+            current = EntryPath(Path.IsPathRooted(target) ? target : Path.Join(Path.GetDirectoryName(current), target), linkTarget: true);
         }
 
         return entries;
     }
 
     /// <summary>A directory entry spelled by its resolved folder and its own name, so a link to a folder on the way is
-    /// followed but the entry itself is not.</summary>
-    internal static string EntryPath(string path)
+    /// followed but the entry itself is not. A path as it is spelled has its ".." folded first, as .NET does before it
+    /// opens it; a link's <paramref name="linkTarget"/> is read as the system reads it, a link at a time.</summary>
+    internal static string EntryPath(string path, bool linkTarget = false)
     {
-        if (!OperatingSystem.IsWindows()) return Resolved(path, leaf: false, 0);
+        if (!OperatingSystem.IsWindows()) return Resolved(linkTarget ? path : Path.GetFullPath(path), leaf: false, 0);
         string full = Path.GetFullPath(path);
         string? folder = Path.GetDirectoryName(full);
         return folder is null ? CanonicalPath(full) : Path.Join(CanonicalPath(folder), Path.GetFileName(full));

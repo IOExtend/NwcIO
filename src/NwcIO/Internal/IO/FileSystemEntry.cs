@@ -26,6 +26,8 @@ internal static class FileSystemEntry
     {
         try
         {
+            // The path as .NET opens it, with its ".." folded as spelled, so the identity is that of the file that is read
+            path = Path.GetFullPath(path);
             if (!File.Exists(path) && !Directory.Exists(path)) return null;
             if (OperatingSystem.IsWindows())
             {
@@ -57,7 +59,7 @@ internal static class FileSystemEntry
                 return (BitConverter.ToUInt32(buffer, 0), BitConverter.ToUInt64(buffer, 8), BitConverter.ToUInt16(buffer, 6));
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DllNotFoundException or EntryPointNotFoundException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DllNotFoundException or EntryPointNotFoundException or ArgumentException or NotSupportedException)
         {
             // A file that cannot be opened, or a platform without the call, gives no identity to compare
             return null;
