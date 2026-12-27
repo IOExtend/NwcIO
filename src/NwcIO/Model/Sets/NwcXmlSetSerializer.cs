@@ -52,22 +52,26 @@ public static class NwcXmlSetSerializer
 
         // Serialize each item before the next is requested: a single-pass source may reuse one item. The folder depth
         // is checked as the tree is built, before the stream or a file is touched. A folder's contents are written
-        // with a stack of their own, since a call per level put a frame on the stack for each one. It holds one cursor
-        // per open folder, so each child's subtree is finished before the next child is looked at.
+        // with one cursor per open folder. Finish each subtree before visiting its next sibling, and keep it
+        // detached until then so adding a child does not make LINQ to XML walk all its ancestors.
         var pending = new Stack<(List<NwcSetItem>.Enumerator Children, XElement Element)>();
         foreach (var item in sets)
         {
             var elem = SerializeItem(item, depth: 1, nameof(sets));
-            selectionsets.Add(elem);
             if (item is NwcSelectionSetFolder top) pending.Push((top.Children.GetEnumerator(), elem));
+            else selectionsets.Add(elem);
             while (pending.TryPop(out var level))
             {
-                if (!level.Children.MoveNext()) continue;
+                if (!level.Children.MoveNext())
+                {
+                    (pending.TryPeek(out var parent) ? parent.Element : selectionsets).Add(level.Element);
+                    continue;
+                }
                 pending.Push(level);
                 var child = level.Children.Current;
                 var childElem = SerializeItem(child, pending.Count + 1, nameof(sets));
-                level.Element.Add(childElem);
                 if (child is NwcSelectionSetFolder folder) pending.Push((folder.Children.GetEnumerator(), childElem));
+                else level.Element.Add(childElem);
             }
         }
 
