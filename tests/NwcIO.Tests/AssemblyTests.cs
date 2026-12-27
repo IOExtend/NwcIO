@@ -1668,17 +1668,36 @@ public class AssemblyTests
         {
             CreateComponentModel("C.rvt", 3, offsetX: 0).Save(Path.Join(other, "C.nwc"));
             File.WriteAllText(Path.Join(other, "nested.nwf"), "x");
+            // Native files read through their caches: one with none, one with a cache that is no container, one whose
+            // cache was made from another file, and one whose cache is older than it
+            File.WriteAllText(Path.Join(other, "E.dwg"), "x");
+            File.WriteAllText(Path.Join(other, "F.dwg"), "x");
+            File.WriteAllText(Path.Join(other, "F.nwc"), "not a container");
+            File.WriteAllText(Path.Join(other, "G.dwg"), "x");
+            CreateComponentModel("Another.dwg", 4, offsetX: 100).Save(Path.Join(other, "G.nwc"));
+            CreateComponentModel("H.dwg", 5, offsetX: 200, sourceTimestampUtc: new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc)).Save(Path.Join(other, "H.nwc"));
+            File.WriteAllText(Path.Join(other, "H.dwg"), "x");
             string nwl = Path.Join(dir, "project.nwl");
-            File.WriteAllText(nwl, string.Join("\n", $"%{variable}%/C.nwc", $"%{variable}%/missing.nwc", $"%{variable}%/nested.nwf"));
+            string[] entries = ["C.nwc", "missing.nwc", "nested.nwf", "E.dwg", "F.dwg", "G.dwg", "H.dwg"];
+            File.WriteAllText(nwl, string.Join("\n", entries.Select(name => $"%{variable}%/{name}")));
 
             var assembly = asynchronous ? await NwcAssembly.OpenNwlAsync(nwl) : NwcAssembly.OpenNwl(nwl);
 
-            // The variable still finds the model, while every report keeps the entry as written
-            Assert.Equal([Path.Join(other, "C.nwc")], assembly.Models.Select(model => model.GetLoadedPath()));
+            // The variable still finds the models, while every report keeps the entry as written
+            Assert.Equal([Path.Join(other, "C.nwc"), Path.Join(other, "H.nwc")], assembly.Models.Select(model => model.GetLoadedPath()));
             Assert.Equal($"%{variable}%/missing.nwc", Assert.Single(assembly.UnresolvedXRefs).EffectivePath);
-            Assert.Equal($"%{variable}%/nested.nwf", Assert.Single(assembly.SkippedXRefs).EffectivePath);
-            Assert.NotEmpty(assembly.Diagnostics);
+            Assert.Contains($"%{variable}%/nested.nwf", assembly.SkippedXRefs.Select(x => x.EffectivePath));
+            string[] codes = ["NwfCacheMissing", "NwfCacheUnreadable", "NwfCacheSourceMismatch", "NwfCacheOlderThanSource"];
+            foreach (string code in codes)
+                Assert.Contains(assembly.Diagnostics, d => d.Code == code && d.Message.Contains($"%{variable}%", StringComparison.Ordinal));
             Assert.All(assembly.Diagnostics, d => Assert.DoesNotContain(other, d.Message, StringComparison.Ordinal));
+
+            // A list whose every entry fails says why for each, by the entry as written too
+            string failing = Path.Join(dir, "failing.nwl");
+            File.WriteAllText(failing, string.Join("\n", $"%{variable}%/E.dwg", $"%{variable}%/F.dwg", $"%{variable}%/G.dwg"));
+            var error = await Assert.ThrowsAsync<FileNotFoundException>(async () => _ = asynchronous ? await NwcAssembly.OpenNwlAsync(failing) : NwcAssembly.OpenNwl(failing));
+            Assert.Contains($"%{variable}%", error.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain(other, error.Message, StringComparison.Ordinal);
         }
         finally
         {

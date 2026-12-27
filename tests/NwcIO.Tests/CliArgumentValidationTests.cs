@@ -1299,6 +1299,55 @@ public class CliArgumentValidationTests
     }
 
     [Fact]
+    public void WithoutStream_NamesTheEntryThatHoldsANamedStream()
+    {
+        Assert.Equal("host.json", NwcIO.Internal.IO.FileSystemEntry.WithoutStream("host.json:list.nwl"));
+        Assert.Equal("host.json", NwcIO.Internal.IO.FileSystemEntry.WithoutStream("host.json::$DATA"));
+        Assert.Equal("a.nwl", NwcIO.Internal.IO.FileSystemEntry.WithoutStream("a.nwl"));
+    }
+
+    [Fact]
+    public void NwlInput_RefusesAJsonOutputThatIsTheFileHoldingTheListInANamedStream()
+    {
+        // Replacing the entry of the file that holds the list in one of its streams would lose the list at its path, even
+        // with another hard link to that file; a JSON output at the other link is written and leaves the list as it is
+        if (!OperatingSystem.IsWindows()) return;
+        string dir = Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            WriteModel(Path.Join(dir, "a.nwc"));
+            string host = Path.Join(dir, "host.json");
+            File.WriteAllText(host, "{}");
+            string list = host + ":list.nwl";
+            try
+            {
+                File.WriteAllText(list, "a.nwc\n");
+            }
+            catch (Exception ex) when (ex is IOException or NotSupportedException or UnauthorizedAccessException)
+            {
+                return; // this file system has no named streams
+            }
+
+            string other = Path.Join(dir, "other.json");
+            if (!TryHardLink(host, other)) return;
+
+            var (exit, _, err) = Run([list, host]);
+            Assert.Equal(1, exit);
+            Assert.Contains("would replace it", err, StringComparison.Ordinal);
+            Assert.Equal("a.nwc\n", File.ReadAllText(list));
+
+            var (ok, okOut, okErr) = Run([list, other]);
+            Assert.True(ok == 0, okOut + okErr);
+            Assert.Equal("a.nwc\n", File.ReadAllText(list));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
     public void Identity_IsNoneWhereTheFileNumberNamesNoOneFile()
     {
         // A volume that gives every file the number 0, or the invalid file ID, would make every file one file

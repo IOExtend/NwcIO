@@ -84,12 +84,14 @@ internal static class FileSystemEntry
     }
 
     /// <summary>The name of the directory entry an existing path reaches, as the file system stores it: on Windows a short
-    /// 8.3 spelling reads as the long name, and a file opened through one of its hard links keeps that link's name. Elsewhere,
-    /// and where the file system does not say, the last segment of the full path.</summary>
+    /// 8.3 spelling reads as the long name, a file opened through one of its hard links keeps that link's name, and a named
+    /// stream (<c>a.json:list.nwl</c>) reads as the entry of the file that holds it. Elsewhere, and where the file system
+    /// does not say, the last segment of the full path.</summary>
     internal static string EntryName(string path)
     {
         string spelled = Path.GetFileName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)));
         if (!OperatingSystem.IsWindows()) return spelled;
+        spelled = WithoutStream(spelled);
         try
         {
             using var handle = OpenForQuery(path);
@@ -98,13 +100,17 @@ internal static class FileSystemEntry
             // FILE_NAME_NORMALIZED | VOLUME_NAME_NONE: the path within its volume, with every segment's long name
             uint length = GetFinalPathNameByHandle(handle, buffer, (uint)buffer.Length, 0x4);
             if (length == 0 || length >= buffer.Length) return spelled;
-            return Path.GetFileName(new string(buffer, 0, (int)length).TrimEnd('\\'));
+            return WithoutStream(Path.GetFileName(new string(buffer, 0, (int)length).TrimEnd('\\')));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DllNotFoundException or EntryPointNotFoundException)
         {
             return spelled;
         }
     }
+
+    /// <summary>A Windows entry name without the stream a colon names after it: a file name holds no colon, so what follows
+    /// one is the stream of the file the name before it names.</summary>
+    internal static string WithoutStream(string name) => name.IndexOf(':') is var colon and >= 0 ? name[..colon] : name;
 
     // Opened for no access and with backup semantics, so a folder opens too, and anyone may have the file open; by its
     // full path, in the extended form when it is long, as .NET opens a file, so a long path opens without long path support

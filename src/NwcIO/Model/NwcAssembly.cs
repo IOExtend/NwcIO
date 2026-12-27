@@ -591,6 +591,16 @@ public sealed partial class NwcAssembly
         {
             // A list entry is looked up with its environment variables expanded, and reported as the list states it
             NwcXRef xref = StatedPathsOnly ? stated with { OriginalPath = Environment.ExpandEnvironmentVariables(stated.OriginalPath) } : stated;
+            // A list entry's one place is its stated path, so where a variable was expanded, a path reported for it, the
+            // cache beside it or the file itself, is spelled from the entry as written and never carries the value
+            bool expanded = !ReferenceEquals(xref, stated) && xref.OriginalPath != stated.OriginalPath;
+            string ShownCache(string cache) => expanded ? CachePath(stated.EffectivePath) : Path.GetFullPath(cache);
+            string ShownSource(string candidate) => expanded ? stated.EffectivePath : candidate;
+            string ShownReason(string reason, string cache, string candidate) => !expanded ? reason : reason
+                .Replace(Path.GetFullPath(cache), ShownCache(cache), StringComparison.Ordinal)
+                .Replace(cache, ShownCache(cache), StringComparison.Ordinal)
+                .Replace(Path.GetFullPath(candidate), ShownSource(candidate), StringComparison.Ordinal)
+                .Replace(candidate, ShownSource(candidate), StringComparison.Ordinal);
             if (StatedPathsOnly && ExtensionOf(xref.EffectivePath).ToLowerInvariant() is ".nwf" or ".nwl")
             {
                 Skipped.Add(stated);
@@ -631,7 +641,7 @@ public sealed partial class NwcAssembly
                     // A native file with no cache beside it is skipped for that reason, not for its extension
                     if (MarkSkipped(candidate))
                     {
-                        MissingCaches.Add((stated, Path.GetFullPath(cache)));
+                        MissingCaches.Add((stated, ShownCache(cache)));
                         Skipped.Add(stated);
                     }
 
@@ -643,8 +653,7 @@ public sealed partial class NwcAssembly
                 {
                     // Passed over, but not unnoticed: the caller sees which file stood in the way and why, by its full path
                     // and once per cache path for each link, even when two of the places the link may point to name it
-                    string fullCache = Path.GetFullPath(cache);
-                    if (reportedUnreadable.Add(Key(cache))) UnreadableCaches.Add((stated, fullCache, reason!));
+                    if (reportedUnreadable.Add(Key(cache))) UnreadableCaches.Add((stated, ShownCache(cache), ShownReason(reason!, cache, candidate)));
                     // A file that is no container at all is no cache: the lookup goes on, unless a native file pins it
                     if (!native) continue;
                     if (MarkSkipped(candidate)) Skipped.Add(stated);
@@ -672,7 +681,7 @@ public sealed partial class NwcAssembly
                     bool stale = recorded.TimestampUtc is { } recordedTime
                         ? sourceTime.AddTicks(-(sourceTime.Ticks % TimeSpan.TicksPerSecond)) > recordedTime
                         : sourceTime > recorded.FileTimeUtc;
-                    if (stale) StaleCaches.Add((stated, cache, candidate));
+                    if (stale) StaleCaches.Add((stated, expanded ? ShownCache(cache) : cache, ShownSource(candidate)));
                 }
 
                 return;
@@ -680,7 +689,7 @@ public sealed partial class NwcAssembly
 
             if (rejected is { } mismatch)
             {
-                MismatchedCaches.Add((stated, mismatch.Cache, mismatch.Source));
+                MismatchedCaches.Add((stated, expanded ? ShownCache(mismatch.Cache) : mismatch.Cache, mismatch.Source));
                 Skipped.Add(stated);
             }
             else
