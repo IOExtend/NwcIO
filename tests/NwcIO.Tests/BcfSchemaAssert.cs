@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Xml;
+using System.Xml.Linq;
 using System.Xml.Schema;
 using Xunit;
 
@@ -19,7 +20,10 @@ internal static class BcfSchemaAssert
             schemas.Add(null, schemaReader);
             schemas.Compile();
 
-            var entries = archive.Entries.Where(e => e.Name == entryName).ToList();
+            // The version file belongs at the archive root; markup and viewpoints in the topic folders
+            var entries = entryName == "bcf.version"
+                ? archive.Entries.Where(e => e.FullName == entryName).ToList()
+                : archive.Entries.Where(e => e.Name == entryName && e.FullName != entryName).ToList();
             Assert.Equal(entryName == "bcf.version" ? 1 : topicCount, entries.Count);
             foreach (var entry in entries)
             {
@@ -39,5 +43,12 @@ internal static class BcfSchemaAssert
         }
 
         Assert.True(errors.Count == 0, string.Join(Environment.NewLine, errors));
+
+        // version.xsd accepts an empty Version, so check the values too
+        using var versionStream = archive.GetEntry("bcf.version")!.Open();
+        var version = XDocument.Load(versionStream).Root!;
+        Assert.Equal("Version", version.Name.LocalName);
+        Assert.Equal("2.1", (string?)version.Attribute("VersionId"));
+        Assert.Equal("2.1", Assert.Single(version.Elements(), e => e.Name.LocalName == "DetailedVersion").Value);
     }
 }
