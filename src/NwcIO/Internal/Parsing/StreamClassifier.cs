@@ -187,7 +187,8 @@ internal static class StreamClassifier
         return -1;
     }
 
-    // The length of a declaration such as a document type, with an internal subset in brackets and quoted literals
+    // The length of a declaration such as a document type, with an internal subset in brackets; its quoted literals,
+    // comments and processing instructions are passed over whole
     private static int DeclarationEnd(ReadOnlySpan<byte> declaration)
     {
         byte quote = 0;
@@ -197,6 +198,13 @@ internal static class StreamClassifier
             byte b = declaration[j];
             if (quote != 0) { if (b == quote) quote = 0; }
             else if (b is (byte)'"' or (byte)'\'') quote = b;
+            else if (declaration[j..].StartsWith("<!--"u8) || declaration[j..].StartsWith("<?"u8))
+            {
+                var markup = declaration[j..];
+                int length = markup[1] == (byte)'!' ? Skip(markup, "-->"u8, 4) : Skip(markup, "?>"u8, 2);
+                if (length < 0) return -1;
+                j += length - 1;
+            }
             else if (b == (byte)'[') brackets++;
             else if (b == (byte)']') brackets--;
             else if (b == (byte)'>' && brackets <= 0) return j + 1;

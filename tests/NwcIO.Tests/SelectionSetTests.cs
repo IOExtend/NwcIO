@@ -262,6 +262,7 @@ public class SelectionSetTests
 
     [Theory]
     [InlineData("<a/>", 4)]
+    [InlineData("<!DOCTYPE a [<!-- don't ]> --><?p \"?>]><a/><!--x-->", 43)]
     [InlineData("<?xml version=\"1.0\"?><!DOCTYPE a [<!ENTITY e \"]>\">]><a b=\">\"><![CDATA[</a>]]><!--</a>--><?p </a>?></a><!--x-->", 102)]
     [InlineData("<a><b/><c></c></a> <?pi <?nested?>", 18)]
     [InlineData("<a><b></a>", null)]
