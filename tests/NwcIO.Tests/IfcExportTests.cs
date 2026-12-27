@@ -856,6 +856,9 @@ public class IfcExportTests
     [InlineData(true, NwcIfcSchemaVersion.Ifc4, "Duct B", "IFCDUCTSEGMENT", "IFCDUCTSEGMENTTYPE")]
     [InlineData(false, NwcIfcSchemaVersion.Ifc4, "Roof C", "IFCROOF", "IFCROOFTYPE")]
     [InlineData(true, NwcIfcSchemaVersion.Ifc4, "Roof C", "IFCROOF", "IFCROOFTYPE")]
+    [InlineData(false, NwcIfcSchemaVersion.Ifc2x3, "Stair D", "IFCSTAIR", "IFCBUILDINGELEMENTPROXYTYPE")]
+    [InlineData(false, NwcIfcSchemaVersion.Ifc4, "Stair D", "IFCSTAIR", "IFCSTAIRTYPE")]
+    [InlineData(true, NwcIfcSchemaVersion.Ifc4, "Stair D", "IFCSTAIR", "IFCSTAIRTYPE")]
     public void SaveIfc_ClassifiedProducts_UseSchemaCompatibleEntities(
         bool assembly, NwcIfcSchemaVersion schema, string meshName, string entity, string typeEntity)
     {
@@ -884,6 +887,9 @@ public class IfcExportTests
             Assert.DoesNotContain("IFCDUCTSEGMENT(", ifc);
             Assert.DoesNotContain("IFCROOFTYPE(", ifc);
         }
+
+        // A stair flight type types a flight, never a whole stair
+        Assert.DoesNotContain("IFCSTAIRFLIGHTTYPE(", ifc);
     }
 
     [Fact]
@@ -1298,7 +1304,6 @@ public class IfcExportTests
         ["IFCCOLUMNTYPE"] = 10,
         ["IFCBEAMTYPE"] = 10,
         ["IFCRAILINGTYPE"] = 10,
-        ["IFCSTAIRFLIGHTTYPE"] = 10,
         ["IFCPIPESEGMENTTYPE"] = 10,
         ["IFCDUCTSEGMENTTYPE"] = 10,
         ["IFCBUILDINGELEMENTPROXYTYPE"] = 10,
@@ -1373,7 +1378,7 @@ public class IfcExportTests
         ["IFCFOOTINGTYPE"] = 10,
         ["IFCRAILINGTYPE"] = 10,
         ["IFCROOFTYPE"] = 10,
-        ["IFCSTAIRFLIGHTTYPE"] = 10,
+        ["IFCSTAIRTYPE"] = 10,
         ["IFCPIPESEGMENTTYPE"] = 10,
         ["IFCDUCTSEGMENTTYPE"] = 10,
         ["IFCREINFORCINGBARTYPE"] = 16,
