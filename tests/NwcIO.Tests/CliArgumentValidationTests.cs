@@ -1299,6 +1299,44 @@ public class CliArgumentValidationTests
     }
 
     [Fact]
+    public void ExtendedPath_SpellsALongPathInTheExtendedForm()
+    {
+        string folder = string.Concat(Enumerable.Repeat(@"\folder-name", 25));
+        Assert.Equal(@"C:\short\a.nwl", NwcIO.Internal.IO.FileSystemEntry.ExtendedPath(@"C:\short\a.nwl"));
+        Assert.Equal(@"\\?\C:" + folder + @"\a.nwl", NwcIO.Internal.IO.FileSystemEntry.ExtendedPath(@"C:" + folder + @"\a.nwl"));
+        Assert.Equal(@"\\?\UNC\server\share" + folder + @"\a.nwl", NwcIO.Internal.IO.FileSystemEntry.ExtendedPath(@"\\server\share" + folder + @"\a.nwl"));
+        Assert.Equal(@"\\?\C:" + folder, NwcIO.Internal.IO.FileSystemEntry.ExtendedPath(@"\\?\C:" + folder));
+        Assert.Equal(@"\\.\C:" + folder, NwcIO.Internal.IO.FileSystemEntry.ExtendedPath(@"\\.\C:" + folder));
+    }
+
+    [Fact]
+    public void NwlInput_RefusesAnOutputThatIsAHardLinkToAListWithALongPath()
+    {
+        string dir = Path.GetFullPath(Path.Join(Path.GetTempPath(), "cli-long-" + Guid.NewGuid().ToString("N"), string.Concat(Enumerable.Repeat("folder-name/", 25))));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            WriteModel(Path.Join(dir, "a.nwc"));
+            string list = Path.Join(dir, "fed.nwl");
+            File.WriteAllText(list, "a.nwc\n");
+            Assert.True(list.Length > 300);
+            Assert.NotNull(NwcIO.Cli.Program.FileIdentity(list));
+            byte[] before = File.ReadAllBytes(list);
+            string link = Path.Join(dir, "link.nwf.xml");
+            if (!TryHardLink(list, link)) return;
+
+            var (exit, _, err) = Run([list, Path.Join(dir, "out.glb"), "--nwf-xml", link]);
+            Assert.Equal(1, exit);
+            Assert.Contains("would replace it", err, StringComparison.Ordinal);
+            Assert.Equal(before, File.ReadAllBytes(list));
+        }
+        finally
+        {
+            Directory.Delete(Path.Join(Path.GetTempPath(), Path.GetRelativePath(Path.GetTempPath(), dir).Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)[0]), true);
+        }
+    }
+
+    [Fact]
     public void IsSameEntry_TellsTheSameEntryFromAnotherLinkToTheFile()
     {
         string dir = Path.Join(Path.GetTempPath(), "cli-entry-" + Guid.NewGuid().ToString("N"));

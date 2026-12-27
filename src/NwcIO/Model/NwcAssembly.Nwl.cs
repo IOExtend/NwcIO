@@ -82,9 +82,9 @@ public sealed partial class NwcAssembly
         return assembly;
     }
 
-    /// <summary>The entries of a .nwl list: one per line that is not blank, trimmed, with environment variables expanded.</summary>
     private const int MaxReasonsInError = 10;
 
+    /// <summary>The entries of a .nwl list: one per line that is not blank, trimmed, with environment variables expanded.</summary>
     internal static List<NwcXRef> ParseNwl(string text)
     {
         var references = new List<NwcXRef>();

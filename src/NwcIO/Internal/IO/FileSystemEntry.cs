@@ -98,8 +98,20 @@ internal static class FileSystemEntry
         }
     }
 
-    // Opened for no access and with backup semantics, so a folder opens too, and anyone may have the file open
-    private static SafeFileHandle OpenForQuery(string path) => CreateFile(path, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+    // Opened for no access and with backup semantics, so a folder opens too, and anyone may have the file open; by its
+    // full path, in the extended form when it is long, as .NET opens a file, so a long path opens without long path support
+    private static SafeFileHandle OpenForQuery(string path) =>
+        CreateFile(ExtendedPath(Path.GetFullPath(path)), 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+
+    /// <summary>A full Windows path as the system call takes it: a path of 248 characters or more (the shortest that a
+    /// folder may not have) in the extended form, <c>\\?\</c> for a drive path and <c>\\?\UNC\</c> for a share, so it
+    /// is not cut at the old length limit; any other path, and one already in a device form, as it is.</summary>
+    internal static string ExtendedPath(string fullPath)
+    {
+        if (fullPath.Length < 248 || fullPath.StartsWith(@"\\?\", StringComparison.Ordinal) || fullPath.StartsWith(@"\\.\", StringComparison.Ordinal))
+            return fullPath;
+        return fullPath.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + fullPath[2..] : @"\\?\" + fullPath;
+    }
 
     [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
