@@ -7,10 +7,19 @@ namespace NwcIO.Internal.Parsing;
 
 internal static class SelectionSetParser
 {
-    public static IReadOnlyList<NwcSetItem> Parse(LcRawStream stream)
+    /// <summary>Reads the sets of a stream. Well-formed set XML whose folders nest past the reader's limit gives a
+    /// failure for the document to report; a stream that is no set XML gives no sets, quietly.</summary>
+    public static IReadOnlyList<NwcSetItem> Parse(LcRawStream stream, out string? failure)
     {
         ArgumentNullException.ThrowIfNull(stream);
-        var data = stream.Data;
+        return Parse(stream.Data, out failure);
+    }
+
+    /// <summary>Reads the sets of a stream's bytes, as <see cref="Parse(LcRawStream, out string?)"/> does.</summary>
+    public static IReadOnlyList<NwcSetItem> Parse(byte[] data, out string? failure)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        failure = null;
         if (data.Length < 8) return Array.Empty<NwcSetItem>();
 
         try
@@ -33,6 +42,11 @@ internal static class SelectionSetParser
             // Direct XML payload
             using var ms = new MemoryStream(data, writable: false);
             return NwcXmlSetSerializer.Read(ms);
+        }
+        catch (InvalidDataException ex) when (ex.Data.Contains(NwcXmlSetSerializer.NestingTooDeep))
+        {
+            failure = ex.Message;
+            return Array.Empty<NwcSetItem>();
         }
         catch (FormatException)
         {

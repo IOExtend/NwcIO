@@ -60,6 +60,21 @@ internal sealed record LcRawStream
     /// <summary>Inflates the first bytes of a deferred stream into a buffer of that length.</summary>
     internal Func<Memory<byte>, ValueTask>? ReadPrefix { get; init; }
 
+    /// <summary>Inflates a range of a deferred stream into a buffer of that length, reading through a fixed buffer to it.</summary>
+    internal Func<long, Memory<byte>, ValueTask>? ReadRange { get; init; }
+
+    /// <summary>The bytes of the stream from <paramref name="start"/>, at most <paramref name="length"/> of them, without
+    /// keeping the bytes before them.</summary>
+    internal async ValueTask<byte[]> GetRangeAsync(long start, int length)
+    {
+        long end = Math.Min(DecompressedLength, start + length);
+        if (start < 0 || start >= end) return [];
+        if (_data is not null || ReadRange is null) return (await GetDataAsync().ConfigureAwait(false))[(int)start..(int)end];
+        var range = new byte[end - start];
+        await ReadRange(start, range).ConfigureAwait(false);
+        return range;
+    }
+
     /// <summary>The first <paramref name="length"/> bytes of the stream, or all of it when it is no longer.</summary>
     internal async ValueTask<byte[]> GetPrefixAsync(int length)
     {
@@ -81,7 +96,7 @@ internal sealed record LcRawStream
 
     public async ValueTask<LcRawStream> LoadAsync() =>
         RequiresAsyncRead
-            ? this with { Data = await GetDataAsync().ConfigureAwait(false), ReadPayload = null, ReadPrefix = null, RequiresAsyncRead = false }
+            ? this with { Data = await GetDataAsync().ConfigureAwait(false), ReadPayload = null, ReadPrefix = null, ReadRange = null, RequiresAsyncRead = false }
             : this;
     public int DeferredLength { get; init; }
     public int DecompressedLength => _data?.Length ?? DeferredLength;
