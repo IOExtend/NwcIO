@@ -96,9 +96,9 @@ public sealed partial class NwcAssembly
         {
             string line = raw.Trim();
             if (line.Length == 0) continue;
-            string path = line;
-            if (Path.DirectorySeparatorChar != '\\') path = path.Replace('\\', Path.DirectorySeparatorChar);
-            references.Add(new NwcXRef(path, ""));
+            // Kept as the list writes it, backslashes included, so reports name the entry so on every platform; the
+            // lookup reads a backslash as a separator off Windows
+            references.Add(new NwcXRef(line, ""));
         }
 
         return references;

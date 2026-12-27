@@ -368,12 +368,23 @@ public sealed partial class NwcAssembly
 
         /// <summary>One sentence for each reference that did not load as it should, a skipped reference whose cache
         /// already says why left out.</summary>
-        public IEnumerable<string> Describe(string kind) =>
-            Diagnostics(kind)
-                .Where(d => d.Code != "NwfSkippedXref" || !MismatchedCaches.Select(m => m.XRef)
-                    .Concat(MissingCaches.Select(m => m.XRef)).Concat(UnreadableCaches.Select(m => m.XRef))
-                    .Any(x => d.Message.EndsWith($"'{x.EffectivePath}'.", StringComparison.Ordinal)))
-                .Select(d => d.Message);
+        public IEnumerable<string> Describe(string kind)
+        {
+            // The endings of the generic lines for entries whose cache says why, looked up once per quote of a line
+            var explained = MismatchedCaches.Select(m => m.XRef).Concat(MissingCaches.Select(m => m.XRef))
+                .Concat(UnreadableCaches.Select(m => m.XRef)).Select(x => $"'{x.EffectivePath}'.").ToHashSet(StringComparer.Ordinal);
+            bool Explained(string message)
+            {
+                for (int quote = message.IndexOf('\''); quote >= 0; quote = message.IndexOf('\'', quote + 1))
+                {
+                    if (explained.Contains(message[quote..])) return true;
+                }
+
+                return false;
+            }
+
+            return Diagnostics(kind).Where(d => d.Code != "NwfSkippedXref" || !Explained(d.Message)).Select(d => d.Message);
+        }
 
         private IEnumerable<NwcDiagnostic> Diagnostics(string kind) =>
             MissingCaches.Select(x => new NwcDiagnostic(

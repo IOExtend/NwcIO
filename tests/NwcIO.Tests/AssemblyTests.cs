@@ -1632,6 +1632,7 @@ public class AssemblyTests
                 "nested.nwf",                         // a list cannot name another federation
                 "nested.nwl",
                 "missing.nwc",
+                "Arch\\Missing.nwc",                 // missing, and named with its backslash on every platform
                 ""));
 
             var assembly = asynchronous ? await NwcAssembly.OpenNwlAsync(nwl) : NwcAssembly.OpenNwl(nwl);
@@ -1641,9 +1642,10 @@ public class AssemblyTests
                 [Path.Join(dir, "Arch", "A.nwc"), Path.Join(other, "B.nwc"), Path.Join(other, "C.nwc"), Path.Join(dir, "D.nwc")],
                 assembly.Models.Select(model => model.GetLoadedPath()));
             Assert.Equal(["nested.nwf", "nested.nwl"], assembly.SkippedXRefs.Select(x => x.EffectivePath));
-            Assert.Equal("missing.nwc", Assert.Single(assembly.UnresolvedXRefs).EffectivePath);
+            Assert.Equal(["missing.nwc", "Arch\\Missing.nwc"], assembly.UnresolvedXRefs.Select(x => x.EffectivePath));
             Assert.Equal(2, assembly.Diagnostics.Count(d => d.Code == "NwfSkippedXref" && d.Message.Contains("NWL entry", StringComparison.Ordinal)));
-            Assert.Single(assembly.Diagnostics, d => d.Code == "NwfUnresolvedXref");
+            Assert.Equal(2, assembly.Diagnostics.Count(d => d.Code == "NwfUnresolvedXref"));
+            Assert.Contains(assembly.Diagnostics, d => d.Message.Contains("'Arch\\Missing.nwc'", StringComparison.Ordinal));
         }
         finally
         {

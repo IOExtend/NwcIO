@@ -728,9 +728,10 @@ internal static class Program
                     {
                         @err.WriteLine($"Warning: unresolved reference, component model missing: '{xref.EffectivePath}'");
                     }
+                    var explained = EntriesWithCacheWarnings(cacheWarnings);
                     foreach (var xref in manifestAssembly.SkippedXRefs)
                     {
-                        if (cacheWarnings.Any(d => d.Message.Contains($"'{xref.EffectivePath}' was not read from", StringComparison.Ordinal))) continue;
+                        if (explained.Contains(xref.EffectivePath)) continue;
                         @err.WriteLine($"Warning: skipped unsupported reference (not .nwc/.nwd): '{xref.EffectivePath}'");
                     }
                 }
@@ -1697,11 +1698,11 @@ internal static class Program
             {
                 @err.WriteLine($"Warning: unresolved reference, component model missing: '{xref.EffectivePath}'");
             }
+            var explained = EntriesWithCacheWarnings(assembly.Diagnostics);
             foreach (var xref in assembly.SkippedXRefs)
             {
                 // A reference whose cache says why it was left out is listed with that reason under the diagnostics
-                if (assembly.Diagnostics.Any(d => d.Code.StartsWith("NwfCache", StringComparison.Ordinal) &&
-                    d.Message.Contains($"'{xref.EffectivePath}' was not read from", StringComparison.Ordinal))) continue;
+                if (explained.Contains(xref.EffectivePath)) continue;
                 @err.WriteLine($"Warning: skipped unsupported reference (not .nwc/.nwd): '{xref.EffectivePath}'");
             }
             if (clashes is not null)
@@ -1936,6 +1937,29 @@ internal static class Program
         }
 
         return current;
+    }
+
+    /// <summary>The entries whose cache warnings say why they were left out, read once from the "'entry' was not read
+    /// from" each such warning opens with, so a list of many entries is matched in one pass.</summary>
+    internal static HashSet<string> EntriesWithCacheWarnings(IEnumerable<NwcDiagnostic> diagnostics)
+    {
+        const string marker = "' was not read from";
+        var entries = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var diagnostic in diagnostics)
+        {
+            if (!diagnostic.Code.StartsWith("NwfCache", StringComparison.Ordinal)) continue;
+            string message = diagnostic.Message;
+            int open = message.IndexOf('\'');
+            if (open < 0) continue;
+            // Each place the marker could end the entry, so a name that holds the marker's words is found too
+            for (int end = message.IndexOf(marker, open + 1, StringComparison.Ordinal); end >= 0;
+                end = message.IndexOf(marker, end + 1, StringComparison.Ordinal))
+            {
+                entries.Add(message[(open + 1)..end]);
+            }
+        }
+
+        return entries;
     }
 
     /// <summary>Whether writing a destination would replace the input: never for a destination that does not exist,

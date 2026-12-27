@@ -158,7 +158,7 @@ The documentation site with API references and guides is at <https://ioextend.gi
 
 ## Supported files
 
-Reads binary Navisworks Cache (`.nwc`), Navisworks Document (`.nwd`), and Navisworks Federated (`.nwf`) files. Tested against models saved across Navisworks 2016 through 2026. Scene trees of `.nwd` files are decoded, partition nodes included: each appended model is a top-level `LcOaPartition` node named after its source file. Linked Revit models (a tree that places one element under two parents) are read; the repeated placements are marked `NwcNode.IsLinkPlacement`.
+Reads binary Navisworks Cache (`.nwc`), Navisworks Document (`.nwd`), and Navisworks Federated (`.nwf`) files, and Navisworks list files (`.nwl`), one model per line. Tested against models saved across Navisworks 2016 through 2026. Scene trees of `.nwd` files are decoded, partition nodes included: each appended model is a top-level `LcOaPartition` node named after its source file. Linked Revit models (a tree that places one element under two parents) are read; the repeated placements are marked `NwcNode.IsLinkPlacement`.
 
 ## Limitations
 
@@ -202,7 +202,7 @@ NwcIO reads and writes its own format. These extras are frozen: they receive bug
 JSON export (`NwcDocument.SaveJson`, `nwcio model.nwc model.json`) is not frozen: it is core and grows with the reader.
 
 For viewing through [IOViewer](https://github.com/IOExtend/IOViewer), use `NwcIO.Scene` in .NET or export the scene with
-`nwcio model.nwc --scene model.scene.json`. Federated inputs (folders, NWF, NWF XML manifests, and repeated `-i`)
+`nwcio model.nwc --scene model.scene.json`. Federated inputs (folders, NWF, NWF XML manifests, NWL lists, and repeated `-i`)
 also support `--scene`, for example `nwcio -i arch.nwc -i structure.nwc --scene federation.scene.json`.
 Without an explicit assembly output the scene is written without creating a default GLB. Components retain their own
 source units unless `--scene-length-unit` overrides them all; scene coordinates are in metres. The [IOScene tool previews](https://github.com/IOExtend/IOScene/blob/main/docs/tools.md)
