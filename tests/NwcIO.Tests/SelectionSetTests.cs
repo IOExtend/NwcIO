@@ -111,8 +111,9 @@ public class SelectionSetTests
     [Fact]
     public void ReadAndWrite_ReportTheFirstFaultInDocumentOrder()
     {
-        // One folder holding two faults: a branch that reaches the 257th level, and a folder with a set whose
-        // operator is unknown. The one that comes first is reported.
+        // One folder holding a branch that reaches the 257th level and a folder with a set whose operator is unknown.
+        // Reading keeps the unknown operator, so the depth is the fault either way; writing an operator outside the
+        // enumeration is a fault too, and the one that comes first is reported.
         string branch = string.Concat(Enumerable.Repeat("<viewfolder name=\"f\">", NwcXmlSetSerializer.MaxFolderDepth)) +
             string.Concat(Enumerable.Repeat("</viewfolder>", NwcXmlSetSerializer.MaxFolderDepth));
         const string unknown = "<viewfolder name=\"g\"><selectionset name=\"bad\"><findspec><conditions>" +
@@ -124,7 +125,7 @@ public class SelectionSetTests
         Assert.Throws<InvalidDataException>(() => NwcXmlSetSerializer.Read(depthFirst));
         Assert.Single(OpenFramedSets(Top(branch, unknown)).Diagnostics, d => d.Code == "selection-sets-unreadable");
         using var operatorFirst = new MemoryStream(Encoding.UTF8.GetBytes(Top(unknown, branch)));
-        Assert.Throws<FormatException>(() => NwcXmlSetSerializer.Read(operatorFirst));
+        Assert.Throws<InvalidDataException>(() => NwcXmlSetSerializer.Read(operatorFirst));
 
         var bad = new NwcSelectionSetFolder("g");
         bad.Children.Add(new NwcSearchSet("bad", [new NwcSearchCondition("Item", "Name", (NwcSearchOperator)99, "x")]));
@@ -922,7 +923,7 @@ public class SelectionSetTests
     }
 
     [Fact]
-    public void SearchSetXml_UnknownTest_Throws()
+    public void SearchSetXml_UnknownTest_IsKeptAndMatchesNothing()
     {
         const string xml = """
 <exchange><selectionsets><selectionset name="Bad"><findspec mode="all"><conditions>
@@ -931,7 +932,9 @@ public class SelectionSetTests
 """;
         using var input = new MemoryStream(Encoding.UTF8.GetBytes(xml));
 
-        Assert.Throws<FormatException>(() => NwcXmlSetSerializer.Read(input));
+        var condition = Assert.Single(Assert.IsType<NwcSearchSet>(Assert.Single(NwcXmlSetSerializer.Read(input))).Conditions);
+        Assert.Equal("bogus", condition.UnrecognizedTest);
+        Assert.False(condition.Evaluate(new NwcNode { Id = 1, Name = string.Empty, Class = "LcOaNode" }));
     }
 
     [Fact]
@@ -1035,7 +1038,7 @@ public class SelectionSetTests
     }
 
     [Fact]
-    public void SearchSet_UnknownOperator_ThrowsInsteadOfFallingBackToEquals()
+    public void SearchSet_UnknownOperator_IsKeptInsteadOfFallingBackToEquals()
     {
         var searchSet = new NwcSearchSet("S", [new NwcSearchCondition("Item", "Name", NwcSearchOperator.Equals, "x")]);
 
@@ -1049,14 +1052,19 @@ public class SelectionSetTests
         }
 
         using var invalid = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(xml.Replace("equals", "regex")));
-        Assert.Throws<FormatException>(() => NwcXmlSetSerializer.Read(invalid));
+        var condition = Assert.Single(Assert.IsType<NwcSearchSet>(Assert.Single(NwcXmlSetSerializer.Read(invalid))).Conditions);
+        Assert.Equal("regex", condition.UnrecognizedTest);
+        // Equality would match this node
+        Assert.False(condition.Evaluate(new NwcNode { Id = 1, Name = "x", Class = "LcOaNode" }));
     }
 
-    [Fact]
-    public void Open_UnknownOperatorInRawSetsStream_ThrowsInsteadOfReturningZeroSets()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Open_KeepsASearchSetWhoseConditionTestIsUnrecognized(bool strict)
     {
         // A raw XML sets stream (no [100][105] binary header) holding one valid set
-        // plus a condition with an operator this library does not know.
+        // plus a condition with a test this library does not know.
         using var xmlMs = new MemoryStream();
         NwcXmlSetSerializer.Write(
         [
@@ -1070,6 +1078,53 @@ public class SelectionSetTests
         NwcContainerWriter.Write(file, [raw]);
         file.Position = 0;
 
-        Assert.Throws<FormatException>(() => NwcDocument.Open(file));
+        // The file opens, strictly too, with both sets
+        var document = NwcDocument.Open(file, new NwcReaderOptions { Strict = strict });
+        Assert.Equal(["Piles", "S"], document.SelectionSets.Select(s => s.Name));
+        var condition = Assert.Single(Assert.IsType<NwcSearchSet>(document.SelectionSets[1]).Conditions);
+        Assert.Equal("bogus_operator", condition.UnrecognizedTest);
+        // A test whose meaning is unknown matches nothing, not even the node the original equality matched
+        Assert.False(condition.Evaluate(new NwcNode { Id = 1, Name = "x", Class = "LcOaNode" }));
+        var warning = Assert.Single(document.Diagnostics, d => d.Code == "selection-set-condition-unrecognized");
+        Assert.Equal(NwcDiagnosticSeverity.Warning, warning.Severity);
+        Assert.Contains("'S' (bogus_operator)", warning.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Write_KeepsAnUnrecognizedConditionTestAsItWasRead()
+    {
+        const string xml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <exchange><selectionsets>
+              <selectionset name="Unknown tests"><findspec mode="any" disjoint="0"><conditions>
+                <condition test="some_future_test" flags="10"><category><name internal="LcOaNode">Item</name></category><property><name internal="LcOaSceneBaseUserName">Name</name></property></condition>
+                <condition test="another_test" flags="74"><category><name>Item</name></category><property><name>Name</name></property><value><data type="wstring">Wall</data></value></condition>
+                <condition test="equals" flags="10"><category><name>Item</name></category><property><name>Name</name></property><value><data type="wstring">Door</data></value></condition>
+              </conditions></findspec></selectionset>
+            </selectionsets></exchange>
+            """;
+        var set = Assert.IsType<NwcSearchSet>(Assert.Single(NwcXmlSetSerializer.Read(new MemoryStream(Encoding.UTF8.GetBytes(xml)))));
+        Assert.Equal(["some_future_test", "another_test", null], set.Conditions.Select(c => c.UnrecognizedTest));
+        // Under "any", the known condition still matches; the unrecognized ones match nothing
+        Assert.True(set.Matches(new NwcNode { Id = 1, Name = "Door", Class = "LcOaNode" }));
+        Assert.False(set.Matches(new NwcNode { Id = 2, Name = "Wall", Class = "LcOaNode" }));
+
+        using var written = new MemoryStream();
+        NwcXmlSetSerializer.Write([set], written);
+        var conditions = System.Xml.Linq.XDocument.Load(new MemoryStream(written.ToArray()))
+            .Descendants("condition").ToList();
+        Assert.Equal(["some_future_test", "another_test", "equals"], conditions.Select(c => (string?)c.Attribute("test")));
+        Assert.Equal(["10", "74", "10"], conditions.Select(c => (string?)c.Attribute("flags")));
+        // A condition read without a value is written without one
+        Assert.Null(conditions[0].Element("value"));
+        Assert.Equal("Wall", conditions[1].Element("value")!.Element("data")!.Value);
+
+        // Choosing a known comparison replaces the unrecognized test
+        set.Conditions[0].Operator = NwcSearchOperator.Contains;
+        Assert.Null(set.Conditions[0].UnrecognizedTest);
+        using var edited = new MemoryStream();
+        NwcXmlSetSerializer.Write([set], edited);
+        Assert.Equal("contains", (string?)System.Xml.Linq.XDocument.Load(new MemoryStream(edited.ToArray()))
+            .Descendants("condition").First().Attribute("test"));
     }
 }

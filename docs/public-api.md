@@ -220,7 +220,7 @@ region before testing for intersection. Proximity grouping finds nearby clashes 
 | `NwcTimeLinerCsvSerializer` | CSV schedule export. CSV has no UTC offset field, so dates are written as UTC and read back as UTC. Frozen: bug fixes only. |
 | `NwcTimeLinerLinker` | Rule-based automated linking of schedule tasks to geometry. Frozen: bug fixes only. |
 | `NwcSelectionSet`, `NwcSearchSet`, `NwcSelectionSetFolder`, `NwcSetItem` | Manual selection sets, dynamic query search sets, and set folders. Frozen: bug fixes only. |
-| `NwcSearchCondition` & `NwcSearchOperator` | Search criteria over node built-ins and property records (equals, contains, wildcard, comparisons). |
+| `NwcSearchCondition` & `NwcSearchOperator` | Search criteria over node built-ins and property records (equals, contains, wildcard, comparisons). A condition read with a `test` NwcIO does not know keeps it in `UnrecognizedTest`, matches no node and is written back unchanged; `Open` reports it as `selection-set-condition-unrecognized`. |
 | `NwcXmlSetSerializer` | Navisworks selection-set XML exchange. Frozen: bug fixes only. |
 | `NwcQuickProperties` | Curated quick-properties view over property records. |
 | `NwcAppearanceProfiler`, `NwcAppearanceRule`, `NwcXmlAppearanceProfilerSerializer` | Rule-based colouring by search conditions and its XML exchange format. Frozen: bug fixes only. |

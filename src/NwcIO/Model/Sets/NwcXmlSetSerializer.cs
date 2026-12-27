@@ -175,7 +175,7 @@ public static class NwcXmlSetSerializer
             var conditions = new XElement("conditions");
             foreach (var c in searchSet.Conditions)
             {
-                string testOp = NwcSearchOperatorFormat.Format(c.Operator);
+                string testOp = c.UnrecognizedTest ?? NwcSearchOperatorFormat.Format(c.Operator);
 
                 var condElem = new XElement("condition", new XAttribute("test", testOp));
                 if (!string.IsNullOrEmpty(c.Flags))
@@ -185,8 +185,11 @@ public static class NwcXmlSetSerializer
 
                 condElem.Add(new XElement("category", NameElement(c.Category, c.InternalCategory)));
                 condElem.Add(new XElement("property", NameElement(c.Property, c.InternalProperty)));
-                condElem.Add(new XElement("value",
-                    new XElement("data", new XAttribute("type", string.IsNullOrEmpty(c.ValueType) ? "wstring" : c.ValueType), c.Value)));
+                if (c.UnrecognizedTest is null || c.HasValueElement || c.Value.Length > 0)
+                {
+                    condElem.Add(new XElement("value",
+                        new XElement("data", new XAttribute("type", string.IsNullOrEmpty(c.ValueType) ? "wstring" : c.ValueType), c.Value)));
+                }
 
                 conditions.Add(condElem);
             }
@@ -298,7 +301,8 @@ public static class NwcXmlSetSerializer
                         var valueElem = cElem.Element("value")?.Element("data");
                         string val = valueElem?.Value ?? string.Empty;
 
-                        var op = NwcSearchOperatorFormat.Parse(cElem.Attribute("test")?.Value);
+                        string? test = cElem.Attribute("test")?.Value;
+                        bool known = NwcSearchOperatorFormat.TryParse(test, out var op);
 
                         searchSet.Conditions.Add(new NwcSearchCondition(category, property, op, val)
                         {
@@ -306,6 +310,9 @@ public static class NwcXmlSetSerializer
                             InternalCategory = categoryElem?.Attribute("internal")?.Value,
                             InternalProperty = propertyElem?.Attribute("internal")?.Value,
                             ValueType = valueElem?.Attribute("type")?.Value ?? "wstring",
+                            // Kept as read, so that the set keeps its meaning when it is written back
+                            UnrecognizedTest = known ? null : test,
+                            HasValueElement = cElem.Element("value") is not null,
                         });
                     }
                 }

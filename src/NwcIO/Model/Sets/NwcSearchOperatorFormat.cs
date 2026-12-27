@@ -30,7 +30,18 @@ internal static class NwcSearchOperatorFormat
     /// <see cref="NwcSearchOperator.Equals"/>; any other value throws instead of
     /// silently degrading to equality.
     /// </summary>
-    public static NwcSearchOperator Parse(string? opStr) => opStr?.ToLowerInvariant() switch
+    public static NwcSearchOperator Parse(string? opStr) =>
+        TryParse(opStr, out var op) ? op : throw new FormatException($"Unknown search condition operator '{opStr}'.");
+
+    /// <summary>Parses an operator string as <see cref="Parse"/> does, returning false for one it does not know.</summary>
+    public static bool TryParse(string? opStr, out NwcSearchOperator op)
+    {
+        NwcSearchOperator? parsed = Known(opStr);
+        op = parsed ?? NwcSearchOperator.Equals;
+        return parsed.HasValue;
+    }
+
+    private static NwcSearchOperator? Known(string? opStr) => opStr?.ToLowerInvariant() switch
     {
         null or "" or "equals" => NwcSearchOperator.Equals,
         "not_equals" or "notequals" or "!=" => NwcSearchOperator.NotEquals,
@@ -42,6 +53,6 @@ internal static class NwcSearchOperatorFormat
         "less_than" or "lessthan" or "<" => NwcSearchOperator.LessThan,
         "greater_or_equal" or "greater_equal" or ">=" => NwcSearchOperator.GreaterThanOrEqual,
         "less_or_equal" or "less_equal" or "<=" => NwcSearchOperator.LessThanOrEqual,
-        _ => throw new FormatException($"Unknown search condition operator '{opStr}'."),
+        _ => null,
     };
 }

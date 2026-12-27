@@ -48,12 +48,6 @@ internal static class SelectionSetParser
             failure = ex.Message;
             return Array.Empty<NwcSetItem>();
         }
-        catch (FormatException)
-        {
-            // Valid XML whose condition uses an operator this library does not know must
-            // surface to the caller; swallowing it here made Open return zero sets.
-            throw;
-        }
         catch
         {
             // The stream is not XML at all — leave the set list empty rather than failing Open.
