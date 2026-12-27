@@ -713,10 +713,11 @@ internal static class Program
                     // An OBJ export also replaces the material library beside it: --obj whatever its name, and the positional
                     // output when its name selects OBJ
                     bool writesObj = positional ? destination.EndsWith(".obj", StringComparison.OrdinalIgnoreCase) : ReferenceEquals(destination, explicitObjPath);
-                    if (writesObj &&
-                        WouldReplace(inputPath, inputFull, Path.ChangeExtension(destination, ".mtl"), entry: true, pathComparison))
+                    // named as the exporter names it, from the full path, which on Windows drops a dot that ends the name
+                    string? materials = writesObj ? Path.ChangeExtension(Path.GetFullPath(destination), ".mtl") : null;
+                    if (materials is not null && WouldReplace(inputPath, inputFull, materials, entry: true, pathComparison))
                     {
-                        @err.WriteLine($"Error: The material library '{Path.ChangeExtension(destination, ".mtl")}' of output '{destination}' is the input '{inputPath}' and would replace it.");
+                        @err.WriteLine($"Error: The material library '{materials}' of output '{destination}' is the input '{inputPath}' and would replace it.");
                         return 1;
                     }
                 }

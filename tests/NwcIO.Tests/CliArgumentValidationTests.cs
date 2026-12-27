@@ -1446,6 +1446,42 @@ public class CliArgumentValidationTests
         }
     }
     [Fact]
+    public void NwlInput_RefusesOnWindowsAnObjOutputEndingInADotWhoseMaterialLibraryHoldsTheList()
+    {
+        // Windows drops the dot that ends "out.obj.", so the exporter writes out.mtl, which here holds the list in a stream
+        if (!OperatingSystem.IsWindows()) return;
+        string dir = Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            WriteModel(Path.Join(dir, "a.nwc"));
+            string mtl = Path.Join(dir, "out.mtl");
+            File.WriteAllText(mtl, "");
+            string list = mtl + ":list.nwl";
+            try
+            {
+                File.WriteAllText(list, "a.nwc\n");
+            }
+            catch (Exception ex) when (ex is IOException or NotSupportedException or UnauthorizedAccessException)
+            {
+                return; // this file system has no named streams
+            }
+
+            foreach (string output in new[] { "out.obj", "out.obj." })
+            {
+                var (exit, _, err) = Run([list, "-", "--obj", Path.Join(dir, output)]);
+                Assert.Equal(1, exit);
+                Assert.Contains("would replace it", err, StringComparison.Ordinal);
+                Assert.Equal("", File.ReadAllText(mtl));
+            }
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
     public void NwlInput_RefusesAnObjOutputWhoseMaterialLibraryIsTheList()
     {
         // The list is a link to the .mtl that an OBJ export writes beside its output
