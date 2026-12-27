@@ -1669,7 +1669,7 @@ public class AssemblyTests
                 foreach (var (stream, mesh) in new[] { ("b.nwc", 2), ("c.nwc", 3) })
                 {
                     string temporary = Path.Join(dir, "temporary.nwc");
-                    CreateComponentModel("B.rvt", mesh, offsetX: 100 * mesh).Save(temporary);
+                    CreateComponentModel("B.rvt", mesh, offsetX: 100.0 * mesh).Save(temporary);
                     File.WriteAllBytes(host + ":" + stream, File.ReadAllBytes(temporary));
                     File.Delete(temporary);
                 }

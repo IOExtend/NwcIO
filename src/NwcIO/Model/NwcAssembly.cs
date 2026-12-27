@@ -468,8 +468,9 @@ public sealed partial class NwcAssembly
         // The entry is normalized as an ordinary path is (separators, . and .., trailing dots and spaces), over stand-ins
         // for the folder's own segments, which keep their verbatim spelling; a stand-in is no part of the entry, so no
         // segment of the entry is taken for one of the folder's
-        string StandIn = "\uE000nwcio";
-        while (relative.Contains(StandIn, StringComparison.Ordinal)) StandIn += "\uE000";
+        var standIn = new System.Text.StringBuilder("\uE000nwcio");
+        while (relative.Contains(standIn.ToString(), StringComparison.Ordinal)) standIn.Append('\uE000');
+        string StandIn = standIn.ToString();
         string ordinary = @"C:\" + string.Concat(parts.Select((_, i) => StandIn + i + "\\")) + relative;
         string[] normalized = Path.GetFullPath(ordinary)[3..].Split('\\', StringSplitOptions.RemoveEmptyEntries);
         int kept = 0;

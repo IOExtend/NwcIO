@@ -1926,9 +1926,10 @@ internal static class Program
             }
         }
 
-        if (OperatingSystem.IsWindows() && current.Length >= 3 && char.IsAsciiLetter(current[0]) && current[1] == ':' && current[2] == '\\')
+        if (OperatingSystem.IsWindows() && current.Length >= 3 && char.IsAsciiLetter(current[0]) && current[1] == ':' && current[2] == '\\' &&
+            FileSystemEntry.VolumeName(current[..3]) is { } name)
         {
-            if (FileSystemEntry.VolumeName(current[..3]) is { } name) current = name + current[3..];
+            current = name + current[3..];
         }
 
         return current;
