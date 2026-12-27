@@ -69,9 +69,13 @@ public sealed partial class NwcAssembly
     /// </summary>
     public IReadOnlyList<NwcXRef> SkippedXRefs { get; internal set; } = [];
 
-    /// <summary>The skipped references whose cache warning in <see cref="Diagnostics"/> says why they were left out, so a
-    /// caller that lists both can tell them apart without reading the warnings' text.</summary>
-    internal IReadOnlySet<NwcXRef> CacheExplainedXRefs { get; set; } = new HashSet<NwcXRef>();
+    /// <summary>
+    /// The references in <see cref="SkippedXRefs"/> whose cache warning in <see cref="Diagnostics"/>
+    /// (<c>NwfCacheMissing</c>, <c>NwfCacheUnreadable</c> or <c>NwfCacheSourceMismatch</c>) says why they were left out,
+    /// so a caller that lists both can tell them apart without reading the warnings' text. Empty for an assembly that
+    /// reads no native file through its cache.
+    /// </summary>
+    public IReadOnlySet<NwcXRef> CacheExplainedXRefs { get; internal set; } = new HashSet<NwcXRef>();
 
     private NwcAssembly(
         string name,
