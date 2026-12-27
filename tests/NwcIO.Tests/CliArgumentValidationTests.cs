@@ -1446,6 +1446,39 @@ public class CliArgumentValidationTests
         }
     }
     [Fact]
+    public void NwlInput_RefusesAnObjOutputWhoseMaterialLibraryIsTheList()
+    {
+        // The list is a link to the .mtl that an OBJ export writes beside its output
+        if (OperatingSystem.IsWindows()) return;
+        string dir = Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            WriteModel(Path.Join(dir, "a.nwc"));
+            string mtl = Path.Join(dir, "out.mtl");
+            File.WriteAllText(mtl, "a.nwc\n");
+            string list = Path.Join(dir, "list.nwl");
+            File.CreateSymbolicLink(list, "out.mtl");
+
+            foreach (string[] args in new[] { new[] { list, Path.Join(dir, "out.obj") }, [list, "-", "--obj", Path.Join(dir, "out.obj")] })
+            {
+                var (exit, _, err) = Run(args);
+                Assert.Equal(1, exit);
+                Assert.Contains("would replace it", err, StringComparison.Ordinal);
+                Assert.Equal("a.nwc\n", File.ReadAllText(mtl));
+            }
+
+            var (ok, okOut, okErr) = Run([list, Path.Join(dir, "other.obj")]);
+            Assert.True(ok == 0, okOut + okErr);
+            Assert.Equal("a.nwc\n", File.ReadAllText(mtl));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
     public void NwlInput_RefusesAnOutputThatIsTheListSpelledThroughALinkAndDotDot()
     {
         // .NET folds "link/.." as it is spelled before it opens a path, so "link/../list.nwl" is the list beside the link,

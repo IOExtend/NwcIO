@@ -709,6 +709,14 @@ internal static class Program
                         @err.WriteLine($"Error: Output '{destination}' is the input '{inputPath}' and would replace it.");
                         return 1;
                     }
+
+                    // An OBJ export also replaces the material library beside it
+                    if (destination.EndsWith(".obj", StringComparison.OrdinalIgnoreCase) &&
+                        WouldReplace(inputPath, inputFull, Path.ChangeExtension(destination, ".mtl"), entry: true, pathComparison))
+                    {
+                        @err.WriteLine($"Error: The material library '{Path.ChangeExtension(destination, ".mtl")}' of output '{destination}' is the input '{inputPath}' and would replace it.");
+                        return 1;
+                    }
                 }
 
                 var manifestAssembly = isNwl
@@ -1943,8 +1951,10 @@ internal static class Program
     /// canonical path where it does not.</summary>
     internal static bool WouldReplace(string input, string inputFull, string destination, bool entry, StringComparison pathComparison)
     {
-        // A writer that writes into the file follows a link at the destination to its final target with any ".." in it
-        // folded as spelled, which can be another file than the one the system reaches through the link
+        // A writer that writes into the file through AtomicFileWriter (IFC, GLB, OBJ, NWC) follows a link at the
+        // destination to its final target with any ".." in it folded as spelled, which can be another file than the one
+        // the system reaches through the link. The check is applied to every in-place destination on purpose: a writer
+        // that opens the link with File.Create reaches the other file, so refusing it loses nothing
         if (!entry && WriterTarget(destination) is { } written &&
             (string.Equals(CanonicalPath(written), inputFull, pathComparison) || IsSameFile(input, written)))
             return true;
