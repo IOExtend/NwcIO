@@ -44,6 +44,45 @@ public class TimeLinerXmlTests
     }
 
     [Fact]
+    public void ReadAndWrite_HandleTasksAtTheLimitOnASmallThreadStack()
+    {
+        // macOS gives secondary threads 512 KB, and there 257 nested reads overflowed the stack on .NET 8; a thread of
+        // 256 KB reads and writes the deepest schedule allowed
+        Exception? failure = null;
+        int depth = 0;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                using var deepest = new MemoryStream(Encoding.UTF8.GetBytes(NestedTasks(NwcTimeLinerXmlSerializer.MaxTaskDepth)));
+                var schedule = NwcTimeLinerXmlSerializer.Read(deepest);
+                for (var task = Assert.Single(schedule.Tasks); ; task = Assert.Single(task.Children))
+                {
+                    depth++;
+                    if (task.Children.Count == 0) break;
+                }
+
+                using var written = new MemoryStream();
+                NwcTimeLinerXmlSerializer.Write(schedule, written);
+                written.Position = 0;
+                Assert.Single(NwcTimeLinerXmlSerializer.Read(written).Tasks);
+                Assert.Equal(NwcTimeLinerXmlSerializer.MaxTaskDepth, schedule.FlattenTasks().Count());
+                NwcTimeLinerMsProjectXmlSerializer.Write(schedule, new MemoryStream());
+                NwcTimeLinerPrimaveraXerSerializer.Write(schedule, new MemoryStream());
+                NwcTimeLinerCsvSerializer.Write(schedule, new MemoryStream());
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+        }, maxStackSize: 256 * 1024);
+        thread.Start();
+        thread.Join();
+        Assert.Null(failure);
+        Assert.Equal(NwcTimeLinerXmlSerializer.MaxTaskDepth, depth);
+    }
+
+    [Fact]
     public void Read_RejectsTasksNestedPastTheLimitInsteadOfOverflowingTheStack()
     {
         using var deepest = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(NestedTasks(NwcTimeLinerXmlSerializer.MaxTaskDepth)));

@@ -51,10 +51,23 @@ public static class NwcXmlSetSerializer
         root.Add(selectionsets);
 
         // Serialize each item before the next is requested: a single-pass source may reuse one item. The folder depth
-        // is checked as the tree is built, before the stream or a file is touched.
+        // is checked as the tree is built, before the stream or a file is touched. A folder's contents are written
+        // with a stack of their own: a call per level put a frame on the stack for each one.
+        var pending = new Stack<(NwcSelectionSetFolder Folder, XElement Element, int Depth)>();
         foreach (var item in sets)
         {
-            selectionsets.Add(SerializeItem(item, depth: 1, nameof(sets)));
+            var elem = SerializeItem(item, depth: 1, nameof(sets));
+            selectionsets.Add(elem);
+            if (item is NwcSelectionSetFolder top) pending.Push((top, elem, 1));
+            while (pending.TryPop(out var folder))
+            {
+                foreach (var child in folder.Folder.Children)
+                {
+                    var childElem = SerializeItem(child, folder.Depth + 1, nameof(sets));
+                    folder.Element.Add(childElem);
+                    if (child is NwcSelectionSetFolder childFolder) pending.Push((childFolder, childElem, folder.Depth + 1));
+                }
+            }
         }
 
         return new XDocument(new XDeclaration("1.0", "UTF-8", null), root);
@@ -88,7 +101,10 @@ public static class NwcXmlSetSerializer
         var setsContainer = doc.Root?.Element("selectionsets");
         if (setsContainer is null) return Array.Empty<NwcSetItem>();
 
+        // A folder's contents are read with a stack of their own rather than a call per level, each of which put a
+        // frame on the stack
         var list = new List<NwcSetItem>();
+        var pending = new Stack<(XElement Element, NwcSelectionSetFolder Folder, int Depth)>();
         foreach (var elem in setsContainer.Elements())
         {
             var item = DeserializeItem(elem, depth: 1);
@@ -96,13 +112,26 @@ public static class NwcXmlSetSerializer
             {
                 list.Add(item);
             }
+            if (item is NwcSelectionSetFolder top) pending.Push((elem, top, 1));
+            while (pending.TryPop(out var folder))
+            {
+                foreach (var child in folder.Element.Elements())
+                {
+                    if (child.Name.LocalName is "viewfolder" or "selectionset"
+                        && DeserializeItem(child, folder.Depth + 1) is { } childItem)
+                    {
+                        folder.Folder.Children.Add(childItem);
+                        if (childItem is NwcSelectionSetFolder childFolder) pending.Push((child, childFolder, folder.Depth + 1));
+                    }
+                }
+            }
         }
 
         return list;
     }
 
-    // The reader rejects folders deeper than MaxFolderDepth, so the writer refuses them; checking here also bounds
-    // the recursion.
+    // One item's own element, a folder's without its contents; the reader rejects folders deeper than MaxFolderDepth,
+    // so the writer refuses them.
     private static XElement SerializeItem(NwcSetItem item, int depth, string paramName)
     {
         if (item is NwcSelectionSetFolder folder)
@@ -119,10 +148,6 @@ public static class NwcXmlSetSerializer
                 folderElem.Add(new XElement("comments", new XElement("comment", folder.Comment)));
             }
 
-            foreach (var child in folder.Children)
-            {
-                folderElem.Add(SerializeItem(child, depth + 1, paramName));
-            }
             return folderElem;
         }
 
@@ -207,8 +232,8 @@ public static class NwcXmlSetSerializer
         return element;
     }
 
-    // Folders are read recursively, and so are the trees that hold them later; past this depth a file is rejected
-    // instead of overflowing the stack, which no caller could catch.
+    // The trees that hold folders are walked recursively later; past this depth a file is rejected instead of
+    // overflowing the stack, which no caller could catch.
     internal const int MaxFolderDepth = 256;
 
     /// <summary>Marks the exception for folders nested past <see cref="MaxFolderDepth"/>, which a document reports
@@ -233,25 +258,12 @@ public static class NwcXmlSetSerializer
                 throw error;
             }
 
-            var folder = new NwcSelectionSetFolder(name)
+            // Its contents are read by the caller
+            return new NwcSelectionSetFolder(name)
             {
                 SetGuid = guid != Guid.Empty ? guid : Guid.NewGuid(),
                 Comment = comment,
             };
-
-            foreach (var child in elem.Elements())
-            {
-                if (child.Name.LocalName is "viewfolder" or "selectionset")
-                {
-                    var childItem = DeserializeItem(child, depth + 1);
-                    if (childItem is not null)
-                    {
-                        folder.Children.Add(childItem);
-                    }
-                }
-            }
-
-            return folder;
         }
 
         if (elem.Name.LocalName.Equals("selectionset", StringComparison.OrdinalIgnoreCase))

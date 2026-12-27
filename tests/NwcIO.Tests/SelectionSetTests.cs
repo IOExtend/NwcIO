@@ -44,6 +44,32 @@ public class SelectionSetTests
         "</selectionsets></exchange>";
 
     [Fact]
+    public void ReadAndWrite_HandleFoldersAtTheLimitOnASmallThreadStack()
+    {
+        // macOS gives secondary threads 512 KB; a thread of 256 KB reads and writes the deepest sets allowed
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                using var deepest = new MemoryStream(Encoding.UTF8.GetBytes(NestedFolders(NwcXmlSetSerializer.MaxFolderDepth)));
+                var sets = NwcXmlSetSerializer.Read(deepest);
+                using var written = new MemoryStream();
+                NwcXmlSetSerializer.Write(sets, written);
+                written.Position = 0;
+                Assert.Single(NwcXmlSetSerializer.Read(written));
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+        }, maxStackSize: 256 * 1024);
+        thread.Start();
+        thread.Join();
+        Assert.Null(failure);
+    }
+
+    [Fact]
     public void Read_RejectsFoldersNestedPastTheLimitInsteadOfOverflowingTheStack()
     {
         using var deepest = new MemoryStream(Encoding.UTF8.GetBytes(NestedFolders(NwcXmlSetSerializer.MaxFolderDepth)));
