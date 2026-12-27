@@ -311,7 +311,7 @@ PAD8      := one zero int32 if the cursor (from stream start) is 4 mod 8, else n
 ### 2.12 BIM Collaboration Format (BCF 2.1) & Interactive Clash Reports
 - **BCF 2.1 Container Specification**:
   - Formatted as a `.bcfzip` PKZip archive complying with buildingSMART BCF 2.1 specification.
-  - Root entry `bcf.version` contains XML version declaration: `<Version VersionId="2.1" DetailedVersion="2.1" />`.
+  - Root entry `bcf.version` contains XML version declaration: `<Version VersionId="2.1"><DetailedVersion>2.1</DetailedVersion></Version>`.
   - For each detected spatial clash, a GUID folder `{TopicGuid}/` contains:
     - `markup.bcf`: XML metadata including `<Topic Guid="..." TopicType="Clash" TopicStatus="Active">`, `<Title>`, `<Priority>`, `<CreationAuthor>NwcIO</CreationAuthor>`, `<CreationDate>`, `<Description>` detailing intersecting models and overlap volumes, and link to `<Viewpoints>`.
     - `viewpoint.bcfv`: XML visualization info including `<Components><Selection>` and `<Coloring>` highlighting element A in rose (`#E11D48`) and element B in azure (`#2563EB`) via buildingSMART 22-character `IfcGuid`, and `<PerspectiveCamera>` automatically aimed at the 3D clash intersection center.

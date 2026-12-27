@@ -10,7 +10,7 @@ internal static class BcfSchemaAssert
     internal static void ValidArchive(ZipArchive archive, int topicCount)
     {
         var errors = new List<string>();
-        foreach (var (entryName, schemaName) in new[] { ("markup.bcf", "markup.xsd"), ("viewpoint.bcfv", "visinfo.xsd") })
+        foreach (var (entryName, schemaName) in new[] { ("markup.bcf", "markup.xsd"), ("viewpoint.bcfv", "visinfo.xsd"), ("bcf.version", "version.xsd") })
         {
             using var schemaStream = typeof(BcfSchemaAssert).Assembly.GetManifestResourceStream($"NwcIO.Tests.Schemas.Bcf21.{schemaName}");
             Assert.NotNull(schemaStream);
@@ -20,7 +20,7 @@ internal static class BcfSchemaAssert
             schemas.Compile();
 
             var entries = archive.Entries.Where(e => e.Name == entryName).ToList();
-            Assert.Equal(topicCount, entries.Count);
+            Assert.Equal(entryName == "bcf.version" ? 1 : topicCount, entries.Count);
             foreach (var entry in entries)
             {
                 var settings = new XmlReaderSettings
