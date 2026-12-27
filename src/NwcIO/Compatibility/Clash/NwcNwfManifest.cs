@@ -223,12 +223,12 @@ public sealed class NwcNwfManifest
         }
         if (root.Element("Sets")?.Element("exchange") is { } sets)
         {
-            using var input = new MemoryStream(Encoding.UTF8.GetBytes(sets.ToString()));
+            using var input = new MemoryStream(Encoding.UTF8.GetBytes(sets.ToString(SaveOptions.DisableFormatting)));
             manifest.Sets.AddRange(NwcXmlSetSerializer.Read(input));
         }
         if (root.Element("AppearanceRules") is { } appearance)
         {
-            using var input = new MemoryStream(Encoding.UTF8.GetBytes(appearance.ToString()));
+            using var input = new MemoryStream(Encoding.UTF8.GetBytes(appearance.ToString(SaveOptions.DisableFormatting)));
             manifest.AppearanceProfiler = NwcXmlAppearanceProfilerSerializer.Read(input);
             foreach (var rule in appearance.Elements("Rule"))
             {

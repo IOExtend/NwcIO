@@ -41,6 +41,199 @@ internal static class StreamClassifier
         }
     }
 
+    /// <summary>The catalog of a container's geometry records, read for the streams that ask about it, at most once, with
+    /// each record's header read at most once too.</summary>
+    internal sealed class GeometryRecords(IReadOnlyList<LcRawStream> streams)
+    {
+        private readonly LcRawStream? _toc = streams.FirstOrDefault(s => s.Kind == NwcStreamKind.Toc);
+        private byte[]? _header;
+        private byte[]? _catalog;
+        private long[]? _chunkStart;
+        private readonly Dictionary<long, bool> _opensWithGeometry = [];
+
+        // Where the last walk of the catalog stopped: streams are asked about in order, so the next walk goes on from
+        // there rather than from the first record
+        private int _cursorRecord;
+        private long _cursorPosition;
+
+        /// <summary>Whether the catalog puts this stream's set data inside a geometry record: the mesh reader's chunks (the
+        /// streams before the catalog, by index), its record lengths, and a record that starts before the stream, reaches
+        /// past the bytes the set reader takes (a framed stream's declared XML, or the whole stream up to the white space
+        /// that may end it) and opens with a geometry header. Such a stream may be the rest of a record whose mesh name reads
+        /// as set XML, or a set stream that a catalog miscounts; the bytes cannot tell which. A stream outside the mesh
+        /// reader's chunks is told from the catalog's first bytes, and the catalog is read whole once, for the first stream
+        /// inside them.</summary>
+        internal async ValueTask<bool> ContainsAsync(int index, byte[] data)
+        {
+            if (_toc is null || _toc.DecompressedLength < 16) return false;
+            _header ??= await _toc.GetRangeAsync(0, 8).ConfigureAwait(false);
+            if (_header.Length < 8) return false;
+            int records = ReadInt32(_header, 0);
+            int chunks = ReadInt32(_header, 4);
+            if (records <= 0 || chunks <= 0 || chunks > 5000) return false;
+
+            // The chunks the mesh reader takes
+            int first = _toc.Index - chunks;
+            if (first < 0) first = 1;
+            int end = Math.Min(streams.Count, first + chunks);
+            if (index <= first || index >= end) return false;
+
+            _catalog ??= await _toc.GetDataAsync().ConfigureAwait(false);
+            int lengths = 8 + 4 * chunks;
+            if (lengths > _catalog.Length || records > (_catalog.Length - lengths) / 4) return false;
+            if (_chunkStart is null)
+            {
+                _chunkStart = new long[end - first + 1];
+                for (int c = first; c < end; c++) _chunkStart[c - first + 1] = _chunkStart[c - first] + streams[c].DecompressedLength;
+            }
+
+            long from = _chunkStart[index - first];
+            long to = from + SetDataLength(data);
+
+            // The record that holds the stream's first byte, as the mesh reader cuts the records
+            if (_cursorPosition > from) (_cursorRecord, _cursorPosition) = (0, 0);
+            long position = _cursorPosition, total = _chunkStart[^1];
+            for (int r = _cursorRecord; r < records && position < total; r++)
+            {
+                long length = Math.Min(ReadInt32(_catalog, lengths + 4 * r), total - position);
+                if (length < 0) return false;
+                if (position + length > from)
+                {
+                    (_cursorRecord, _cursorPosition) = (r, position);
+                    if (position >= from || position + length < to || length < 24) return false;
+                    if (!_opensWithGeometry.TryGetValue(position, out bool opens))
+                    {
+                        opens = await OpensWithGeometryHeaderAsync(streams, first, _chunkStart, position).ConfigureAwait(false);
+                        _opensWithGeometry[position] = opens;
+                    }
+
+                    return opens;
+                }
+
+                position += length;
+            }
+
+            // No record reaches the stream: the walk ends here, and so does the next one for a later stream
+            (_cursorRecord, _cursorPosition) = (records, position);
+            return false;
+        }
+    }
+
+    // The bytes of a set stream the set reader takes: a framed stream's header and declared XML, or the whole stream up to
+    // the end of its root element, without the white space, comments and processing instructions that may follow it
+    private static long SetDataLength(byte[] data)
+    {
+        if (data.Length >= 16 && ReadInt32(data, 0) == 100 && ReadInt32(data, 4) == 105 &&
+            ReadInt32(data, 12) is > 0 and int xmlLength && xmlLength <= data.Length - 16)
+            return 16 + xmlLength;
+        return RootElementEnd(data) ?? data.Length;
+    }
+
+    /// <summary>Where the root element of an XML document ends, found by its markup from the start: comments,
+    /// processing instructions, CDATA sections, a document type declaration and quoted attribute values are passed over
+    /// whole, so markup inside them is never taken for a tag. Null when the bytes do not read that way.</summary>
+    internal static int? RootElementEnd(ReadOnlySpan<byte> xml)
+    {
+        int depth = 0, i = 0;
+        while (i < xml.Length)
+        {
+            int open = xml[i..].IndexOf((byte)'<');
+            if (open < 0) return null;
+            i += open;
+            var rest = xml[i..];
+            int end;
+            if (rest.StartsWith("<!--"u8)) end = Skip(rest, "-->"u8, 4);
+            else if (rest.StartsWith("<![CDATA["u8)) end = Skip(rest, "]]>"u8, 9);
+            else if (rest.StartsWith("<?"u8)) end = Skip(rest, "?>"u8, 2);
+            else if (rest.StartsWith("<!"u8)) end = DeclarationEnd(rest);
+            else
+            {
+                end = TagEnd(rest);
+                if (end < 0) return null;
+                bool closing = rest.Length > 1 && rest[1] == (byte)'/';
+                bool empty = !closing && rest[end - 2] == (byte)'/';
+                if (closing) depth--;
+                else if (!empty) depth++;
+                if (depth < 0) return null;
+                if (depth == 0) return i + end;
+            }
+
+            if (end < 0) return null;
+            i += end;
+        }
+
+        return null;
+    }
+
+    // The length of markup up to and with its terminator, searched for after its opener; -1 when it does not end
+    private static int Skip(ReadOnlySpan<byte> markup, ReadOnlySpan<byte> terminator, int opener)
+    {
+        int at = markup[opener..].IndexOf(terminator);
+        return at < 0 ? -1 : opener + at + terminator.Length;
+    }
+
+    // The length of a tag up to its '>', outside quoted attribute values
+    private static int TagEnd(ReadOnlySpan<byte> tag)
+    {
+        byte quote = 0;
+        for (int j = 1; j < tag.Length; j++)
+        {
+            byte b = tag[j];
+            if (quote != 0) { if (b == quote) quote = 0; }
+            else if (b is (byte)'"' or (byte)'\'') quote = b;
+            else if (b == (byte)'>') return j + 1;
+        }
+
+        return -1;
+    }
+
+    // The length of a declaration such as a document type, with an internal subset in brackets; its quoted literals,
+    // comments and processing instructions are passed over whole
+    private static int DeclarationEnd(ReadOnlySpan<byte> declaration)
+    {
+        byte quote = 0;
+        int brackets = 0;
+        for (int j = 2; j < declaration.Length; j++)
+        {
+            byte b = declaration[j];
+            if (quote != 0) { if (b == quote) quote = 0; }
+            else if (b is (byte)'"' or (byte)'\'') quote = b;
+            else if (declaration[j..].StartsWith("<!--"u8) || declaration[j..].StartsWith("<?"u8))
+            {
+                var markup = declaration[j..];
+                int length = markup[1] == (byte)'!' ? Skip(markup, "-->"u8, 4) : Skip(markup, "?>"u8, 2);
+                if (length < 0) return -1;
+                j += length - 1;
+            }
+            else if (b == (byte)'[') brackets++;
+            else if (b == (byte)']') brackets--;
+            else if (b == (byte)'>' && brackets <= 0) return j + 1;
+        }
+
+        return -1;
+    }
+
+    // Whether the record at this offset of the chunks opens like the geometry records the mesh reader decodes; each
+    // chunk the 16 header bytes span is read once, and only up to them
+    private static async ValueTask<bool> OpensWithGeometryHeaderAsync(IReadOnlyList<LcRawStream> streams, int first, long[] chunkStart, long position)
+    {
+        var header = new byte[16];
+        int filled = 0;
+        int c = Array.FindLastIndex(chunkStart, start => start <= position);
+        while (filled < header.Length && c < chunkStart.Length - 1)
+        {
+            long at = position + filled - chunkStart[c];
+            // Only the header's bytes are kept, so a deferred chunk is neither held whole nor up to the header
+            byte[] data = await streams[first + c].GetRangeAsync(at, header.Length - filled).ConfigureAwait(false);
+            data.CopyTo(header.AsSpan(filled));
+            filled += data.Length;
+
+            c++;
+        }
+
+        return filled == header.Length && ReadInt32(header, 4) is 94 or 95 && ReadInt32(header, 12) == 60;
+    }
+
     public static NwcStreamKind Classify(LcRawStream stream) => stream.VerifiedPrefixKind ?? Classify(stream.Data);
 
     private static NwcStreamKind Classify(byte[] data) => ClassifyPrefix(data, data.Length)!.Value;
