@@ -182,9 +182,11 @@ public static class NwcTimeLinerXmlSerializer
         if (tasksElem is not null)
         {
             int taskIndex = 0;
+            // One stack for the whole schedule; a stack per root allocated even for files of flat tasks.
+            var pending = new Stack<(XElement Element, NwcTimeLinerTask? Parent, int Depth)>();
             foreach (var taskElem in tasksElem.Elements("task"))
             {
-                schedule.Tasks.Add(ParseTask(taskElem, schedule, ref taskIndex, depth: 1));
+                schedule.Tasks.Add(ParseTask(taskElem, schedule, ref taskIndex, depth: 1, pending));
             }
         }
 
@@ -195,13 +197,17 @@ public static class NwcTimeLinerXmlSerializer
     // overflowing the stack, which no caller could catch.
     internal const int MaxTaskDepth = 256;
 
-    // A task and its subtasks, read in document order with a stack of their own: each task is read by a method whose
-    // frame, about 2 KB, would otherwise be on the stack once for every level, and 257 levels overflowed the 512 KB that
-    // macOS gives a secondary thread.
-    private static NwcTimeLinerTask ParseTask(XElement elem, NwcTimeLinerSchedule schedule, ref int taskIndex, int depth)
+    // A task and its subtasks, read in document order with a stack shared across roots: each task is read by a method
+    // whose frame, about 2 KB, would otherwise be on the stack once for every level, and 257 levels overflowed the
+    // 512 KB that macOS gives a secondary thread.
+    private static NwcTimeLinerTask ParseTask(
+        XElement elem,
+        NwcTimeLinerSchedule schedule,
+        ref int taskIndex,
+        int depth,
+        Stack<(XElement Element, NwcTimeLinerTask? Parent, int Depth)> pending)
     {
         NwcTimeLinerTask? first = null;
-        var pending = new Stack<(XElement Element, NwcTimeLinerTask? Parent, int Depth)>();
         pending.Push((elem, null, depth));
         while (pending.TryPop(out var item))
         {

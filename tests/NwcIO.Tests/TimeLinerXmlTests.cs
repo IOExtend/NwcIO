@@ -44,6 +44,30 @@ public class TimeLinerXmlTests
     }
 
     [Fact]
+    public void Read_DoesNotAllocateAPendingStackPerFlatTask()
+    {
+        var xml = new StringBuilder("<exchange name=\"Flat\"><tasks>");
+        for (int i = 0; i < 20_000; i++)
+        {
+            xml.Append(CultureInfo.InvariantCulture, $"<task id=\"t{i}\" name=\"t{i}\"><planned start=\"2026-01-01T00:00:00.0000000+00:00\" end=\"2026-01-02T00:00:00.0000000+00:00\" /></task>");
+        }
+        xml.Append("</tasks></exchange>");
+        byte[] bytes = Encoding.UTF8.GetBytes(xml.ToString());
+        using (var warm = new MemoryStream(bytes))
+            _ = NwcTimeLinerXmlSerializer.Read(warm);
+
+        using var stream = new MemoryStream(bytes);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var read = NwcTimeLinerXmlSerializer.Read(stream);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(20_000, read.Tasks.Count);
+        Assert.Empty(read.Warnings);
+        // A pending stack of its own for each root grew with the number of top-level tasks
+        Assert.True(allocated < 1000L * read.Tasks.Count, $"reading {read.Tasks.Count} flat tasks allocated {allocated} bytes");
+    }
+
+    [Fact]
     public void ReadAndWrite_HandleTasksAtTheLimitOnASmallThreadStack()
     {
         // macOS gives secondary threads 512 KB, and there 257 nested reads overflowed the stack on .NET 8; a thread of
