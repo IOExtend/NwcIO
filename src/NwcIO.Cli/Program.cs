@@ -1901,6 +1901,9 @@ internal static class Program
     /// and the volume's own name compare equal too. A distinct hard link stays a distinct entry.</summary>
     internal static string CanonicalPath(string path, int depth = 0)
     {
+        // On Linux and macOS ".." leaves the folder a link led to, so a path is resolved one name at a time and not folded
+        // as it is spelled first
+        if (!OperatingSystem.IsWindows()) return Resolved(path, leaf: true, depth);
         string full = Path.GetFullPath(path);
         if (OperatingSystem.IsWindows()) full = WithoutDevicePrefix(full);
 
@@ -1935,8 +1938,6 @@ internal static class Program
         return current;
     }
 
-    /// <summary>Whether two existing paths name one file, such as two hard links to it, by the file's identity: its volume
-    /// and file index on Windows, its device and inode on Linux and macOS. False where the identity cannot be read.</summary>
     /// <summary>Whether writing a destination would replace the input: never for a destination that does not exist,
     /// which is a new entry whatever the case rules of its folder; by identity where the file system gives both, the
     /// directory entry for a writer that replaces it (<paramref name="entry"/>) and the file for any other; and by the
@@ -1944,27 +1945,102 @@ internal static class Program
     internal static bool WouldReplace(string input, string inputFull, string destination, bool entry, StringComparison pathComparison)
     {
         if (!File.Exists(destination) && !Directory.Exists(destination)) return false;
-        if (FileIdentity(input) is not null && FileIdentity(destination) is not null)
-            return entry ? IsSameEntry(ReadEntry(input), destination) : IsSameFile(input, destination);
-        return string.Equals(CanonicalPath(destination), inputFull, pathComparison);
+        bool identified = FileIdentity(input) is not null && FileIdentity(destination) is not null;
+        if (!entry)
+            return identified ? IsSameFile(input, destination) : string.Equals(CanonicalPath(destination), inputFull, pathComparison);
+
+        // A writer that replaces the entry it names replaces the input's own entry, any link the input goes through, or
+        // the entry the list is read from; another hard link to that file is another entry and is left as it is
+        var entries = InputEntries(input);
+        string named = EntryPath(destination);
+        for (int i = 0; i < entries.Count - 1; i++)
+        {
+            if (string.Equals(entries[i], named, pathComparison)) return true;
+        }
+
+        string read = entries[^1];
+        if (identified && FileIdentity(read) is not null) return IsSameEntry(read, destination);
+        // Where the entry read cannot be identified, compared by its path and by the file
+        return string.Equals(read, named, pathComparison) || string.Equals(CanonicalPath(destination), inputFull, pathComparison) ||
+            (identified && IsSameFile(input, destination));
     }
 
-    /// <summary>The directory entry a path reads: the final target of a symbolic link, or the path itself. A writer that
-    /// replaces the entry it names replaces a link's target only when it is given the target, so the input is compared
-    /// by the entry behind it.</summary>
-    internal static string ReadEntry(string path)
+    /// <summary>The directory entries a path goes through to the file it reads: the path itself, each symbolic link it
+    /// names in turn, and last the entry that is read, each spelled by <see cref="EntryPath"/>.</summary>
+    internal static List<string> InputEntries(string path)
     {
-        try
+        var entries = new List<string>();
+        string current = EntryPath(path);
+        for (int hop = 0; hop < 40; hop++)
         {
-            var info = new FileInfo(path);
-            return info.LinkTarget is not null && info.ResolveLinkTarget(returnFinalTarget: true) is { } target ? target.FullName : path;
+            entries.Add(current);
+            string? target;
+            try
+            {
+                target = new FileInfo(current).LinkTarget;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                break;
+            }
+
+            if (target is null) break;
+            // A relative target is read from the folder the link is in
+            current = EntryPath(Path.IsPathRooted(target) ? target : Path.Join(Path.GetDirectoryName(current), target));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return path;
-        }
+
+        return entries;
     }
 
+    /// <summary>A directory entry spelled by its resolved folder and its own name, so a link to a folder on the way is
+    /// followed but the entry itself is not.</summary>
+    internal static string EntryPath(string path)
+    {
+        if (!OperatingSystem.IsWindows()) return Resolved(path, leaf: false, 0);
+        string full = Path.GetFullPath(path);
+        string? folder = Path.GetDirectoryName(full);
+        return folder is null ? CanonicalPath(full) : Path.Join(CanonicalPath(folder), Path.GetFileName(full));
+    }
+
+    /// <summary>On Linux and macOS, a path resolved one name at a time as the system reads it: a link is followed where it
+    /// stands, so a "..", in the path or in a link's target, leaves the folder the link led to; the last name is followed
+    /// only with <paramref name="leaf"/>.</summary>
+    private static string Resolved(string path, bool leaf, int depth)
+    {
+        if (!Path.IsPathRooted(path)) path = Path.Join(Directory.GetCurrentDirectory(), path);
+        var parts = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        string current = "/";
+        for (int i = 0; i < parts.Length; i++)
+        {
+            string part = parts[i];
+            if (part == ".") continue;
+            if (part == "..")
+            {
+                current = Path.GetDirectoryName(current) ?? "/";
+                continue;
+            }
+
+            current = Path.Join(current, part);
+            if ((i == parts.Length - 1 && !leaf) || depth > 40) continue;
+            try
+            {
+                FileSystemInfo info = Directory.Exists(current) ? new DirectoryInfo(current) : new FileInfo(current);
+                if (info.LinkTarget is { } target)
+                {
+                    current = Resolved(target.StartsWith('/') ? target : Path.Join(Path.GetDirectoryName(current), target), leaf: true, depth + 1);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A part that cannot be inspected is kept as it is spelled
+            }
+        }
+
+        return current;
+    }
+
+    /// <summary>Whether two existing paths name one file, such as two hard links to it, by the file's identity: its volume
+    /// and file index on Windows, its device and inode on Linux and macOS. False where the identity cannot be read.</summary>
     internal static bool IsSameFile(string first, string second) =>
         FileIdentity(first) is { } a && FileIdentity(second) is { } b && a.Device == b.Device && a.File == b.File;
 

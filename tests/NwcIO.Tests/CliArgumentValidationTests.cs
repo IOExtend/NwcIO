@@ -1366,8 +1366,9 @@ public class CliArgumentValidationTests
     [Fact]
     public void NwlInput_RefusesAJsonOutputThatIsTheTargetOfTheSymbolicLinkItWasOpenedBy()
     {
-        // JSON replaces the entry it names: the target of the link the list was opened by is that list's entry, even
-        // when the list has another hard link, while the other hard link is another entry and is written
+        // JSON replaces the entry it names: the link the list was opened by, a link it goes through and the target are
+        // each an entry of that list, even when the list has another hard link, while the other hard link is another
+        // entry and is written
         string dir = Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         try
@@ -1378,19 +1379,26 @@ public class CliArgumentValidationTests
             string other = Path.Join(dir, "other.nwl");
             if (!TryHardLink(list, other)) return;
             string view = Path.Join(dir, "view.nwl");
+            string mid = Path.Join(dir, "mid.nwl");
             try
             {
-                File.CreateSymbolicLink(view, list);
+                File.CreateSymbolicLink(mid, "fed.nwl");
+                File.CreateSymbolicLink(view, "mid.nwl");
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 return; // this account may not make symbolic links
             }
 
-            var (exit, _, err) = Run([view, list]);
-            Assert.Equal(1, exit);
-            Assert.Contains("would replace it", err, StringComparison.Ordinal);
-            Assert.Equal("a.nwc\n", File.ReadAllText(view));
+            foreach (string output in new[] { list, mid, view })
+            {
+                var (exit, _, err) = Run([view, output]);
+                Assert.Equal(1, exit);
+                Assert.Contains("would replace it", err, StringComparison.Ordinal);
+                Assert.Equal("a.nwc\n", File.ReadAllText(view));
+                Assert.NotNull(new FileInfo(view).LinkTarget);
+                Assert.NotNull(new FileInfo(mid).LinkTarget);
+            }
 
             var (ok, okOut, okErr) = Run([view, other]);
             Assert.True(ok == 0, okOut + okErr);
@@ -1402,6 +1410,41 @@ public class CliArgumentValidationTests
         }
     }
 
+
+    [Fact]
+    public void NwlInput_RefusesAJsonOutputThatIsTheListALinkReachesThroughALinkedFolder()
+    {
+        // A list linked as "../list.nwl" from a folder reached through a link to it is read from the real parent folder,
+        // so a JSON output naming that list is refused
+        if (OperatingSystem.IsWindows()) return;
+        string dir = Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N"));
+        string sub = Path.Join(dir, "real", "sub");
+        Directory.CreateDirectory(sub);
+        try
+        {
+            string real = Path.Join(dir, "real");
+            WriteModel(Path.Join(real, "a.nwc"));
+            WriteModel(Path.Join(sub, "a.nwc")); // where the entry is found whichever folder it is read from
+            string list = Path.Join(real, "list.nwl");
+            File.WriteAllText(list, "a.nwc\n");
+            Directory.CreateSymbolicLink(Path.Join(dir, "dirlink"), Path.Join("real", "sub"));
+            File.CreateSymbolicLink(Path.Join(sub, "view.nwl"), Path.Join("..", "list.nwl"));
+            string view = Path.Join(dir, "dirlink", "view.nwl");
+
+            var (exit, _, err) = Run([view, list]);
+            Assert.Equal(1, exit);
+            Assert.Contains("would replace it", err, StringComparison.Ordinal);
+            Assert.Equal("a.nwc\n", File.ReadAllText(list));
+
+            var (ok, okOut, okErr) = Run([view, Path.Join(dir, "out.json")]);
+            Assert.True(ok == 0, okOut + okErr);
+            Assert.Equal("a.nwc\n", File.ReadAllText(list));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
     [Fact]
     public void WithoutStream_NamesTheEntryThatHoldsANamedStream()
     {
