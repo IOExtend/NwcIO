@@ -52,21 +52,22 @@ public static class NwcXmlSetSerializer
 
         // Serialize each item before the next is requested: a single-pass source may reuse one item. The folder depth
         // is checked as the tree is built, before the stream or a file is touched. A folder's contents are written
-        // with a stack of their own: a call per level put a frame on the stack for each one.
-        var pending = new Stack<(NwcSelectionSetFolder Folder, XElement Element, int Depth)>();
+        // with a stack of their own, since a call per level put a frame on the stack for each one. It holds one cursor
+        // per open folder, so each child's subtree is finished before the next child is looked at.
+        var pending = new Stack<(List<NwcSetItem>.Enumerator Children, XElement Element)>();
         foreach (var item in sets)
         {
             var elem = SerializeItem(item, depth: 1, nameof(sets));
             selectionsets.Add(elem);
-            if (item is NwcSelectionSetFolder top) pending.Push((top, elem, 1));
-            while (pending.TryPop(out var folder))
+            if (item is NwcSelectionSetFolder top) pending.Push((top.Children.GetEnumerator(), elem));
+            while (pending.TryPop(out var level))
             {
-                foreach (var child in folder.Folder.Children)
-                {
-                    var childElem = SerializeItem(child, folder.Depth + 1, nameof(sets));
-                    folder.Element.Add(childElem);
-                    if (child is NwcSelectionSetFolder childFolder) pending.Push((childFolder, childElem, folder.Depth + 1));
-                }
+                if (!level.Children.MoveNext()) continue;
+                pending.Push(level);
+                var child = level.Children.Current;
+                var childElem = SerializeItem(child, pending.Count + 1, nameof(sets));
+                level.Element.Add(childElem);
+                if (child is NwcSelectionSetFolder folder) pending.Push((folder.Children.GetEnumerator(), childElem));
             }
         }
 
@@ -102,9 +103,10 @@ public static class NwcXmlSetSerializer
         if (setsContainer is null) return Array.Empty<NwcSetItem>();
 
         // A folder's contents are read with a stack of their own rather than a call per level, each of which put a
-        // frame on the stack
+        // frame on the stack. It holds one cursor per open folder, so items are read in document order and the first
+        // fault in the file is the one reported.
         var list = new List<NwcSetItem>();
-        var pending = new Stack<(XElement Element, NwcSelectionSetFolder Folder, int Depth)>();
+        var pending = new Stack<(IEnumerator<XElement> Children, NwcSelectionSetFolder Folder)>();
         foreach (var elem in setsContainer.Elements())
         {
             var item = DeserializeItem(elem, depth: 1);
@@ -112,17 +114,17 @@ public static class NwcXmlSetSerializer
             {
                 list.Add(item);
             }
-            if (item is NwcSelectionSetFolder top) pending.Push((elem, top, 1));
-            while (pending.TryPop(out var folder))
+            if (item is NwcSelectionSetFolder top) pending.Push((elem.Elements().GetEnumerator(), top));
+            while (pending.TryPop(out var level))
             {
-                foreach (var child in folder.Element.Elements())
+                if (!level.Children.MoveNext()) continue;
+                pending.Push(level);
+                var child = level.Children.Current;
+                if (child.Name.LocalName is "viewfolder" or "selectionset"
+                    && DeserializeItem(child, pending.Count + 1) is { } childItem)
                 {
-                    if (child.Name.LocalName is "viewfolder" or "selectionset"
-                        && DeserializeItem(child, folder.Depth + 1) is { } childItem)
-                    {
-                        folder.Folder.Children.Add(childItem);
-                        if (childItem is NwcSelectionSetFolder childFolder) pending.Push((child, childFolder, folder.Depth + 1));
-                    }
+                    level.Folder.Children.Add(childItem);
+                    if (childItem is NwcSelectionSetFolder folder) pending.Push((child.Elements().GetEnumerator(), folder));
                 }
             }
         }
