@@ -369,8 +369,12 @@ public sealed partial class NwcAssembly
         {
             assembly.UnresolvedXRefs = Unresolved;
             assembly.SkippedXRefs = Skipped;
-            assembly.CacheExplainedXRefs = MissingCaches.Select(x => x.XRef).Concat(UnreadableCaches.Select(x => x.XRef))
+            // A cache warning may name a link that a later place still resolved, loaded or left unresolved; only a skipped
+            // reference counts as explained.
+            var explained = MissingCaches.Select(x => x.XRef).Concat(UnreadableCaches.Select(x => x.XRef))
                 .Concat(MismatchedCaches.Select(x => x.XRef)).ToHashSet();
+            explained.IntersectWith(Skipped);
+            assembly.CacheExplainedXRefs = explained;
             var added = Diagnostics(kind).ToList();
             if (added.Count == 0) return;
             assembly.Diagnostics = [.. assembly.Diagnostics, .. added];

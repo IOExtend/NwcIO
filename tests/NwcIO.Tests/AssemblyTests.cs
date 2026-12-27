@@ -486,6 +486,47 @@ public class AssemblyTests
         return warning;
     }
 
+    [Fact]
+    public void CacheExplainedXRefs_HoldsOnlySkippedLinksThatACacheWarningExplains()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-explained-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Join(dir, "sub"));
+        try
+        {
+            // Skipped: a native file with no cache, and a native file whose cache beside it is empty
+            File.WriteAllBytes(Path.Join(dir, "a.rvt"), [1]);
+            File.WriteAllBytes(Path.Join(dir, "d.rvt"), [1]);
+            File.WriteAllBytes(Path.Join(dir, "d.nwc"), []);
+            // Unresolved: an empty cache with no native file and no other place to look
+            File.WriteAllBytes(Path.Join(dir, "b.nwc"), []);
+            CreateComponentModel("m.rvt", 1, offsetX: 0).Save(Path.Join(dir, "m.nwc"));
+            string nwl = Path.Join(dir, "list.nwl");
+            File.WriteAllText(nwl, "a.rvt\nb.rvt\nd.rvt\nm.nwc\n");
+
+            var listed = NwcAssembly.OpenNwl(nwl);
+            Assert.Equal(["a.rvt", "d.rvt"], listed.SkippedXRefs.Select(x => x.EffectivePath));
+            Assert.Contains(listed.UnresolvedXRefs, x => x.EffectivePath == "b.rvt");
+            Assert.Contains(listed.Diagnostics, d => d.Code == "NwfCacheUnreadable" && d.Message.Contains("b.nwc", StringComparison.Ordinal));
+            Assert.Equal(listed.SkippedXRefs.ToHashSet(), listed.CacheExplainedXRefs);
+
+            // Loaded: an empty cache at the link's own folder is passed over, and the cache beside the .nwf is read
+            File.WriteAllBytes(Path.Join(dir, "sub", "c.nwc"), []);
+            CreateComponentModel("c.rvt", 3, offsetX: 0).Save(Path.Join(dir, "c.nwc"));
+            string nwf = Path.Join(dir, "fed.nwf");
+            WriteNwfWithXRefs(nwf, Path.Join(dir, "sub", "c.rvt"));
+
+            var federated = NwcAssembly.OpenNwf(nwf);
+            Assert.Contains(federated.Models, model => model.Meshes.Any(mesh => mesh.Id == 3));
+            Assert.Contains(federated.Diagnostics, d => d.Code == "NwfCacheUnreadable");
+            Assert.Empty(federated.SkippedXRefs);
+            Assert.Empty(federated.CacheExplainedXRefs);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData("model.rvt", false)]
     [InlineData("model.nwc", false)]
