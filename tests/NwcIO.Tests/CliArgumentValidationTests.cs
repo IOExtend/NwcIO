@@ -1298,6 +1298,64 @@ public class CliArgumentValidationTests
         }
     }
 
+    /// <summary>Makes a Windows folder case-sensitive, where the system allows it.</summary>
+    internal static bool TryMakeCaseSensitive(string dir)
+    {
+        try
+        {
+            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("fsutil.exe", ["file", "setCaseSensitiveInfo", dir, "enable"])
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            });
+            if (process is null) return false;
+            process.WaitForExit(10_000);
+            return process.HasExited && process.ExitCode == 0;
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    [Fact]
+    public void WouldReplace_TakesAMissingDestinationForANewFileAndAnExistingOneByItsIdentity()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string list = Path.Join(dir, "fed.nwl");
+            File.WriteAllText(list, "a.nwc\n");
+            string full = NwcIO.Cli.Program.CanonicalPath(list);
+            var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            Assert.True(NwcIO.Cli.Program.WouldReplace(list, full, list, entry: false, comparison));
+            Assert.False(NwcIO.Cli.Program.WouldReplace(list, full, Path.Join(dir, "other.json"), entry: true, comparison));
+
+            // A name that differs only in case is the list where the folder ignores case, and a new file where it does not
+            string variant = Path.Join(dir, "FED.nwl");
+            Assert.Equal(File.Exists(variant), NwcIO.Cli.Program.WouldReplace(list, full, variant, entry: true, comparison));
+
+            if (OperatingSystem.IsWindows())
+            {
+                // A Windows folder made case-sensitive, where the system allows it: the variant is a new file there
+                string sensitive = Path.Join(dir, "sensitive");
+                Directory.CreateDirectory(sensitive);
+                if (!TryMakeCaseSensitive(sensitive)) return;
+                WriteModel(Path.Join(sensitive, "a.nwc"));
+                string caseList = Path.Join(sensitive, "fed.nwl");
+                File.WriteAllText(caseList, "a.nwc\n");
+                var (exit, stdout, err) = Run([caseList, Path.Join(sensitive, "FED.nwl")]);
+                Assert.True(exit == 0, stdout + err);
+                Assert.Equal("a.nwc\n", File.ReadAllText(caseList));
+            }
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
     [Fact]
     public void WithoutStream_NamesTheEntryThatHoldsANamedStream()
     {

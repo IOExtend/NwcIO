@@ -1653,6 +1653,67 @@ public class AssemblyTests
         }
     }
 
+    [Fact]
+    public void OpenNwl_LoadsTwoNamedStreamsOfOneFileAndTheFileItselfAsThreeModels()
+    {
+        // On Windows a file's named streams are files of their own to a reader, though they share the file's identity
+        if (!OperatingSystem.IsWindows()) return;
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string host = Path.Join(dir, "host.nwc");
+            CreateComponentModel("A.rvt", 1, offsetX: 0).Save(host);
+            try
+            {
+                foreach (var (stream, mesh) in new[] { ("b.nwc", 2), ("c.nwc", 3) })
+                {
+                    string temporary = Path.Join(dir, "temporary.nwc");
+                    CreateComponentModel("B.rvt", mesh, offsetX: 100 * mesh).Save(temporary);
+                    File.WriteAllBytes(host + ":" + stream, File.ReadAllBytes(temporary));
+                    File.Delete(temporary);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or NotSupportedException or UnauthorizedAccessException)
+            {
+                return; // this file system has no named streams
+            }
+
+            string nwl = Path.Join(dir, "streams.nwl");
+            File.WriteAllText(nwl, "host.nwc:b.nwc\nhost.nwc:c.nwc\nhost.nwc\nhost.nwc::$DATA\n");
+            var assembly = NwcAssembly.OpenNwl(nwl);
+            Assert.Equal(3, assembly.Models.Count);
+            Assert.Equal([2, 3, 1], assembly.Models.Select(model => model.Meshes.Single().Id));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void OpenNwl_LoadsTwoModelsWhoseNamesDifferInCaseInACaseSensitiveFolder()
+    {
+        // Windows can make a folder case-sensitive; elsewhere the two names are two files anyway
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            if (OperatingSystem.IsWindows() && !CliArgumentValidationTests.TryMakeCaseSensitive(dir)) return;
+            CreateComponentModel("A.rvt", 1, offsetX: 0).Save(Path.Join(dir, "a.nwc"));
+            CreateComponentModel("B.rvt", 2, offsetX: 100).Save(Path.Join(dir, "A.nwc"));
+            if (File.ReadAllBytes(Path.Join(dir, "a.nwc")).SequenceEqual(File.ReadAllBytes(Path.Join(dir, "A.nwc")))) return;
+            string nwl = Path.Join(dir, "case.nwl");
+            File.WriteAllText(nwl, "a.nwc\nA.nwc\na.nwc\n");
+            var assembly = NwcAssembly.OpenNwl(nwl);
+            Assert.Equal([1, 2], assembly.Models.Select(model => model.Meshes.Single().Id));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -1674,7 +1735,7 @@ public class AssemblyTests
             File.WriteAllText(Path.Join(other, "F.dwg"), "x");
             File.WriteAllText(Path.Join(other, "F.nwc"), "not a container");
             File.WriteAllText(Path.Join(other, "G.dwg"), "x");
-            CreateComponentModel("Another.dwg", 4, offsetX: 100).Save(Path.Join(other, "G.nwc"));
+            CreateComponentModel(Path.Join(other, "Another.dwg"), 4, offsetX: 100).Save(Path.Join(other, "G.nwc"));
             CreateComponentModel("H.dwg", 5, offsetX: 200, sourceTimestampUtc: new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc)).Save(Path.Join(other, "H.nwc"));
             File.WriteAllText(Path.Join(other, "H.dwg"), "x");
             string nwl = Path.Join(dir, "project.nwl");
@@ -1988,6 +2049,16 @@ public class AssemblyTests
             string verbatim = @"\\?\" + Path.GetFullPath(dir);
             Assert.Equal(verbatim + @"\sub\model.nwc", NwcAssembly.JoinUnder(verbatim, "x/.././sub//model.nwc"));
             Assert.Equal(Path.Join(dir, "sub/model.nwc"), NwcAssembly.JoinUnder(dir, "sub/model.nwc"));
+
+            // An entry that leaves the list's folder and names a sibling spelled like the stand-in for that folder still
+            // names the sibling
+            if (OperatingSystem.IsWindows())
+            {
+                int depth = Path.GetFullPath(dir)[3..].Split('\\', StringSplitOptions.RemoveEmptyEntries).Length;
+                string lookalike = "\uE000nwcio" + (depth - 1);
+                Assert.Equal(Path.GetDirectoryName(verbatim) + "\\" + lookalike + @"\model.nwc",
+                    NwcAssembly.JoinUnder(verbatim, "../" + lookalike + "/model.nwc"));
+            }
         }
         finally
         {

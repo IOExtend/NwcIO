@@ -704,8 +704,7 @@ internal static class Program
                     bool positional = ReferenceEquals(destination, outputPath);
                     if (string.IsNullOrEmpty(destination) || (positional && destination == "-")) continue;
                     // Also another entry of the same file, such as a hard link, for a writer that writes into the file
-                    if (string.Equals(CanonicalPath(destination), inputFull, pathComparison) ||
-                        (positional && positionalJson ? IsSameEntry(inputPath, destination) : IsSameFile(inputPath, destination)))
+                    if (WouldReplace(inputPath, inputFull, destination, entry: positional && positionalJson, pathComparison))
                     {
                         @err.WriteLine($"Error: Output '{destination}' is the input '{inputPath}' and would replace it.");
                         return 1;
@@ -1937,6 +1936,18 @@ internal static class Program
 
     /// <summary>Whether two existing paths name one file, such as two hard links to it, by the file's identity: its volume
     /// and file index on Windows, its device and inode on Linux and macOS. False where the identity cannot be read.</summary>
+    /// <summary>Whether writing a destination would replace the input: never for a destination that does not exist,
+    /// which is a new entry whatever the case rules of its folder; by identity where the file system gives both, the
+    /// directory entry for a writer that replaces it (<paramref name="entry"/>) and the file for any other; and by the
+    /// canonical path where it does not.</summary>
+    internal static bool WouldReplace(string input, string inputFull, string destination, bool entry, StringComparison pathComparison)
+    {
+        if (!File.Exists(destination) && !Directory.Exists(destination)) return false;
+        if (FileIdentity(input) is not null && FileIdentity(destination) is not null)
+            return entry ? IsSameEntry(input, destination) : IsSameFile(input, destination);
+        return string.Equals(CanonicalPath(destination), inputFull, pathComparison);
+    }
+
     internal static bool IsSameFile(string first, string second) =>
         FileIdentity(first) is { } a && FileIdentity(second) is { } b && a.Device == b.Device && a.File == b.File;
 

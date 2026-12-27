@@ -466,8 +466,10 @@ public sealed partial class NwcAssembly
             : [];
 
         // The entry is normalized as an ordinary path is (separators, . and .., trailing dots and spaces), over stand-ins
-        // for the folder's own segments, which keep their verbatim spelling
-        const string StandIn = "\uE000nwcio";
+        // for the folder's own segments, which keep their verbatim spelling; a stand-in is no part of the entry, so no
+        // segment of the entry is taken for one of the folder's
+        string StandIn = "\uE000nwcio";
+        while (relative.Contains(StandIn, StringComparison.Ordinal)) StandIn += "\uE000";
         string ordinary = @"C:\" + string.Concat(parts.Select((_, i) => StandIn + i + "\\")) + relative;
         string[] normalized = Path.GetFullPath(ordinary)[3..].Split('\\', StringSplitOptions.RemoveEmptyEntries);
         int kept = 0;
@@ -541,15 +543,46 @@ public sealed partial class NwcAssembly
         // The key each loaded file was first known by, under its identity, so a file stated by another spelling (a
         // volume's name, a short 8.3 name, a link) is the one already loaded, while a path keeps its key when the file
         // at it is replaced
-        private readonly Dictionary<(ulong Device, ulong File), string> _keysByIdentity = [];
+        private readonly Dictionary<(ulong Device, ulong File, string Stream), string> _keysByIdentity = [];
+
+        // The identity and exact spelling each key was loaded under, so a path that matches a loaded key only when case is
+        // ignored, but names another file, as in a case-sensitive folder, is held apart
+        private readonly Dictionary<string, (string Spelling, (ulong, ulong, string)? Identity)> _loadedAs = new(StringComparer.Ordinal);
+
+        /// <summary>The identity a model is read by: its file, and on Windows the data stream of the file it names, so two
+        /// named streams of one file, or a stream and the file's own data, are two models.</summary>
+        private static (ulong Device, ulong File, string Stream)? ModelIdentity(string path) =>
+            FileSystemEntry.Identity(path) is { } id ? (id.Device, id.File, StreamOf(path)) : null;
+
+        private static string StreamOf(string path)
+        {
+            if (!OperatingSystem.IsWindows()) return "";
+            string name = Path.GetFileName(path);
+            int colon = name.IndexOf(':');
+            if (colon < 0) return "";
+            // The file's own data is its unnamed stream, however it is spelled; stream names ignore case
+            string stream = name[(colon + 1)..];
+            if (stream.EndsWith(":$DATA", StringComparison.OrdinalIgnoreCase)) stream = stream[..^6];
+            return stream.ToUpperInvariant();
+        }
 
         /// <summary>The key a file is held under: the key of a loaded path, the key of the loaded file it is another
         /// name of, or <see cref="LoadKey"/>.</summary>
         private string Key(string path)
         {
             string key = LoadKey(path);
-            if (_loadedPaths.Contains(key)) return key;
-            return FileSystemEntry.Identity(path) is { } id && _keysByIdentity.TryGetValue((id.Device, id.File), out string? known) ? known : key;
+            var id = ModelIdentity(path);
+            if (_loadedPaths.Contains(key))
+            {
+                // The same spelling keeps its key, even when the file at it was replaced; another spelling of a loaded key
+                // that is another file is held under a key of its own
+                if (!_loadedAs.TryGetValue(key.ToUpperInvariant(), out var loaded) || loaded.Spelling == key ||
+                    id is null || loaded.Identity is null || loaded.Identity == id)
+                    return key;
+                return key + "\0" + id.Value.Device + ":" + id.Value.File + ":" + id.Value.Stream;
+            }
+
+            return id is { } known && _keysByIdentity.TryGetValue(known, out string? existing) ? existing : key;
         }
 
         // Files skipped without being read, each reported once by its path; model loading never consults them
@@ -562,7 +595,9 @@ public sealed partial class NwcAssembly
         private bool MarkLoaded(string path, string key)
         {
             if (!_loadedPaths.Add(key)) return false;
-            if (FileSystemEntry.Identity(path) is { } id) _keysByIdentity.TryAdd((id.Device, id.File), key);
+            var id = ModelIdentity(path);
+            _loadedAs.TryAdd(key.ToUpperInvariant(), (key, id));
+            if (id is { } known) _keysByIdentity.TryAdd(known, key);
             return true;
         }
         private readonly Dictionary<string, RecordedSource> _recorded = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
@@ -689,7 +724,9 @@ public sealed partial class NwcAssembly
 
             if (rejected is { } mismatch)
             {
-                MismatchedCaches.Add((stated, expanded ? ShownCache(mismatch.Cache) : mismatch.Cache, mismatch.Source));
+                // The source a cache records may lie in the folder the variable names: only its file name, which is all
+                // the check compares, is reported then
+                MismatchedCaches.Add((stated, expanded ? ShownCache(mismatch.Cache) : mismatch.Cache, expanded ? FileNameOf(mismatch.Source) : mismatch.Source));
                 Skipped.Add(stated);
             }
             else
