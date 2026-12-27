@@ -154,7 +154,7 @@ public static class NwcClashBcfExporter
         var versionEntry = archive.CreateEntry("bcf.version", CompressionLevel.Optimal);
         using var writer = new StreamWriter(versionEntry.Open(), new UTF8Encoding(false));
         writer.WriteLine("""<?xml version="1.0" encoding="UTF-8"?>""");
-        writer.WriteLine("""<Version VersionId="2.1" DetailedVersion="2.1" />""");
+        writer.WriteLine("""<Version VersionId="2.1"><DetailedVersion>2.1</DetailedVersion></Version>""");
     }
 
     /// <summary>

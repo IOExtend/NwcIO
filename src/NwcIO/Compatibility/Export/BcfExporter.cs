@@ -76,7 +76,7 @@ internal static class BcfExporter
         using (var writer = new StreamWriter(versionEntry.Open(), new UTF8Encoding(false)))
         {
             writer.WriteLine("""<?xml version="1.0" encoding="UTF-8"?>""");
-            writer.WriteLine("""<Version VersionId="2.1" DetailedVersion="2.1" />""");
+            writer.WriteLine("""<Version VersionId="2.1"><DetailedVersion>2.1</DetailedVersion></Version>""");
         }
 
         // 2. Per-viewpoint topic folder
@@ -121,7 +121,7 @@ internal static class BcfExporter
         using (var writer = new StreamWriter(versionEntry.Open(), new UTF8Encoding(false)))
         {
             writer.WriteLine("""<?xml version="1.0" encoding="UTF-8"?>""");
-            writer.WriteLine("""<Version VersionId="2.1" DetailedVersion="2.1" />""");
+            writer.WriteLine("""<Version VersionId="2.1"><DetailedVersion>2.1</DetailedVersion></Version>""");
         }
 
         // 2. Per-clash topic folder
