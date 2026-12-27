@@ -1757,6 +1757,20 @@ public class CliArgumentValidationTests
                 Assert.DoesNotContain("skipped unsupported reference (not .nwc/.nwd): 'b.rvt'", err, StringComparison.Ordinal);
             }
 
+            // A native file whose name starts with a nested list's name and the words of the cache warning explains only
+            // itself: the nested list is still reported as skipped
+            const string lookalike = "nested.nwl' was not read from 'x.rvt";
+            File.WriteAllBytes(Path.Join(dir, lookalike), [1, 2, 3]);
+            File.WriteAllText(list, $"a.nwc\nnested.nwl\n{lookalike}\n");
+            foreach (string[] args in new[] { new[] { list, Path.Join(dir, "out.glb") }, new[] { list, Path.Join(dir, "out.glb"), "--report" } })
+            {
+                var (exit, stdout, err) = Run(args);
+                Assert.True(exit == 0, stdout + err);
+                Assert.Contains($"'{lookalike}' was not read from", err, StringComparison.Ordinal);
+                Assert.Contains("skipped unsupported reference (not .nwc/.nwd): 'nested.nwl'", err, StringComparison.Ordinal);
+                Assert.DoesNotContain($"skipped unsupported reference (not .nwc/.nwd): '{lookalike}'", err, StringComparison.Ordinal);
+            }
+
             // With nothing else listed, the error gives that reason too, with and without the report
             File.WriteAllText(list, "b.rvt\n");
             foreach (string[] args in new[] { new[] { list }, new[] { list, "--report" } })

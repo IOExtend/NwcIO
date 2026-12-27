@@ -69,6 +69,10 @@ public sealed partial class NwcAssembly
     /// </summary>
     public IReadOnlyList<NwcXRef> SkippedXRefs { get; internal set; } = [];
 
+    /// <summary>The skipped references whose cache warning in <see cref="Diagnostics"/> says why they were left out, so a
+    /// caller that lists both can tell them apart without reading the warnings' text.</summary>
+    internal IReadOnlySet<NwcXRef> CacheExplainedXRefs { get; set; } = new HashSet<NwcXRef>();
+
     private NwcAssembly(
         string name,
         IReadOnlyList<NwcDocument> models,
@@ -361,6 +365,8 @@ public sealed partial class NwcAssembly
         {
             assembly.UnresolvedXRefs = Unresolved;
             assembly.SkippedXRefs = Skipped;
+            assembly.CacheExplainedXRefs = MissingCaches.Select(x => x.XRef).Concat(UnreadableCaches.Select(x => x.XRef))
+                .Concat(MismatchedCaches.Select(x => x.XRef)).ToHashSet();
             var added = Diagnostics(kind).ToList();
             if (added.Count == 0) return;
             assembly.Diagnostics = [.. assembly.Diagnostics, .. added];
