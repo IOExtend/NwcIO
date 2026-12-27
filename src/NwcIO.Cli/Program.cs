@@ -710,8 +710,10 @@ internal static class Program
                         return 1;
                     }
 
-                    // An OBJ export also replaces the material library beside it
-                    if (destination.EndsWith(".obj", StringComparison.OrdinalIgnoreCase) &&
+                    // An OBJ export also replaces the material library beside it: --obj whatever its name, and the positional
+                    // output when its name selects OBJ
+                    bool writesObj = positional ? destination.EndsWith(".obj", StringComparison.OrdinalIgnoreCase) : ReferenceEquals(destination, explicitObjPath);
+                    if (writesObj &&
                         WouldReplace(inputPath, inputFull, Path.ChangeExtension(destination, ".mtl"), entry: true, pathComparison))
                     {
                         @err.WriteLine($"Error: The material library '{Path.ChangeExtension(destination, ".mtl")}' of output '{destination}' is the input '{inputPath}' and would replace it.");

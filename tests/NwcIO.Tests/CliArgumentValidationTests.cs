@@ -1471,6 +1471,15 @@ public class CliArgumentValidationTests
             var (ok, okOut, okErr) = Run([list, Path.Join(dir, "other.obj")]);
             Assert.True(ok == 0, okOut + okErr);
             Assert.Equal("a.nwc\n", File.ReadAllText(mtl));
+
+            // --obj writes OBJ whatever the name, and --glb writes no material library whatever the name
+            var (mesh, _, meshErr) = Run([list, "-", "--obj", Path.Join(dir, "out.mesh")]);
+            Assert.Equal(1, mesh);
+            Assert.Contains("would replace it", meshErr, StringComparison.Ordinal);
+            Assert.Equal("a.nwc\n", File.ReadAllText(mtl));
+            var (glb, glbOut, glbErr) = Run([list, "-", "--glb", Path.Join(dir, "out.obj")]);
+            Assert.True(glb == 0, glbOut + glbErr);
+            Assert.Equal("a.nwc\n", File.ReadAllText(mtl));
         }
         finally
         {
