@@ -1,4 +1,5 @@
 using NwcIO.Internal;
+using NwcIO.Internal.IO;
 using NwcIO.Internal.Json;
 
 namespace NwcIO.Model;
@@ -67,6 +68,14 @@ public sealed partial class NwcAssembly
     /// <see cref="OpenNwf"/>; empty for assemblies built otherwise.
     /// </summary>
     public IReadOnlyList<NwcXRef> SkippedXRefs { get; internal set; } = [];
+
+    /// <summary>
+    /// The references in <see cref="SkippedXRefs"/> whose cache warning in <see cref="Diagnostics"/>
+    /// (<c>NwfCacheMissing</c>, <c>NwfCacheUnreadable</c> or <c>NwfCacheSourceMismatch</c>) says why they were left out,
+    /// so a caller that lists both can tell them apart without reading the warnings' text. Empty for an assembly that
+    /// reads no native file through its cache.
+    /// </summary>
+    public IReadOnlySet<NwcXRef> CacheExplainedXRefs { get; internal set; } = new HashSet<NwcXRef>();
 
     private NwcAssembly(
         string name,
@@ -332,67 +341,219 @@ public sealed partial class NwcAssembly
         var primaryDoc = await OpenModel(nwfPath, options, asynchronous, cancellationToken).ConfigureAwait(false);
         var baseDir = Path.GetDirectoryName(Path.GetFullPath(nwfPath)) ?? ".";
 
-        var loader = new ReferenceLoader(primaryDoc, options, asynchronous, cancellationToken);
-        int total = 1 + (primaryDoc.XRefs?.References.Count ?? 0);
+        var loadedDocs = new List<NwcDocument> { primaryDoc };
+        var references = primaryDoc.XRefs?.References ?? [];
+        int total = 1 + references.Count;
         progress?.Report(new NwcProgress("load-models", 1, total));
-
-        if (primaryDoc.XRefs is not null && primaryDoc.XRefs.References.Count > 0)
-        {
-            int processed = 1;
-            foreach (var xref in primaryDoc.XRefs.References)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                await loader.AddAsync(xref, baseDir).ConfigureAwait(false);
-
-                // Every reference counts, including entries that did not load a model.
-                processed++;
-                progress?.Report(new NwcProgress("load-models", processed, total));
-            }
-        }
+        var loaded = await LoadReferences(references, baseDir, loadedDocs, options, progress, 1, total, asynchronous, cancellationToken)
+            .ConfigureAwait(false);
 
         cancellationToken.ThrowIfCancellationRequested();
         string assemblyName = Path.GetFileNameWithoutExtension(nwfPath);
-        var assembly = Create(assemblyName, loader.Documents);
-        var unresolved = loader.Unresolved;
-        var skipped = loader.Skipped;
-        var staleCaches = loader.StaleCaches;
-        var mismatchedCaches = loader.MismatchedCaches;
-        var unreadableCaches = loader.UnreadableCaches;
-        assembly.UnresolvedXRefs = unresolved;
-        assembly.SkippedXRefs = skipped;
-        if (unresolved.Count > 0 || skipped.Count > 0 || staleCaches.Count > 0 || mismatchedCaches.Count > 0 || unreadableCaches.Count > 0)
-        {
-            var diagnostics = assembly.Diagnostics.ToList();
-            diagnostics.AddRange(unreadableCaches.Select(x => new NwcDiagnostic(
-                NwcDiagnosticSeverity.Warning,
-                "NwfCacheUnreadable",
-                $"NWF reference '{x.XRef.EffectivePath}' was not read from '{x.Cache}': {x.Reason}")));
-            diagnostics.AddRange(mismatchedCaches.Select(x => new NwcDiagnostic(
-                NwcDiagnosticSeverity.Warning,
-                "NwfCacheSourceMismatch",
-                $"NWF reference '{x.XRef.EffectivePath}' was not read from '{x.Cache}', which was made from '{x.Source}'.")));
-            diagnostics.AddRange(staleCaches.Select(x => new NwcDiagnostic(
-                NwcDiagnosticSeverity.Warning,
-                "NwfCacheOlderThanSource",
-                $"NWF reference '{x.XRef.EffectivePath}' was read from '{x.Cache}', which is older than '{x.Source}'.")));
-            diagnostics.AddRange(unresolved.Select(x => new NwcDiagnostic(
-                NwcDiagnosticSeverity.Warning,
-                "NwfUnresolvedXref",
-                $"Unresolved NWF reference: '{x.EffectivePath}'.")));
-            diagnostics.AddRange(skipped.Select(x => new NwcDiagnostic(
-                NwcDiagnosticSeverity.Warning,
-                "NwfSkippedXref",
-                $"Skipped unsupported NWF reference: '{x.EffectivePath}'.")));
-            assembly.Diagnostics = diagnostics;
-        }
-
+        var assembly = Create(assemblyName, loadedDocs);
+        loaded.ApplyTo(assembly, "NWF reference");
         cancellationToken.ThrowIfCancellationRequested();
         return assembly;
     }
 
-    private static bool IsModelPath(string path) =>
-        path.EndsWith(".nwc", StringComparison.OrdinalIgnoreCase) ||
-        path.EndsWith(".nwd", StringComparison.OrdinalIgnoreCase);
+    /// <summary>The references of a federation that did not load as a model, and the caches read in place of newer native files.</summary>
+    private sealed record LoadedReferences(
+        List<NwcXRef> Unresolved,
+        List<NwcXRef> Skipped,
+        List<(NwcXRef XRef, string Cache, string Source)> StaleCaches,
+        List<(NwcXRef XRef, string Cache, string Source)> MismatchedCaches,
+        List<(NwcXRef XRef, string Cache, string Reason)> UnreadableCaches,
+        List<(NwcXRef XRef, string Cache)> MissingCaches)
+    {
+        public void ApplyTo(NwcAssembly assembly, string kind)
+        {
+            assembly.UnresolvedXRefs = Unresolved;
+            assembly.SkippedXRefs = Skipped;
+            // A cache warning may name a link that a later place still resolved, loaded or left unresolved; only a skipped
+            // reference counts as explained.
+            var explained = MissingCaches.Select(x => x.XRef).Concat(UnreadableCaches.Select(x => x.XRef))
+                .Concat(MismatchedCaches.Select(x => x.XRef)).ToHashSet();
+            explained.IntersectWith(Skipped);
+            assembly.CacheExplainedXRefs = explained;
+            var added = Diagnostics(kind).ToList();
+            if (added.Count == 0) return;
+            assembly.Diagnostics = [.. assembly.Diagnostics, .. added];
+        }
+
+        /// <summary>One sentence for each reference that did not load as it should, a skipped reference whose cache
+        /// already says why left out.</summary>
+        public IEnumerable<string> Describe(string kind)
+        {
+            // The endings of the generic lines for entries whose cache says why, looked up once per quote of a line
+            var explained = MismatchedCaches.Select(m => m.XRef).Concat(MissingCaches.Select(m => m.XRef))
+                .Concat(UnreadableCaches.Select(m => m.XRef)).Select(x => $"'{x.EffectivePath}'.").ToHashSet(StringComparer.Ordinal);
+            bool Explained(string message)
+            {
+                for (int quote = message.IndexOf('\''); quote >= 0; quote = message.IndexOf('\'', quote + 1))
+                {
+                    if (explained.Contains(message[quote..])) return true;
+                }
+
+                return false;
+            }
+
+            return Diagnostics(kind).Where(d => d.Code != "NwfSkippedXref" || !Explained(d.Message)).Select(d => d.Message);
+        }
+
+        private IEnumerable<NwcDiagnostic> Diagnostics(string kind) =>
+            MissingCaches.Select(x => new NwcDiagnostic(
+                NwcDiagnosticSeverity.Warning,
+                "NwfCacheMissing",
+                $"{kind} '{x.XRef.EffectivePath}' was not read from '{x.Cache}', which does not exist beside the native file."))
+            .Concat(UnreadableCaches.Select(x => new NwcDiagnostic(
+                NwcDiagnosticSeverity.Warning,
+                "NwfCacheUnreadable",
+                $"{kind} '{x.XRef.EffectivePath}' was not read from '{x.Cache}': {x.Reason}")))
+            .Concat(MismatchedCaches.Select(x => new NwcDiagnostic(
+                NwcDiagnosticSeverity.Warning,
+                "NwfCacheSourceMismatch",
+                x.Source.Length == 0
+                    ? $"{kind} '{x.XRef.EffectivePath}' was not read from '{x.Cache}', which was made from another file."
+                    : $"{kind} '{x.XRef.EffectivePath}' was not read from '{x.Cache}', which was made from '{x.Source}'.")))
+            .Concat(StaleCaches.Select(x => new NwcDiagnostic(
+                NwcDiagnosticSeverity.Warning,
+                "NwfCacheOlderThanSource",
+                $"{kind} '{x.XRef.EffectivePath}' was read from '{x.Cache}', which is older than '{x.Source}'.")))
+            .Concat(Unresolved.Select(x => new NwcDiagnostic(
+                NwcDiagnosticSeverity.Warning,
+                "NwfUnresolvedXref",
+                $"Unresolved {kind}: '{x.EffectivePath}'.")))
+            .Concat(Skipped.Select(x => new NwcDiagnostic(
+                NwcDiagnosticSeverity.Warning,
+                "NwfSkippedXref",
+                $"Skipped unsupported {kind}: '{x.EffectivePath}'.")));
+    }
+
+    /// <summary>Loads each reference once, through the Navisworks cache of a native file where needed, reporting
+    /// progress from <paramref name="processed"/> + 1 up to <paramref name="total"/>.</summary>
+    private static async ValueTask<LoadedReferences> LoadReferences(
+        IReadOnlyList<NwcXRef> references,
+        string baseDir,
+        List<NwcDocument> loadedDocs,
+        NwcReaderOptions? options,
+        IProgress<NwcProgress>? progress,
+        int processed,
+        int total,
+        bool asynchronous,
+        CancellationToken cancellationToken,
+        bool statedPathsOnly = false)
+    {
+        var loader = new ReferenceLoader(loadedDocs, options, asynchronous, cancellationToken) { StatedPathsOnly = statedPathsOnly };
+        foreach (var xref in references)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await loader.AddAsync(xref, baseDir).ConfigureAwait(false);
+
+            // Every reference counts, including entries that did not load a model.
+            processed++;
+            progress?.Report(new NwcProgress("load-models", processed, total));
+        }
+
+        return new LoadedReferences(loader.Unresolved, loader.Skipped, loader.StaleCaches, loader.MismatchedCaches, loader.UnreadableCaches, loader.MissingCaches);
+    }
+
+
+    /// <summary>Where a list entry points: a fully qualified path as it stands, and any other path within the folder of
+    /// the list. A Windows path that is rooted but not fully qualified is anchored to that folder too, never to the
+    /// process's working directory: <c>\\models\\a.nwc</c> to the root of its drive, and <c>C:a.nwc</c> to the folder when
+    /// it is on drive C; null for a drive-relative path on another drive, which is reported as unresolved.</summary>
+    internal static string? StatedPath(string path, string baseDirectory)
+    {
+        if (Path.IsPathFullyQualified(path)) return path;
+        if (!Path.IsPathRooted(path)) return JoinUnder(baseDirectory, path);
+
+        string baseRoot = Path.GetPathRoot(Path.GetFullPath(baseDirectory)) ?? "";
+        string root = Path.GetPathRoot(path) ?? "";
+        if (root.Length > 0 && (root[0] == '\\' || root[0] == '/'))
+            return JoinUnder(baseRoot, path[root.Length..]);
+        // The list's drive, whether its folder is spelled C:\ or \\?\C:\; the entry is still joined to that folder
+        bool sameDrive = DriveOf(root) is { } drive && (DriveOf(baseRoot) is { } baseDrive
+            ? char.ToUpperInvariant(drive) == char.ToUpperInvariant(baseDrive)
+            : NamesVolume(drive, baseRoot));
+        return sameDrive ? JoinUnder(baseDirectory, path[root.Length..]) : null;
+    }
+
+    /// <summary>A relative path joined to a folder. Under a verbatim or device folder on Windows (<c>\\?\</c>,
+    /// <c>\\.\</c>), which the file system takes as spelled, its separators and <c>.</c> and <c>..</c> segments are
+    /// resolved first, as they are for an ordinary folder.</summary>
+    internal static string JoinUnder(string baseDirectory, string relative)
+    {
+        if (!OperatingSystem.IsWindows() ||
+            (!baseDirectory.StartsWith(@"\\?\", StringComparison.Ordinal) && !baseDirectory.StartsWith(@"\\.\", StringComparison.Ordinal)))
+            return Path.Join(baseDirectory, relative);
+
+        string root = (Path.GetPathRoot(baseDirectory) ?? baseDirectory).TrimEnd('\\') + "\\";
+        string[] parts = baseDirectory.Length > root.Length
+            ? baseDirectory[root.Length..].Split('\\', StringSplitOptions.RemoveEmptyEntries)
+            : [];
+
+        // The entry is normalized as an ordinary path is (separators, . and .., trailing dots and spaces), over stand-ins
+        // for the folder's own segments, which keep their verbatim spelling; a stand-in is no part of the entry, so no
+        // segment of the entry is taken for one of the folder's
+        var standIn = new System.Text.StringBuilder("\uE000nwcio");
+        while (relative.Contains(standIn.ToString(), StringComparison.Ordinal)) standIn.Append('\uE000');
+        string StandIn = standIn.ToString();
+        string ordinary = @"C:\" + string.Concat(parts.Select((_, i) => StandIn + i + "\\")) + relative;
+        string[] normalized = Path.GetFullPath(ordinary)[3..].Split('\\', StringSplitOptions.RemoveEmptyEntries);
+        int kept = 0;
+        while (kept < normalized.Length && kept < parts.Length && normalized[kept] == StandIn + kept) kept++;
+        return root + string.Join('\\', parts[..kept].Concat(normalized[kept..]));
+    }
+
+    /// <summary>Whether a drive names the volume of a list opened through the volume's own name (<c>\\?\Volume{…}\</c>),
+    /// as the file system says, without the working directory.</summary>
+    private static bool NamesVolume(char drive, string baseRoot)
+    {
+        if (!baseRoot.StartsWith(@"\\?\", StringComparison.Ordinal) && !baseRoot.StartsWith(@"\\.\", StringComparison.Ordinal)) return false;
+        return FileSystemEntry.VolumeName(drive + @":\") is { } volume &&
+            string.Equals(volume[4..].TrimEnd('\\'), baseRoot[4..].TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static char? DriveOf(string root)
+    {
+        if (root.Length >= 2 && char.IsAsciiLetter(root[0]) && root[1] == ':') return root[0];
+        bool device = root.StartsWith(@"\\?\", StringComparison.Ordinal) || root.StartsWith(@"\\.\", StringComparison.Ordinal);
+        return device && root.Length >= 6 && char.IsAsciiLetter(root[4]) && root[5] == ':' ? root[4] : null;
+    }
+
+    /// <summary>The key a loaded file is known by: its full path, with a verbatim or device spelling of a drive or share
+    /// path (<c>\\?\C:\</c>, <c>\\?\UNC\</c>) read as that path on Windows, so one file stated two ways loads once.</summary>
+    internal static string LoadKey(string path)
+    {
+        string full = Path.GetFullPath(path);
+        if (!OperatingSystem.IsWindows() || (!full.StartsWith(@"\\?\", StringComparison.Ordinal) && !full.StartsWith(@"\\.\", StringComparison.Ordinal)))
+            return full;
+        string rest = full[4..];
+        // Only where the ordinary spelling names the same entry: a verbatim path keeps a trailing dot or space that the
+        // ordinary one drops, so then it names another file
+        string? ordinary = rest.StartsWith(@"UNC\", StringComparison.OrdinalIgnoreCase) ? @"\\" + rest[4..]
+            : rest.Length >= 2 && char.IsAsciiLetter(rest[0]) && rest[1] == ':' ? rest : null;
+        return ordinary is not null && Path.GetFullPath(ordinary) == ordinary ? ordinary : full;
+    }
+
+    private static bool IsModelPath(string path)
+    {
+        string name = ModelName(path);
+        return name.EndsWith(".nwc", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".nwd", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>The name a file is read by: on Windows, an ordinary path as the system resolves it (without a dot or
+    /// space that ends it) and without the <c>:$DATA</c> type of a data stream, so <c>a.nwc.</c>, <c>a.nwc::$DATA</c> and
+    /// <c>a.nwc:b.nwc:$DATA</c> read as <c>a.nwc</c> and the stream <c>b.nwc</c>; a verbatim path keeps its spelling.</summary>
+    internal static string ModelName(string path)
+    {
+        if (!OperatingSystem.IsWindows()) return path;
+        string name = path.StartsWith(@"\\?\", StringComparison.Ordinal) || path.StartsWith(@"\\.\", StringComparison.Ordinal)
+            ? path
+            : Path.GetFullPath(path);
+        if (name.EndsWith(":$DATA", StringComparison.OrdinalIgnoreCase)) name = name[..^6];
+        return name.EndsWith(':') ? name[..^1] : name;
+    }
 
     // Native files Navisworks reads and caches as .nwc. A reference with another extension, such as a texture,
     // is never read through a cache.
@@ -418,29 +579,124 @@ public sealed partial class NwcAssembly
     /// Loads the references of a federation, each file once, through the Navisworks cache of a native file where
     /// needed, and collects what did not load.
     /// </summary>
-    private sealed class ReferenceLoader(NwcDocument first, NwcReaderOptions? options, bool asynchronous, CancellationToken cancellationToken)
+    private sealed class ReferenceLoader(List<NwcDocument> documents, NwcReaderOptions? options, bool asynchronous, CancellationToken cancellationToken)
     {
         private readonly HashSet<string> _loadedPaths = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
+        // The key each loaded file was first known by, under its identity, so a file stated by another spelling (a
+        // volume's name, a short 8.3 name, a link) is the one already loaded, while a path keeps its key when the file
+        // at it is replaced
+        private readonly Dictionary<(ulong Device, ulong File, string Stream), string> _keysByIdentity = [];
+
+        // The identity and exact spelling each key was loaded under, so a path that matches a loaded key only when case is
+        // ignored, but names another file, as in a case-sensitive folder, is held apart
+        private readonly Dictionary<string, (string Spelling, (ulong, ulong, string)? Identity)> _loadedAs = new(StringComparer.Ordinal);
+
+        /// <summary>The identity a model is read by: its file, and on Windows the data stream of the file it names, so two
+        /// named streams of one file, or a stream and the file's own data, are two models.</summary>
+        private static (ulong Device, ulong File, string Stream)? ModelIdentity(string path) =>
+            FileSystemEntry.Identity(path) is { } id ? (id.Device, id.File, StreamOf(path)) : null;
+
+        private static string StreamOf(string path)
+        {
+            if (!OperatingSystem.IsWindows()) return "";
+            string name = Path.GetFileName(path);
+            int colon = name.IndexOf(':');
+            if (colon < 0) return "";
+            // The file's own data is its unnamed stream, however it is spelled; stream names ignore case
+            string stream = name[(colon + 1)..];
+            if (stream.EndsWith(":$DATA", StringComparison.OrdinalIgnoreCase)) stream = stream[..^6];
+            return stream.ToUpperInvariant();
+        }
+
+        /// <summary>The key a file is held under: the key of a loaded path, the key of the loaded file it is another
+        /// name of, or <see cref="LoadKey"/>.</summary>
+        private string Key(string path)
+        {
+            string key = LoadKey(path);
+            var id = ModelIdentity(path);
+            if (_loadedPaths.Contains(key))
+            {
+                // The same spelling keeps its key, even when the file at it was replaced; another spelling of a loaded key
+                // that is another file is held under a key of its own
+                if (!_loadedAs.TryGetValue(key.ToUpperInvariant(), out var loaded) || loaded.Spelling == key ||
+                    id is null || loaded.Identity is null || loaded.Identity == id)
+                    return key;
+                // A file already loaded by another name keeps the key it was loaded under
+                if (_keysByIdentity.TryGetValue(id.Value, out string? other)) return other;
+                return key + "\0" + id.Value.Device + ":" + id.Value.File + ":" + id.Value.Stream;
+            }
+
+            return id is { } known && _keysByIdentity.TryGetValue(known, out string? existing) ? existing : key;
+        }
+
+        // Files skipped without being read, each reported once by its path; model loading never consults them
+        private readonly HashSet<string> _skippedPaths = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
+        /// <summary>Marks a file skipped, and whether it was not skipped yet.</summary>
+        private bool MarkSkipped(string path) => _skippedPaths.Add(LoadKey(path));
+
+        /// <summary>Marks a file loaded as a model under its key, and whether it was not loaded yet.</summary>
+        private bool MarkLoaded(string path, string key)
+        {
+            if (!_loadedPaths.Add(key)) return false;
+            var id = ModelIdentity(path);
+            _loadedAs.TryAdd(key.ToUpperInvariant(), (key, id));
+            if (id is { } known) _keysByIdentity.TryAdd(known, key);
+            return true;
+        }
         private readonly Dictionary<string, RecordedSource> _recorded = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
-        public List<NwcDocument> Documents { get; } = [first];
+        public List<NwcDocument> Documents => documents;
+
+        /// <summary>Read each entry only at the path it states, absolute or relative to the base directory, as a list
+        /// file's entries are, rather than also at the shorter suffixes an NWF link of a moved project may need; a list
+        /// cannot name another federation, so a .nwf or .nwl entry is skipped without a lookup.</summary>
+        public bool StatedPathsOnly { get; init; }
+
+        private IEnumerable<string> Candidates(NwcXRef xref, string baseDirectory)
+        {
+            if (!StatedPathsOnly) return xref.CandidatePaths(baseDirectory);
+            string path = Path.DirectorySeparatorChar == '\\' ? xref.EffectivePath : xref.EffectivePath.Replace('\\', '/');
+            return StatedPath(path, baseDirectory) is { } stated ? [stated] : [];
+        }
         public List<NwcXRef> Unresolved { get; } = [];
         public List<NwcXRef> Skipped { get; } = [];
         public List<(NwcXRef XRef, string Cache, string Source)> StaleCaches { get; } = [];
         public List<(NwcXRef XRef, string Cache, string Source)> MismatchedCaches { get; } = [];
         public List<(NwcXRef XRef, string Cache, string Reason)> UnreadableCaches { get; } = [];
+        public List<(NwcXRef XRef, string Cache)> MissingCaches { get; } = [];
 
-        public async ValueTask AddAsync(NwcXRef xref, string baseDirectory)
+        public async ValueTask AddAsync(NwcXRef stated, string baseDirectory)
         {
+            // A list entry is looked up with its environment variables expanded, and reported as the list states it
+            NwcXRef xref = StatedPathsOnly ? stated with { OriginalPath = Environment.ExpandEnvironmentVariables(stated.OriginalPath) } : stated;
+            // A list entry's one place is its stated path, so where a variable was expanded, a path reported for it, the
+            // cache beside it or the file itself, is spelled from the entry as written and never carries the value
+            bool expanded = !ReferenceEquals(xref, stated) && xref.OriginalPath != stated.OriginalPath;
+            string ShownCache(string cache) => expanded ? CachePath(stated.EffectivePath) : Path.GetFullPath(cache);
+            string ShownSource(string candidate) => expanded ? stated.EffectivePath : candidate;
+            string ShownReason(string reason, string cache, string candidate) => !expanded ? reason : reason
+                .Replace(Path.GetFullPath(cache), ShownCache(cache), StringComparison.Ordinal)
+                .Replace(cache, ShownCache(cache), StringComparison.Ordinal)
+                .Replace(Path.GetFullPath(candidate), ShownSource(candidate), StringComparison.Ordinal)
+                .Replace(candidate, ShownSource(candidate), StringComparison.Ordinal);
+            if (StatedPathsOnly && ExtensionOf(xref.EffectivePath).ToLowerInvariant() is ".nwf" or ".nwl")
+            {
+                Skipped.Add(stated);
+                return;
+            }
+
             if (!IsNativeSource(xref))
             {
-                if (!xref.TryResolve(baseDirectory, out string resolved))
+                string? resolved = Candidates(xref, baseDirectory).FirstOrDefault(File.Exists);
+                if (resolved is null)
                 {
-                    Unresolved.Add(xref);
+                    Unresolved.Add(stated);
                 }
                 else if (!IsModelPath(resolved))
                 {
-                    if (_loadedPaths.Add(Path.GetFullPath(resolved))) Skipped.Add(xref);
+                    if (MarkSkipped(resolved)) Skipped.Add(stated);
                 }
                 else
                 {
@@ -455,14 +711,20 @@ public sealed partial class NwcAssembly
             // otherwise a cache with its name there is read if it was made from the linked file.
             (string Cache, string Source)? rejected = null;
             var reportedUnreadable = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-            foreach (string candidate in xref.CandidatePaths(baseDirectory))
+            foreach (string candidate in Candidates(xref, baseDirectory))
             {
                 string cache = CachePath(candidate);
                 bool native = File.Exists(candidate);
                 if (!File.Exists(cache))
                 {
                     if (!native) continue;
-                    if (_loadedPaths.Add(Path.GetFullPath(candidate))) Skipped.Add(xref);
+                    // A native file with no cache beside it is skipped for that reason, not for its extension
+                    if (MarkSkipped(candidate))
+                    {
+                        MissingCaches.Add((stated, ShownCache(cache)));
+                        Skipped.Add(stated);
+                    }
+
                     return;
                 }
 
@@ -470,12 +732,11 @@ public sealed partial class NwcAssembly
                 if (verdict == CacheVerdict.NotAContainer)
                 {
                     // Passed over, but not unnoticed: the caller sees which file stood in the way and why, by its full path
-                    // and once for each file, even when two of the places the link may point to name it
-                    string fullCache = Path.GetFullPath(cache);
-                    if (reportedUnreadable.Add(fullCache)) UnreadableCaches.Add((xref, fullCache, reason!));
+                    // and once per cache path for each link, even when two of the places the link may point to name it
+                    if (reportedUnreadable.Add(Key(cache))) UnreadableCaches.Add((stated, ShownCache(cache), ShownReason(reason!, cache, candidate)));
                     // A file that is no container at all is no cache: the lookup goes on, unless a native file pins it
                     if (!native) continue;
-                    if (_loadedPaths.Add(Path.GetFullPath(candidate))) Skipped.Add(xref);
+                    if (MarkSkipped(candidate)) Skipped.Add(stated);
                     return;
                 }
 
@@ -500,7 +761,7 @@ public sealed partial class NwcAssembly
                     bool stale = recorded.TimestampUtc is { } recordedTime
                         ? sourceTime.AddTicks(-(sourceTime.Ticks % TimeSpan.TicksPerSecond)) > recordedTime
                         : sourceTime > recorded.FileTimeUtc;
-                    if (stale) StaleCaches.Add((xref, cache, candidate));
+                    if (stale) StaleCaches.Add((stated, expanded ? ShownCache(cache) : cache, ShownSource(candidate)));
                 }
 
                 return;
@@ -508,12 +769,14 @@ public sealed partial class NwcAssembly
 
             if (rejected is { } mismatch)
             {
-                MismatchedCaches.Add((xref, mismatch.Cache, mismatch.Source));
-                Skipped.Add(xref);
+                // The source a cache records may be spelled with the variable's value, in its folder or its name, so it
+                // is not reported then
+                MismatchedCaches.Add((stated, expanded ? ShownCache(mismatch.Cache) : mismatch.Cache, expanded ? "" : mismatch.Source));
+                Skipped.Add(stated);
             }
             else
             {
-                Unresolved.Add(xref);
+                Unresolved.Add(stated);
             }
         }
 
@@ -522,7 +785,7 @@ public sealed partial class NwcAssembly
         /// decoded or handed to a placement callback; only a model already loaded is judged from what it recorded.</summary>
         private async ValueTask<(CacheVerdict Verdict, RecordedSource Recorded, string? Reason)> LoadIfMadeFromAsync(string cache, NwcXRef xref)
         {
-            string full = Path.GetFullPath(cache);
+            string full = Key(cache);
             if (_loadedPaths.Contains(full) && _recorded.TryGetValue(full, out var loaded))
             {
                 // A model an explicit link opened from a header that stops inside its source record names no source
@@ -559,12 +822,12 @@ public sealed partial class NwcAssembly
         // Load every accepted file once, whatever the stored path spelled like.
         private async ValueTask LoadOnceAsync(string path, Func<string?, bool>? check)
         {
-            string full = Path.GetFullPath(path);
+            string full = Key(path);
             if (_loadedPaths.Contains(full)) return;
             var readOptions = check is null ? options : (options ?? NwcReaderOptions.Default).WithSourceCheck(check);
             DateTime fileTime = File.GetLastWriteTimeUtc(path);
             var model = await OpenModel(path, readOptions, asynchronous, cancellationToken).ConfigureAwait(false);
-            _loadedPaths.Add(full);
+            MarkLoaded(path, full);
             _recorded[full] = new RecordedSource(model.FileInfo.SourcePath, model.FileInfo.SourceTimestampUtc, fileTime,
                 model.FileInfo.SourceRecordComplete);
             Documents.Add(model);
@@ -581,8 +844,14 @@ public sealed partial class NwcAssembly
             !recorded.Equals(FileNameOf(xref.RemappedPath), StringComparison.OrdinalIgnoreCase);
     }
 
-    private static string FileNameOf(string? path) =>
-        string.IsNullOrEmpty(path) ? "" : path[(path.LastIndexOfAny(['/', '\\']) + 1)..];
+    // The name after the last folder, or after a drive designator with no folder, as in C:model.rvt
+    private static string FileNameOf(string? path)
+    {
+        if (string.IsNullOrEmpty(path)) return "";
+        int start = path.LastIndexOfAny(['/', '\\']) + 1;
+        if (start == 0 && path.Length >= 2 && char.IsAsciiLetter(path[0]) && path[1] == ':') start = 2;
+        return path[start..];
+    }
 
     private static string CachePath(string path)
     {

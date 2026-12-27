@@ -16,6 +16,16 @@
     <ProjectReference Include="..\NwcIO.Scene\NwcIO.Scene.csproj" />
   </ItemGroup>
 
+  <PropertyGroup>
+    <!-- The file system queries are compiled in from the library, under the CLI's own namespace, so the CLI keeps to the
+         library's public API -->
+    <DefineConstants>$(DefineConstants);NWCIO_CLI</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\NwcIO\Internal\IO\FileSystemEntry.cs" Link="Internal\FileSystemEntry.cs" />
+  </ItemGroup>
+
   <ItemGroup>
     <InternalsVisibleTo Include="NwcIO.Tests" />
   </ItemGroup>

@@ -20,6 +20,10 @@ public class CliArgumentValidationTests
         return path;
     }
 
+    internal static void WriteModelFile(string path) => WriteModel(path);
+
+    internal static (int ExitCode, string StdOut, string StdErr) RunCli(params string[] args) => Run(args);
+
     private static void WriteModel(string path) =>
         new NwcDocumentBuilder().SetFileInfo("test.rvt")
             .AddMesh(new NwcMesh
@@ -997,6 +1001,1029 @@ public class CliArgumentValidationTests
         }
         finally
         {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void NwlInput_LoadsTheListedModelsAndWarnsAboutAMissingOne()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            WriteModel(Path.Join(dir, "a.nwc"));
+            WriteModel(Path.Join(dir, "b.nwc"));
+            string list = Path.Join(dir, "fed.nwl");
+            File.WriteAllText(list, "a.nwc\nb.nwc\nmissing.nwc\n");
+
+            var (exit, stdout, err) = Run([list]);
+
+            Assert.True(exit == 0, err);
+            Assert.True(File.Exists(Path.Join(dir, "fed.glb")), stdout + err);
+            Assert.Equal(1, err.Split("missing.nwc").Length - 1);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Theory]
+    [InlineData("positional")]
+    [InlineData("scene")]
+    [InlineData("relative")]
+    public void NwlInput_RefusesAnOutputThatIsTheList(string target)
+    {
+        string dir = Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Join(dir, "sub"));
+        try
+        {
+            WriteModel(Path.Join(dir, "a.nwc"));
+            string list = Path.Join(dir, "fed.nwl");
+            File.WriteAllText(list, "a.nwc\n");
+            byte[] before = File.ReadAllBytes(list);
+            string alias = Path.Join(dir, "sub", "..", "fed.nwl");
+
+            var (exit, _, err) = target switch
+            {
+                "positional" => Run([list, list]),
+                "scene" => Run([list, "--scene", list]),
+                _ => Run([list, alias]),
+            };
+
+            Assert.Equal(1, exit);
+            Assert.Contains("would replace it", err, StringComparison.Ordinal);
+            Assert.Equal(before, File.ReadAllBytes(list));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Theory]
+    [InlineData("link")]
+    [InlineData("verbatim")]
+    public void NwlInput_RefusesAnOutputThatIsTheListByAnotherSpelling(string spelling)
+    {
+        string dir = Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N"));
+        string real = Path.Join(dir, "real");
+        Directory.CreateDirectory(real);
+        try
+        {
+            WriteModel(Path.Join(real, "a.nwc"));
+            string list = Path.Join(real, "fed.nwl");
+            File.WriteAllText(list, "a.nwc\n");
+            byte[] before = File.ReadAllBytes(list);
+            string other;
+            if (spelling == "link")
+            {
+                string alias = Path.Join(dir, "alias");
+                try
+                {
+                    Directory.CreateSymbolicLink(alias, real);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    return; // this account may not create links
+                }
+
+                other = Path.Join(alias, "fed.nwl");
+            }
+            else
+            {
+                if (!OperatingSystem.IsWindows()) return;
+                other = @"\\?\" + list;
+            }
+
+            foreach (string[] args in new[] { new[] { list, other }, new[] { other, list }, new[] { list, "--scene", other } })
+            {
+                var (exit, _, err) = Run(args);
+                Assert.Equal(1, exit);
+                Assert.Contains("would replace it", err, StringComparison.Ordinal);
+                Assert.Equal(before, File.ReadAllBytes(list));
+            }
+
+            // A distinct destination beside the list is still written
+            var (ok, stdout, okErr) = Run([list, Path.Join(dir, "out.glb")]);
+            Assert.True(ok == 0, stdout + okErr);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void NwlInput_RefusesADefaultOutputThatLinksToTheList(bool linked)
+    {
+        string dir = Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            WriteModel(Path.Join(dir, "a.nwc"));
+            string list = Path.Join(dir, "fed.nwl");
+            File.WriteAllText(list, "a.nwc\n");
+            byte[] before = File.ReadAllBytes(list);
+            string defaultGlb = Path.Join(dir, "fed.glb");
+            if (linked)
+            {
+                try
+                {
+                    File.CreateSymbolicLink(defaultGlb, list);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    return; // this account may not create links
+                }
+            }
+
+            var (exit, stdout, err) = Run([list]);
+            if (linked)
+            {
+                Assert.Equal(1, exit);
+                Assert.Contains("would replace it", err, StringComparison.Ordinal);
+                Assert.Equal(before, File.ReadAllBytes(list));
+            }
+            else
+            {
+                // A default beside the list that is a file of its own is written as before
+                Assert.True(exit == 0, stdout + err);
+                Assert.True(new FileInfo(defaultGlb).Length > 0);
+                Assert.Equal(before, File.ReadAllBytes(list));
+            }
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    internal static bool TryHardLink(string target, string link)
+    {
+        try
+        {
+            var start = OperatingSystem.IsWindows()
+                ? new System.Diagnostics.ProcessStartInfo("cmd.exe", ["/c", "mklink", "/H", link, target])
+                : new System.Diagnostics.ProcessStartInfo("ln", [target, link]);
+            start.RedirectStandardOutput = true;
+            start.RedirectStandardError = true;
+            using var process = System.Diagnostics.Process.Start(start)!;
+            process.WaitForExit();
+            return process.ExitCode == 0 && File.Exists(link);
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            return false;
+        }
+    }
+
+    [Theory]
+    [InlineData("nwf-xml")]
+    [InlineData("html")]
+    [InlineData("json")]
+    public void NwlInput_RefusesAnOutputThatIsAHardLinkToTheList(string export)
+    {
+        string dir = Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            WriteModel(Path.Join(dir, "a.nwc"));
+            string list = Path.Join(dir, "fed.nwl");
+            File.WriteAllText(list, "a.nwc\n");
+            byte[] before = File.ReadAllBytes(list);
+            string extension = export == "nwf-xml" ? ".nwf.xml" : "." + export;
+            string link = Path.Join(dir, "link" + extension);
+            if (!TryHardLink(list, link)) return; // this file system or account may not make hard links
+
+            string[] args = export == "nwf-xml" ? [list, Path.Join(dir, "out.glb"), "--nwf-xml", link] : [list, link];
+            var (exit, stdout, err) = Run(args);
+            if (export == "json")
+            {
+                // JSON replaces the directory entry it names, so the list behind the other link is left as it is
+                Assert.True(exit == 0, stdout + err);
+                Assert.Equal(before, File.ReadAllBytes(list));
+                Assert.NotEqual(before, File.ReadAllBytes(link));
+                return;
+            }
+
+            Assert.Equal(1, exit);
+            Assert.Contains("would replace it", err, StringComparison.Ordinal);
+            Assert.Equal(before, File.ReadAllBytes(list));
+
+            // A file of its own at that name is written
+            File.Delete(link);
+            File.WriteAllText(link, "old");
+            var (ok, okOut, okErr) = Run(args);
+            Assert.True(ok == 0, okOut + okErr);
+            Assert.NotEqual("old", File.ReadAllText(link));
+            Assert.Equal(before, File.ReadAllBytes(list));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void ManifestInput_RefusesAnOutputThatIsTheManifest()
+    {
+        string dir = Path.GetFullPath(Path.Join(Path.GetTempPath(), "cli-manifest-" + Guid.NewGuid().ToString("N")));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string models = Path.Join(dir, "models");
+            Directory.CreateDirectory(models);
+            WriteModel(Path.Join(models, "a.nwc"));
+            string manifest = Path.Join(dir, "fed.nwf.xml");
+            var (made, madeOut, madeErr) = Run([models, Path.Join(dir, "first.glb"), "--nwf-xml", manifest]);
+            Assert.True(made == 0 && File.Exists(manifest), madeOut + madeErr);
+            byte[] before = File.ReadAllBytes(manifest);
+            string spelled = Path.Join(dir, "models", "..", "fed.nwf.xml");
+            string? link = null;
+            try
+            {
+                link = Path.Join(dir, "link.nwf.xml");
+                File.CreateSymbolicLink(link, manifest);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                link = null; // this account may not make symbolic links
+            }
+
+            var cases = new List<string[]> { new[] { manifest, manifest }, new[] { manifest, spelled }, new[] { manifest, "--glb", spelled }, new[] { manifest, Path.Join(dir, "out.glb"), "--nwf-xml", spelled } };
+            if (link is not null) cases.Add([manifest, "--glb", link]);
+            foreach (string[] args in cases)
+            {
+                var (exit, _, err) = Run(args);
+                Assert.Equal(1, exit);
+                Assert.Contains("would replace it", err, StringComparison.Ordinal);
+                Assert.Equal(before, File.ReadAllBytes(manifest));
+            }
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void ManifestInput_LeavesTheManifestAsItIsWhenJsonReplacesAHardLinkToIt()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "cli-manifest-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string models = Path.Join(dir, "models");
+            Directory.CreateDirectory(models);
+            WriteModel(Path.Join(models, "a.nwc"));
+            string manifest = Path.Join(dir, "fed.nwf.xml");
+            var (made, madeOut, madeErr) = Run([models, Path.Join(dir, "first.glb"), "--nwf-xml", manifest]);
+            Assert.True(made == 0 && File.Exists(manifest), madeOut + madeErr);
+            byte[] before = File.ReadAllBytes(manifest);
+            string link = Path.Join(dir, "link.json");
+            if (!TryHardLink(manifest, link)) return;
+
+            var (exit, stdout, err) = Run([manifest, link]);
+            Assert.True(exit == 0, stdout + err);
+            Assert.Equal(before, File.ReadAllBytes(manifest));
+            Assert.NotEqual(before, File.ReadAllBytes(link));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    /// <summary>Makes a Windows folder case-sensitive, where the system allows it.</summary>
+    internal static bool TryMakeCaseSensitive(string dir)
+    {
+        try
+        {
+            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("fsutil.exe", ["file", "setCaseSensitiveInfo", dir, "enable"])
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            });
+            if (process is null) return false;
+            process.WaitForExit(10_000);
+            return process.HasExited && process.ExitCode == 0;
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    [Fact]
+    public void WouldReplace_TakesAMissingDestinationForANewFileAndAnExistingOneByItsIdentity()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string list = Path.Join(dir, "fed.nwl");
+            File.WriteAllText(list, "a.nwc\n");
+            string full = NwcIO.Cli.Program.CanonicalPath(list);
+            var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            Assert.True(NwcIO.Cli.Program.WouldReplace(list, full, list, entry: false, comparison));
+            Assert.False(NwcIO.Cli.Program.WouldReplace(list, full, Path.Join(dir, "other.json"), entry: true, comparison));
+
+            // A name that differs only in case is the list where the folder ignores case, and a new file where it does not
+            string variant = Path.Join(dir, "FED.nwl");
+            Assert.Equal(File.Exists(variant), NwcIO.Cli.Program.WouldReplace(list, full, variant, entry: true, comparison));
+
+            if (OperatingSystem.IsWindows())
+            {
+                // A Windows folder made case-sensitive, where the system allows it: the variant is a new file there
+                string sensitive = Path.Join(dir, "sensitive");
+                Directory.CreateDirectory(sensitive);
+                if (!TryMakeCaseSensitive(sensitive)) return;
+                WriteModel(Path.Join(sensitive, "a.nwc"));
+                string caseList = Path.Join(sensitive, "fed.nwl");
+                File.WriteAllText(caseList, "a.nwc\n");
+                var (exit, stdout, err) = Run([caseList, Path.Join(sensitive, "FED.nwl")]);
+                Assert.True(exit == 0, stdout + err);
+                Assert.Equal("a.nwc\n", File.ReadAllText(caseList));
+
+                // A hard link whose name differs only in case is another entry: JSON replaces it and leaves the list
+                File.Delete(Path.Join(sensitive, "FED.nwl"));
+                if (!TryHardLink(caseList, Path.Join(sensitive, "FED.nwl"))) return;
+                var (linked, linkedOut, linkedErr) = Run([caseList, Path.Join(sensitive, "FED.nwl")]);
+                Assert.True(linked == 0, linkedOut + linkedErr);
+                Assert.Equal("a.nwc\n", File.ReadAllText(caseList));
+            }
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void NwlInput_RefusesAJsonOutputThatIsTheTargetOfTheSymbolicLinkItWasOpenedBy()
+    {
+        // JSON replaces the entry it names: the link the list was opened by, a link it goes through and the target are
+        // each an entry of that list, even when the list has another hard link, while the other hard link is another
+        // entry and is written
+        string dir = Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            WriteModel(Path.Join(dir, "a.nwc"));
+            string list = Path.Join(dir, "fed.nwl");
+            File.WriteAllText(list, "a.nwc\n");
+            string other = Path.Join(dir, "other.nwl");
+            if (!TryHardLink(list, other)) return;
+            string view = Path.Join(dir, "view.nwl");
+            string mid = Path.Join(dir, "mid.nwl");
+            try
+            {
+                File.CreateSymbolicLink(mid, "fed.nwl");
+                File.CreateSymbolicLink(view, "mid.nwl");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return; // this account may not make symbolic links
+            }
+
+            foreach (string output in new[] { list, mid, view })
+            {
+                var (exit, _, err) = Run([view, output]);
+                Assert.Equal(1, exit);
+                Assert.Contains("would replace it", err, StringComparison.Ordinal);
+                Assert.Equal("a.nwc\n", File.ReadAllText(view));
+                Assert.NotNull(new FileInfo(view).LinkTarget);
+                Assert.NotNull(new FileInfo(mid).LinkTarget);
+            }
+
+            var (ok, okOut, okErr) = Run([view, other]);
+            Assert.True(ok == 0, okOut + okErr);
+            Assert.Equal("a.nwc\n", File.ReadAllText(view));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+
+    [Fact]
+    public void NwlInput_RefusesAJsonOutputThatIsTheListALinkReachesThroughALinkedFolder()
+    {
+        // A list linked as "../list.nwl" from a folder reached through a link to it is read from the real parent folder,
+        // so a JSON output naming that list is refused
+        if (OperatingSystem.IsWindows()) return;
+        string dir = Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N"));
+        string sub = Path.Join(dir, "real", "sub");
+        Directory.CreateDirectory(sub);
+        try
+        {
+            string real = Path.Join(dir, "real");
+            WriteModel(Path.Join(real, "a.nwc"));
+            WriteModel(Path.Join(sub, "a.nwc")); // where the entry is found whichever folder it is read from
+            string list = Path.Join(real, "list.nwl");
+            File.WriteAllText(list, "a.nwc\n");
+            Directory.CreateSymbolicLink(Path.Join(dir, "dirlink"), Path.Join("real", "sub"));
+            File.CreateSymbolicLink(Path.Join(sub, "view.nwl"), Path.Join("..", "list.nwl"));
+            string view = Path.Join(dir, "dirlink", "view.nwl");
+
+            var (exit, _, err) = Run([view, list]);
+            Assert.Equal(1, exit);
+            Assert.Contains("would replace it", err, StringComparison.Ordinal);
+            Assert.Equal("a.nwc\n", File.ReadAllText(list));
+
+            var (ok, okOut, okErr) = Run([view, Path.Join(dir, "out.json")]);
+            Assert.True(ok == 0, okOut + okErr);
+            Assert.Equal("a.nwc\n", File.ReadAllText(list));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+    [Fact]
+    public void NwlInput_RefusesOnWindowsAnObjOutputEndingInADotWhoseMaterialLibraryHoldsTheList()
+    {
+        // Windows drops the dot that ends "out.obj.", so the exporter writes out.mtl, which here holds the list in a stream
+        if (!OperatingSystem.IsWindows()) return;
+        string dir = Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            WriteModel(Path.Join(dir, "a.nwc"));
+            string mtl = Path.Join(dir, "out.mtl");
+            File.WriteAllText(mtl, "");
+            string list = mtl + ":list.nwl";
+            try
+            {
+                File.WriteAllText(list, "a.nwc\n");
+            }
+            catch (Exception ex) when (ex is IOException or NotSupportedException or UnauthorizedAccessException)
+            {
+                return; // this file system has no named streams
+            }
+
+            foreach (string output in new[] { "out.obj", "out.obj." })
+            {
+                var (exit, _, err) = Run([list, "-", "--obj", Path.Join(dir, output)]);
+                Assert.Equal(1, exit);
+                Assert.Contains("would replace it", err, StringComparison.Ordinal);
+                Assert.Equal("", File.ReadAllText(mtl));
+            }
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void NwlInput_RefusesAnObjOutputWhoseMaterialLibraryIsTheList()
+    {
+        // The list is a link to the .mtl that an OBJ export writes beside its output
+        if (OperatingSystem.IsWindows()) return;
+        string dir = Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            WriteModel(Path.Join(dir, "a.nwc"));
+            string mtl = Path.Join(dir, "out.mtl");
+            File.WriteAllText(mtl, "a.nwc\n");
+            string list = Path.Join(dir, "list.nwl");
+            File.CreateSymbolicLink(list, "out.mtl");
+
+            foreach (string[] args in new[] { new[] { list, Path.Join(dir, "out.obj") }, [list, "-", "--obj", Path.Join(dir, "out.obj")] })
+            {
+                var (exit, _, err) = Run(args);
+                Assert.Equal(1, exit);
+                Assert.Contains("would replace it", err, StringComparison.Ordinal);
+                Assert.Equal("a.nwc\n", File.ReadAllText(mtl));
+            }
+
+            var (ok, okOut, okErr) = Run([list, Path.Join(dir, "other.obj")]);
+            Assert.True(ok == 0, okOut + okErr);
+            Assert.Equal("a.nwc\n", File.ReadAllText(mtl));
+
+            // --obj writes OBJ whatever the name, and --glb writes no material library whatever the name
+            var (mesh, _, meshErr) = Run([list, "-", "--obj", Path.Join(dir, "out.mesh")]);
+            Assert.Equal(1, mesh);
+            Assert.Contains("would replace it", meshErr, StringComparison.Ordinal);
+            Assert.Equal("a.nwc\n", File.ReadAllText(mtl));
+            var (glb, glbOut, glbErr) = Run([list, "-", "--glb", Path.Join(dir, "out.obj")]);
+            Assert.True(glb == 0, glbOut + glbErr);
+            Assert.Equal("a.nwc\n", File.ReadAllText(mtl));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void NwlInput_RefusesAnOutputThatIsTheListSpelledThroughALinkAndDotDot()
+    {
+        // .NET folds "link/.." as it is spelled before it opens a path, so "link/../list.nwl" is the list beside the link,
+        // whatever folder the link leads to
+        if (OperatingSystem.IsWindows()) return;
+        string dir = Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Join(dir, "target", "child"));
+        try
+        {
+            WriteModel(Path.Join(dir, "a.nwc"));
+            string list = Path.Join(dir, "list.nwl");
+            File.WriteAllText(list, "a.nwc\n");
+            Directory.CreateSymbolicLink(Path.Join(dir, "link"), Path.Join("target", "child"));
+            string spelled = Path.Join(dir, "link", "..", "list.nwl");
+
+            foreach (string[] args in new[] { new[] { list, spelled }, [list, "-", "--nwc", spelled], [spelled, list] })
+            {
+                var (exit, _, _) = Run(args);
+                Assert.Equal(1, exit);
+                Assert.Equal("a.nwc\n", File.ReadAllText(list));
+                Assert.False(File.Exists(Path.Join(dir, "target", "list.nwl")));
+            }
+
+            // An output that is a link to "link/../list.nwl": the system reaches target/list.nwl through it, but a writer
+            // that writes into the file writes the list, so it is refused with and without a file at target/list.nwl
+            string other = Path.Join(dir, "target", "list.nwl");
+            foreach (bool otherExists in new[] { false, true })
+            {
+                if (otherExists) File.WriteAllText(other, "other\n");
+                foreach (string name in new[] { "out.nwc", "out.glb" })
+                {
+                    string output = Path.Join(dir, name);
+                    File.CreateSymbolicLink(output, Path.Join("link", "..", "list.nwl"));
+                    foreach (string[] args in new[] { new[] { list, output }, [list, "-", "--glb", output] })
+                    {
+                        var (exit, _, err) = Run(args);
+                        Assert.Equal(1, exit);
+                        Assert.Contains("would replace it", err, StringComparison.Ordinal);
+                        Assert.Equal("a.nwc\n", File.ReadAllText(list));
+                    }
+
+                    File.Delete(output);
+                }
+
+                Assert.Equal(otherExists, File.Exists(other));
+            }
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void WithoutStream_NamesTheEntryThatHoldsANamedStream()
+    {
+        Assert.Equal("host.json", NwcIO.Internal.IO.FileSystemEntry.WithoutStream("host.json:list.nwl"));
+        Assert.Equal("host.json", NwcIO.Internal.IO.FileSystemEntry.WithoutStream("host.json::$DATA"));
+        Assert.Equal("a.nwl", NwcIO.Internal.IO.FileSystemEntry.WithoutStream("a.nwl"));
+    }
+
+    [Fact]
+    public void NwlInput_RefusesAJsonOutputThatIsTheFileHoldingTheListInANamedStream()
+    {
+        // Replacing the entry of the file that holds the list in one of its streams would lose the list at its path, even
+        // with another hard link to that file; a JSON output at the other link is written and leaves the list as it is
+        if (!OperatingSystem.IsWindows()) return;
+        string dir = Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            WriteModel(Path.Join(dir, "a.nwc"));
+            string host = Path.Join(dir, "host.json");
+            File.WriteAllText(host, "{}");
+            string list = host + ":list.nwl";
+            try
+            {
+                File.WriteAllText(list, "a.nwc\n");
+            }
+            catch (Exception ex) when (ex is IOException or NotSupportedException or UnauthorizedAccessException)
+            {
+                return; // this file system has no named streams
+            }
+
+            string other = Path.Join(dir, "other.json");
+            if (!TryHardLink(host, other)) return;
+
+            var (exit, _, err) = Run([list, host]);
+            Assert.Equal(1, exit);
+            Assert.Contains("would replace it", err, StringComparison.Ordinal);
+            Assert.Equal("a.nwc\n", File.ReadAllText(list));
+
+            var (ok, okOut, okErr) = Run([list, other]);
+            Assert.True(ok == 0, okOut + okErr);
+            Assert.Equal("a.nwc\n", File.ReadAllText(list));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void Identity_IsNoneWhereTheFileNumberNamesNoOneFile()
+    {
+        // A volume that gives every file the number 0, or the invalid file ID, would make every file one file
+        Assert.Null(NwcIO.Internal.IO.FileSystemEntry.Usable((7, 0, 1)));
+        Assert.Null(NwcIO.Internal.IO.FileSystemEntry.Usable((7, ulong.MaxValue, 1)));
+        Assert.Null(NwcIO.Internal.IO.FileSystemEntry.Usable(null));
+        Assert.Equal((7UL, 42UL, 2UL), NwcIO.Internal.IO.FileSystemEntry.Usable((7, 42, 2)));
+    }
+
+    [Fact]
+    public void ExtendedPath_SpellsALongPathInTheExtendedForm()
+    {
+        string folder = string.Concat(Enumerable.Repeat(@"\folder-name", 25));
+        Assert.Equal(@"C:\short\a.nwl", NwcIO.Internal.IO.FileSystemEntry.ExtendedPath(@"C:\short\a.nwl"));
+        Assert.Equal(@"\\?\C:" + folder + @"\a.nwl", NwcIO.Internal.IO.FileSystemEntry.ExtendedPath(@"C:" + folder + @"\a.nwl"));
+        Assert.Equal(@"\\?\UNC\server\share" + folder + @"\a.nwl", NwcIO.Internal.IO.FileSystemEntry.ExtendedPath(@"\\server\share" + folder + @"\a.nwl"));
+        Assert.Equal(@"\\?\C:" + folder, NwcIO.Internal.IO.FileSystemEntry.ExtendedPath(@"\\?\C:" + folder));
+        Assert.Equal(@"\\.\C:" + folder, NwcIO.Internal.IO.FileSystemEntry.ExtendedPath(@"\\.\C:" + folder));
+    }
+
+    [Fact]
+    public void NwlInput_RefusesAnOutputThatIsAHardLinkToAListWithALongPath()
+    {
+        string dir = Path.GetFullPath(Path.Join(Path.GetTempPath(), "cli-long-" + Guid.NewGuid().ToString("N"), string.Concat(Enumerable.Repeat("folder-name/", 25))));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            WriteModel(Path.Join(dir, "a.nwc"));
+            string list = Path.Join(dir, "fed.nwl");
+            File.WriteAllText(list, "a.nwc\n");
+            Assert.True(list.Length > 300);
+            Assert.NotNull(NwcIO.Cli.Program.FileIdentity(list));
+            byte[] before = File.ReadAllBytes(list);
+            string link = Path.Join(dir, "link.nwf.xml");
+            if (!TryHardLink(list, link)) return;
+
+            var (exit, _, err) = Run([list, Path.Join(dir, "out.glb"), "--nwf-xml", link]);
+            Assert.Equal(1, exit);
+            Assert.Contains("would replace it", err, StringComparison.Ordinal);
+            Assert.Equal(before, File.ReadAllBytes(list));
+        }
+        finally
+        {
+            Directory.Delete(Path.Join(Path.GetTempPath(), Path.GetRelativePath(Path.GetTempPath(), dir).Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)[0]), true);
+        }
+    }
+
+    [Fact]
+    public void IsSameEntry_TellsTheSameEntryFromAnotherLinkToTheFile()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "cli-entry-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Join(dir, "other"));
+        try
+        {
+            string file = Path.Join(dir, "a.nwl");
+            File.WriteAllText(file, "a");
+            Assert.True(NwcIO.Cli.Program.IsSameEntry(file, file));
+            Assert.True(NwcIO.Cli.Program.IsSameEntry(file, Path.Join(dir, "other", "..", "a.nwl")));
+            if (!OperatingSystem.IsWindows() && Directory.Exists("/proc/self/root"))
+                Assert.True(NwcIO.Cli.Program.IsSameEntry(file, "/proc/self/root" + Path.GetFullPath(file)));
+
+            // Another link to the file, in the same folder or another, is another entry
+            if (!TryHardLink(file, Path.Join(dir, "b.nwl")) || !TryHardLink(file, Path.Join(dir, "other", "a.nwl"))) return;
+            Assert.True(NwcIO.Cli.Program.IsSameEntry(file, file));
+            Assert.False(NwcIO.Cli.Program.IsSameEntry(file, Path.Join(dir, "b.nwl")));
+            Assert.False(NwcIO.Cli.Program.IsSameEntry(file, Path.Join(dir, "other", "a.nwl")));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void NwlInput_RefusesAJsonOutputThatNamesTheListThroughAShare()
+    {
+        // \\localhost\C$ names the same folder as C:\ by a spelling that is not rewritten to it
+        if (!OperatingSystem.IsWindows()) return;
+        string dir = Path.GetFullPath(Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N")));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            WriteModel(Path.Join(dir, "a.nwc"));
+            string list = Path.Join(dir, "fed.nwl");
+            File.WriteAllText(list, "a.nwc\n");
+            byte[] before = File.ReadAllBytes(list);
+            string share = $@"\\localhost\{char.ToUpperInvariant(list[0])}$\{list[3..]}";
+            if (!File.Exists(share)) return; // no administrative share on this machine
+
+            foreach (string[] args in new[] { new[] { share, list }, new[] { list, share } })
+            {
+                var (exit, _, err) = Run(args);
+                Assert.Equal(1, exit);
+                Assert.Contains("would replace it", err, StringComparison.Ordinal);
+                Assert.Equal(before, File.ReadAllBytes(list));
+            }
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void NwlInput_RefusesAJsonOutputThatNamesTheListByItsShortName()
+    {
+        // The list has another hard link, so its long and short names are one entry of a file with two links
+        if (!OperatingSystem.IsWindows()) return;
+        string dir = Path.GetFullPath(Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N")));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            WriteModel(Path.Join(dir, "a.nwc"));
+            string list = Path.Join(dir, "federation-list.nwl");
+            File.WriteAllText(list, "a.nwc\n");
+            if (!TryHardLink(list, Path.Join(dir, "copy.nwl")) || ShortPaths.Of(list) is not { } shortName) return;
+            Assert.Equal("federation-list.nwl", NwcIO.Internal.IO.FileSystemEntry.EntryName(shortName));
+            Assert.Equal("copy.nwl", NwcIO.Internal.IO.FileSystemEntry.EntryName(Path.Join(dir, "copy.nwl")));
+            byte[] before = File.ReadAllBytes(list);
+
+            foreach (string[] args in new[] { new[] { list, @"\\?\" + shortName }, new[] { @"\\?\" + shortName, list }, new[] { list, shortName } })
+            {
+                var (exit, _, err) = Run(args);
+                Assert.Equal(1, exit);
+                Assert.Contains("would replace it", err, StringComparison.Ordinal);
+                Assert.Equal(before, File.ReadAllBytes(list));
+                Assert.Single(NwcAssembly.OpenNwl(list).Models);
+            }
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void NwlInput_RefusesAJsonOutputThatNamesTheListThroughProcRoot()
+    {
+        if (OperatingSystem.IsWindows() || !Directory.Exists("/proc/self/root")) return;
+        string dir = Path.GetFullPath(Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N")));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            WriteModel(Path.Join(dir, "a.nwc"));
+            string list = Path.Join(dir, "fed.nwl");
+            File.WriteAllText(list, "a.nwc\n");
+            byte[] before = File.ReadAllBytes(list);
+            var (exit, _, err) = Run([list, "/proc/self/root" + list]);
+            Assert.Equal(1, exit);
+            Assert.Contains("would replace it", err, StringComparison.Ordinal);
+            Assert.Equal(before, File.ReadAllBytes(list));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void IsSameFile_IgnoresWhoElseHasTheFileOpen()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "cli-same-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string file = Path.Join(dir, "a.txt");
+            File.WriteAllText(file, "a");
+            string link = Path.Join(dir, "link.txt");
+            if (!TryHardLink(file, link)) return;
+            using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                Assert.True(NwcIO.Cli.Program.IsSameFile(file, link));
+            }
+
+            using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                Assert.False(NwcIO.Cli.Program.IsSameFile(file, Path.Join(dir, "missing.txt")));
+            }
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void IsSameFile_TellsAHardLinkFromACopy()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "cli-same-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string file = Path.Join(dir, "a.txt");
+            File.WriteAllText(file, "a");
+            string copy = Path.Join(dir, "copy.txt");
+            File.Copy(file, copy);
+            Assert.False(NwcIO.Cli.Program.IsSameFile(file, copy));
+            Assert.False(NwcIO.Cli.Program.IsSameFile(file, Path.Join(dir, "missing.txt")));
+            string link = Path.Join(dir, "link.txt");
+            if (!TryHardLink(file, link)) return;
+            Assert.True(NwcIO.Cli.Program.IsSameFile(file, link));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void NwlInput_RefusesAnOutputThatNamesTheListThroughItsVolume()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string dir = Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            WriteModel(Path.Join(dir, "a.nwc"));
+            string list = Path.GetFullPath(Path.Join(dir, "fed.nwl"));
+            File.WriteAllText(list, "a.nwc\n");
+            byte[] before = File.ReadAllBytes(list);
+            string volume = NwcIO.Cli.Program.CanonicalPath(list);
+            Assert.StartsWith(@"\\?\Volume{", volume, StringComparison.OrdinalIgnoreCase);
+            Assert.True(File.Exists(volume)); // the volume spelling names the very file
+
+            foreach (string[] args in new[] { new[] { list, volume }, new[] { volume, list }, new[] { list, "--scene", volume } })
+            {
+                var (exit, _, err) = Run(args);
+                Assert.Equal(1, exit);
+                Assert.Contains("would replace it", err, StringComparison.Ordinal);
+                Assert.Equal(before, File.ReadAllBytes(list));
+            }
+
+            Assert.Equal(volume, NwcIO.Cli.Program.CanonicalPath(@"\\?\" + list), StringComparer.OrdinalIgnoreCase);
+            Assert.Equal(volume, NwcIO.Cli.Program.CanonicalPath(volume), StringComparer.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void NwlInput_SaysThatANativeEntryHasNoCacheBesideIt()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            WriteModel(Path.Join(dir, "a.nwc"));
+            File.WriteAllBytes(Path.Join(dir, "b.rvt"), [1, 2, 3]);
+            string list = Path.Join(dir, "fed.nwl");
+            File.WriteAllText(list, "a.nwc\nb.rvt\n");
+
+            foreach (string[] args in new[] { new[] { list, Path.Join(dir, "out.glb") }, new[] { list, Path.Join(dir, "out.glb"), "--report" } })
+            {
+                var (exit, stdout, err) = Run(args);
+                Assert.True(exit == 0, stdout + err);
+                Assert.Contains("'b.rvt' was not read from", err, StringComparison.Ordinal);
+                Assert.Contains("which does not exist beside the native file", err, StringComparison.Ordinal);
+                Assert.DoesNotContain("skipped unsupported reference (not .nwc/.nwd): 'b.rvt'", err, StringComparison.Ordinal);
+            }
+
+            // A native file whose name starts with a nested list's name and the words of the cache warning explains only
+            // itself: the nested list is still reported as skipped
+            const string lookalike = "nested.nwl' was not read from 'x.rvt";
+            File.WriteAllBytes(Path.Join(dir, lookalike), [1, 2, 3]);
+            File.WriteAllText(list, $"a.nwc\nnested.nwl\n{lookalike}\n");
+            foreach (string[] args in new[] { new[] { list, Path.Join(dir, "out.glb") }, new[] { list, Path.Join(dir, "out.glb"), "--report" } })
+            {
+                var (exit, stdout, err) = Run(args);
+                Assert.True(exit == 0, stdout + err);
+                Assert.Contains($"'{lookalike}' was not read from", err, StringComparison.Ordinal);
+                Assert.Contains("skipped unsupported reference (not .nwc/.nwd): 'nested.nwl'", err, StringComparison.Ordinal);
+                Assert.DoesNotContain($"skipped unsupported reference (not .nwc/.nwd): '{lookalike}'", err, StringComparison.Ordinal);
+            }
+
+            // With nothing else listed, the error gives that reason too, with and without the report
+            File.WriteAllText(list, "b.rvt\n");
+            foreach (string[] args in new[] { new[] { list }, new[] { list, "--report" } })
+            {
+                var (exit, _, err) = Run(args);
+                Assert.Equal(2, exit);
+                Assert.Contains("which does not exist beside the native file", err, StringComparison.Ordinal);
+                Assert.DoesNotContain("Skipped unsupported NWL entry", err, StringComparison.Ordinal);
+            }
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void NwlInput_SaysWhyNoListedModelLoaded()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            // b.nwc records test.rvt, so it is no cache of b.rvt, and nothing else is listed
+            WriteModel(Path.Join(dir, "b.nwc"));
+            string list = Path.Join(dir, "fed.nwl");
+            File.WriteAllText(list, "b.rvt\n");
+
+            foreach (string[] args in new[] { new[] { list }, new[] { list, "--report" } })
+            {
+                var (exit, _, err) = Run(args);
+                Assert.Equal(2, exit);
+                Assert.Contains("which was made from 'test.rvt'", err, StringComparison.Ordinal);
+            }
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void NwlInput_ReadsAFolderNamedLikeAListAsAFolder()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N"));
+        string folder = Path.Join(dir, "models.nwl");
+        Directory.CreateDirectory(folder);
+        try
+        {
+            WriteModel(Path.Join(folder, "a.nwc"));
+            string output = Path.Join(dir, "out.glb");
+
+            var (exit, stdout, err) = Run([folder, output]);
+
+            Assert.True(exit == 0, stdout + err);
+            Assert.True(File.Exists(output), stdout + err);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void NwlInput_NamesTheCacheThatKeptANativeEntryOut()
+    {
+        string dir = Path.Join(Path.GetTempPath(), "cli-nwl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            WriteModel(Path.Join(dir, "a.nwc"));
+            // b.nwc records test.rvt, so it is no cache of b.rvt
+            WriteModel(Path.Join(dir, "b.nwc"));
+            string list = Path.Join(dir, "fed.nwl");
+            File.WriteAllText(list, "a.nwc\nb.rvt\n");
+
+            var (exit, stdout, err) = Run([list]);
+
+            Assert.True(exit == 0, stdout + err);
+            Assert.Contains("'b.rvt' was not read from", err, StringComparison.Ordinal);
+            Assert.Contains("which was made from 'test.rvt'", err, StringComparison.Ordinal);
+            Assert.DoesNotContain("not .nwc/.nwd", err, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+}
+
+[CollectionDefinition("Working directory", DisableParallelization = true)]
+public sealed class WorkingDirectoryTests;
+
+[Collection("Working directory")]
+public class CliDashOutputTests
+{
+    [Fact]
+    public void NwlInput_TakesADashForAnOutputFlagAsAFileName()
+    {
+        // Only the positional output writes to standard output for "-"; --nwf-xml - writes a file named "-", which
+        // is refused when it is the list by another link
+        string dir = Path.Join(Path.GetTempPath(), "cli-dash-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        string previous = Environment.CurrentDirectory;
+        try
+        {
+            Environment.CurrentDirectory = dir;
+            CliArgumentValidationTests.WriteModelFile(Path.Join(dir, "a.nwc"));
+            string list = Path.Join(dir, "fed.nwl");
+            File.WriteAllText(list, "a.nwc\n");
+            byte[] before = File.ReadAllBytes(list);
+            if (!CliArgumentValidationTests.TryHardLink(list, Path.Join(dir, "-"))) return;
+
+            var (exit, _, err) = CliArgumentValidationTests.RunCli([list, Path.Join(dir, "out.glb"), "--nwf-xml", "-"]);
+            Assert.Equal(1, exit);
+            Assert.Contains("would replace it", err, StringComparison.Ordinal);
+            Assert.Equal(before, File.ReadAllBytes(list));
+        }
+        finally
+        {
+            Environment.CurrentDirectory = previous;
             Directory.Delete(dir, true);
         }
     }

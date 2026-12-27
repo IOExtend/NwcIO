@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using NwcIO;
+using NwcIO.Cli.Internal;
 using NwcIO.Model;
 using NwcIO.Model.Spatial;
 using NwcIO.Model.Viewer;
@@ -11,7 +13,7 @@ namespace NwcIO.Cli;
 internal static class Program
 {
     private const string UsageText = """
-        Usage: nwcio <input.nwc|input.nwd|input.nwf|input.nwf.xml|input_dir> [output.json|output.obj|output.glb|output.ifc|output.bcfzip|output.html|output.nwc] [options]
+        Usage: nwcio <input.nwc|input.nwd|input.nwf|input.nwl|input.nwf.xml|input_dir> [output.json|output.obj|output.glb|output.ifc|output.bcfzip|output.html|output.nwc] [options]
                nwcio --help | --version
 
         Reads Autodesk Navisworks files (.nwc, .nwd, .nwf) or assemblies of models
@@ -19,11 +21,11 @@ internal static class Program
         (IFC/GLB/OBJ/JSON/BCF/HTML/NWC) with BVH spatial acceleration, without requiring Navisworks.
 
         Arguments:
-          <input>            Path to .nwc, .nwd, .nwf file, .nwf.xml manifest or a folder of .nwc models.
+          <input>            Path to .nwc, .nwd, .nwf file, .nwl list, .nwf.xml manifest or a folder of .nwc models.
           [output]           Destination path for exported file (.json, .obj, .glb, .ifc, .bcfzip, .html, or .nwc).
                              Default for file: <input-without-ext>.json (or standard output if '-').
                              Default for folder: <dir>/<dirname>_assembly.glb (or standard output if '-').
-                             Default for .nwf and .nwf.xml: <input-without-ext>.glb (or standard output if '-').
+                             Default for .nwf, .nwl and .nwf.xml: <input-without-ext>.glb (or standard output if '-').
                              Assembly --scene without [output] writes no default GLB.
                              Assembly --scene and [output] must use different paths.
 
@@ -89,7 +91,7 @@ internal static class Program
           -v, --version      Show version information and exit
 
         Input-type scope:
-          --nwf-xml and --clashes require an assembly input: folder, .nwf, .nwf.xml or
+          --nwf-xml and --clashes require an assembly input: folder, .nwf, .nwl, .nwf.xml or
           several -i inputs.
           --sets-xml, --timeliner-csv, --grids and --export-grids require a
           single .nwc/.nwd input.
@@ -517,7 +519,8 @@ internal static class Program
         bool isDirectory = Directory.Exists(inputPath);
         bool isFile = File.Exists(inputPath);
         bool isNwf = inputPath.EndsWith(".nwf", StringComparison.OrdinalIgnoreCase);
-        bool isManifest = inputPath.EndsWith(".nwf.xml", StringComparison.OrdinalIgnoreCase);
+        bool isManifest = inputPath.EndsWith(".nwf.xml", StringComparison.OrdinalIgnoreCase) ||
+            inputPath.EndsWith(".nwl", StringComparison.OrdinalIgnoreCase);
 
         if (!string.IsNullOrEmpty(explicitScenePath))
         {
@@ -675,19 +678,70 @@ internal static class Program
                 return ProcessLoadedAssembly(NwcAssembly.Create("Federation", docs), "Federation", outputPath);
             }
 
-            if (inputPath.EndsWith(".nwf.xml", StringComparison.OrdinalIgnoreCase))
+            // A folder whose name ends like a list is read as a folder
+            bool isNwl = !isDirectory && inputPath.EndsWith(".nwl", StringComparison.OrdinalIgnoreCase);
+            if (isNwl || (!isDirectory && inputPath.EndsWith(".nwf.xml", StringComparison.OrdinalIgnoreCase)))
             {
-                var manifestAssembly = NwcAssembly.OpenManifest(inputPath, readerOptions);
-                if (string.IsNullOrEmpty(explicitScenePath)) outputPath ??= inputPath[..^".nwf.xml".Length] + ".glb";
+                // The list or manifest is read before any output is written, so an output naming it would replace it;
+                // paths are compared after verbatim prefixes are dropped and links and junctions are followed. The
+                // default GLB beside the input is named first, so it is checked like an explicit destination
+                if (string.IsNullOrEmpty(explicitScenePath))
+                    outputPath ??= inputPath[..^(isNwl ? ".nwl" : ".nwf.xml").Length] + ".glb";
+                string inputFull = CanonicalPath(inputPath);
+                var pathComparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                // The positional output alone takes "-" for standard output, and as JSON it replaces the directory entry
+                // it names, so there a hard link to the input is left as it is; every other writer writes into the file
+                string[] replacing = [".bcf", ".bcfzip", ".html", ".htm", ".ifc", ".glb", ".obj", ".nwc"];
+                bool positionalJson = outputPath is not null && !replacing.Any(e => outputPath.EndsWith(e, StringComparison.OrdinalIgnoreCase));
+                foreach (string? destination in new[]
+                {
+                    outputPath, explicitScenePath, explicitGlbPath, explicitObjPath, explicitIfcPath, explicitNwcPath, explicitBcfPath,
+                    explicitViewpointsBcfPath, explicitViewpointsXmlPath, explicitClashHtmlPath, explicitProfilerPath, explicitClashXmlPath,
+                    explicitClashBcfPath, explicitNwfXmlPath, explicitHtmlViewerPath, explicitTimeLinerXmlPath, explicitClashMatrixJsonPath,
+                    explicitClashMatrixMdPath, explicitClashMatrixBcfPath, explicitTimeLinerMsProjectPath, explicitTimeLinerPrimaveraPath,
+                })
+                {
+                    bool positional = ReferenceEquals(destination, outputPath);
+                    if (string.IsNullOrEmpty(destination) || (positional && destination == "-")) continue;
+                    // Also another entry of the same file, such as a hard link, for a writer that writes into the file
+                    if (WouldReplace(inputPath, inputFull, destination, entry: positional && positionalJson, pathComparison))
+                    {
+                        @err.WriteLine($"Error: Output '{destination}' is the input '{inputPath}' and would replace it.");
+                        return 1;
+                    }
+
+                    // An OBJ export also replaces the material library beside it: --obj whatever its name, and the positional
+                    // output when its name selects OBJ
+                    bool writesObj = positional ? destination.EndsWith(".obj", StringComparison.OrdinalIgnoreCase) : ReferenceEquals(destination, explicitObjPath);
+                    // named as the exporter names it, from the full path, which on Windows drops a dot that ends the name
+                    string? materials = writesObj ? Path.ChangeExtension(Path.GetFullPath(destination), ".mtl") : null;
+                    if (materials is not null && WouldReplace(inputPath, inputFull, materials, entry: true, pathComparison))
+                    {
+                        @err.WriteLine($"Error: The material library '{materials}' of output '{destination}' is the input '{inputPath}' and would replace it.");
+                        return 1;
+                    }
+                }
+
+                var manifestAssembly = isNwl
+                    ? NwcAssembly.OpenNwl(inputPath, readerOptions)
+                    : NwcAssembly.OpenManifest(inputPath, readerOptions);
                 if (!printReport)
                 {
-                    // The report prints these itself; without it a missing model would be silent.
+                    // The report prints these itself; without it a missing model would be silent. A cache that was
+                    // passed over or read although older than its source is reported with its own reason, in place of
+                    // the generic line for the same entry.
+                    var cacheWarnings = manifestAssembly.Diagnostics.Where(d => d.Code.StartsWith("NwfCache", StringComparison.Ordinal)).ToList();
+                    foreach (var diagnostic in cacheWarnings)
+                    {
+                        @err.WriteLine($"Warning: {diagnostic.Message}");
+                    }
                     foreach (var xref in manifestAssembly.UnresolvedXRefs)
                     {
                         @err.WriteLine($"Warning: unresolved reference, component model missing: '{xref.EffectivePath}'");
                     }
                     foreach (var xref in manifestAssembly.SkippedXRefs)
                     {
+                        if (manifestAssembly.CacheExplainedXRefs.Contains(xref)) continue;
                         @err.WriteLine($"Warning: skipped unsupported reference (not .nwc/.nwd): '{xref.EffectivePath}'");
                     }
                 }
@@ -1656,6 +1710,8 @@ internal static class Program
             }
             foreach (var xref in assembly.SkippedXRefs)
             {
+                // A reference whose cache says why it was left out is listed with that reason under the diagnostics
+                if (assembly.CacheExplainedXRefs.Contains(xref)) continue;
                 @err.WriteLine($"Warning: skipped unsupported reference (not .nwc/.nwd): '{xref.EffectivePath}'");
             }
             if (clashes is not null)
@@ -1847,6 +1903,218 @@ internal static class Program
         {
             @err.WriteLine($"Grouped clashes into {grps} groups using mode '{mode}'.");
         }
+    }
+
+    /// <summary>The path with every symbolic link or junction along it followed, so two spellings of one directory entry
+    /// compare equal. On Windows a verbatim or device spelling of a drive or share path is read as that path, a volume
+    /// path keeps its namespace, and a path on a drive is spelled through the volume the drive names, so a drive letter
+    /// and the volume's own name compare equal too. A distinct hard link stays a distinct entry.</summary>
+    internal static string CanonicalPath(string path, int depth = 0)
+    {
+        // .NET folds a ".." in a path as it is spelled before it reads or writes, so the path is folded first; on Linux and
+        // macOS a ".." in a link's target then leaves the folder the link led to, so it is resolved one name at a time
+        if (!OperatingSystem.IsWindows()) return Resolved(Path.GetFullPath(path), leaf: true, depth);
+        string full = Path.GetFullPath(path);
+        if (OperatingSystem.IsWindows()) full = WithoutDevicePrefix(full);
+
+        if (depth > 8) return full;
+        string root = Path.GetPathRoot(full) ?? "";
+        string current = root;
+        var parts = full[root.Length..].Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < parts.Length; i++)
+        {
+            current = Path.Join(current, parts[i]);
+            try
+            {
+                FileSystemInfo info = Directory.Exists(current) ? new DirectoryInfo(current) : new FileInfo(current);
+                if (info.Exists && info.LinkTarget is not null && info.ResolveLinkTarget(returnFinalTarget: true) is { } target)
+                {
+                    // The target's own folders may be links too
+                    current = CanonicalPath(target.FullName, depth + 1);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A part that cannot be inspected is compared as it is spelled
+            }
+        }
+
+        if (OperatingSystem.IsWindows() && current.Length >= 3 && char.IsAsciiLetter(current[0]) && current[1] == ':' && current[2] == '\\' &&
+            FileSystemEntry.VolumeName(current[..3]) is { } name)
+        {
+            current = name + current[3..];
+        }
+
+        return current;
+    }
+
+    /// <summary>Whether writing a destination would replace the input: never for a destination that does not exist,
+    /// which is a new entry whatever the case rules of its folder; by identity where the file system gives both, the
+    /// directory entry for a writer that replaces it (<paramref name="entry"/>) and the file for any other; and by the
+    /// canonical path where it does not.</summary>
+    internal static bool WouldReplace(string input, string inputFull, string destination, bool entry, StringComparison pathComparison)
+    {
+        // A writer that writes into the file through AtomicFileWriter (IFC, GLB, OBJ, NWC) follows a link at the
+        // destination to its final target with any ".." in it folded as spelled, which can be another file than the one
+        // the system reaches through the link. The check is applied to every in-place destination on purpose: a writer
+        // that opens the link with File.Create reaches the other file, so refusing it loses nothing
+        if (!entry && WriterTarget(destination) is { } written &&
+            (string.Equals(CanonicalPath(written), inputFull, pathComparison) || IsSameFile(input, written)))
+            return true;
+        if (!File.Exists(destination) && !Directory.Exists(destination)) return false;
+        bool identified = FileIdentity(input) is not null && FileIdentity(destination) is not null;
+        if (!entry)
+            return identified ? IsSameFile(input, destination) : string.Equals(CanonicalPath(destination), inputFull, pathComparison);
+
+        // A writer that replaces the entry it names replaces the input's own entry, any link the input goes through, or
+        // the entry the list is read from; another hard link to that file is another entry and is left as it is
+        var entries = InputEntries(input);
+        string named = EntryPath(destination);
+        for (int i = 0; i < entries.Count - 1; i++)
+        {
+            if (string.Equals(entries[i], named, pathComparison)) return true;
+        }
+
+        string read = entries[^1];
+        if (identified && FileIdentity(read) is not null) return IsSameEntry(read, destination);
+        // Where the entry read cannot be identified, compared by its path and by the file
+        return string.Equals(read, named, pathComparison) || string.Equals(CanonicalPath(destination), inputFull, pathComparison) ||
+            (identified && IsSameFile(input, destination));
+    }
+
+    /// <summary>Where a writer that writes into the file puts a destination that is a symbolic link: its final target as
+    /// <see cref="FileSystemInfo.ResolveLinkTarget"/> spells it; null for a destination that is not a link.</summary>
+    private static string? WriterTarget(string destination)
+    {
+        try
+        {
+            var info = new FileInfo(Path.GetFullPath(destination));
+            return info.LinkTarget is null ? null : info.ResolveLinkTarget(returnFinalTarget: true)?.FullName;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The directory entries a path goes through to the file it reads: the path itself, each symbolic link it
+    /// names in turn, and last the entry that is read, each spelled by <see cref="EntryPath"/>.</summary>
+    internal static List<string> InputEntries(string path)
+    {
+        var entries = new List<string>();
+        string current = EntryPath(path);
+        for (int hop = 0; hop < 40; hop++)
+        {
+            entries.Add(current);
+            string? target;
+            try
+            {
+                target = new FileInfo(current).LinkTarget;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                break;
+            }
+
+            if (target is null) break;
+            // A relative target is read from the folder the link is in
+            current = EntryPath(Path.IsPathRooted(target) ? target : Path.Join(Path.GetDirectoryName(current), target), linkTarget: true);
+        }
+
+        return entries;
+    }
+
+    /// <summary>A directory entry spelled by its resolved folder and its own name, so a link to a folder on the way is
+    /// followed but the entry itself is not. A path as it is spelled has its ".." folded first, as .NET does before it
+    /// opens it; a link's <paramref name="linkTarget"/> is read as the system reads it, a link at a time.</summary>
+    internal static string EntryPath(string path, bool linkTarget = false)
+    {
+        if (!OperatingSystem.IsWindows()) return Resolved(linkTarget ? path : Path.GetFullPath(path), leaf: false, 0);
+        string full = Path.GetFullPath(path);
+        string? folder = Path.GetDirectoryName(full);
+        return folder is null ? CanonicalPath(full) : Path.Join(CanonicalPath(folder), Path.GetFileName(full));
+    }
+
+    /// <summary>On Linux and macOS, a path resolved one name at a time as the system reads it: a link is followed where it
+    /// stands, so a "..", in the path or in a link's target, leaves the folder the link led to; the last name is followed
+    /// only with <paramref name="leaf"/>.</summary>
+    private static string Resolved(string path, bool leaf, int depth)
+    {
+        if (!Path.IsPathRooted(path)) path = Path.Join(Directory.GetCurrentDirectory(), path);
+        var parts = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        string current = "/";
+        for (int i = 0; i < parts.Length; i++)
+        {
+            string part = parts[i];
+            if (part == ".") continue;
+            if (part == "..")
+            {
+                current = Path.GetDirectoryName(current) ?? "/";
+                continue;
+            }
+
+            current = Path.Join(current, part);
+            if ((i == parts.Length - 1 && !leaf) || depth > 40) continue;
+            try
+            {
+                FileSystemInfo info = Directory.Exists(current) ? new DirectoryInfo(current) : new FileInfo(current);
+                if (info.LinkTarget is { } target)
+                {
+                    current = Resolved(target.StartsWith('/') ? target : Path.Join(Path.GetDirectoryName(current), target), leaf: true, depth + 1);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A part that cannot be inspected is kept as it is spelled
+            }
+        }
+
+        return current;
+    }
+
+    /// <summary>Whether two existing paths name one file, such as two hard links to it, by the file's identity: its volume
+    /// and file index on Windows, its device and inode on Linux and macOS. False where the identity cannot be read.</summary>
+    internal static bool IsSameFile(string first, string second) =>
+        FileIdentity(first) is { } a && FileIdentity(second) is { } b && a.Device == b.Device && a.File == b.File;
+
+    /// <summary>Whether two existing paths name one directory entry, however each is spelled (a share and a drive letter,
+    /// a substituted drive and its folder): the same file with a single link, or with several, the same name in the same
+    /// folder, the folder told by its identity too. A writer that replaces the entry it names keeps another link to the
+    /// file as it is, but not the entry itself.</summary>
+    internal static bool IsSameEntry(string first, string second)
+    {
+        if (FileIdentity(first) is not { } a || FileIdentity(second) is not { } b || a.Device != b.Device || a.File != b.File)
+            return false;
+        if (a.Links <= 1) return true;
+        // The names of the entries themselves, so a short 8.3 spelling reads as the long name it stands for; names the file
+        // system gave are compared exactly, since a case-sensitive folder holds names that differ only in case
+        var (nameA, storedA) = FileSystemEntry.StoredEntryName(first);
+        var (nameB, storedB) = FileSystemEntry.StoredEntryName(second);
+        var comparison = storedA && storedB ? StringComparison.Ordinal
+            : OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (!string.Equals(nameA, nameB, comparison)) return false;
+        // The same name in two folders that are one folder, or in folders whose identity cannot be read
+        var folderA = FileIdentity(Path.GetDirectoryName(Path.GetFullPath(first)) ?? first);
+        var folderB = FileIdentity(Path.GetDirectoryName(Path.GetFullPath(second)) ?? second);
+        return folderA is null || folderB is null || (folderA.Value.Device == folderB.Value.Device && folderA.Value.File == folderB.Value.File);
+    }
+
+    /// <summary>The identity of an existing file or folder and the file's number of links.</summary>
+    internal static (ulong Device, ulong File, ulong Links)? FileIdentity(string path) => FileSystemEntry.Identity(path);
+
+    /// <summary>A verbatim or device spelling of a drive path (<c>\\?\C:\</c>) or of a share (<c>\\?\UNC\</c>) as the
+    /// ordinary path; any other device path, such as a volume's own name, is already fully qualified and is kept, in
+    /// the verbatim form.</summary>
+    internal static string WithoutDevicePrefix(string full)
+    {
+        if (!full.StartsWith(@"\\?\", StringComparison.Ordinal) && !full.StartsWith(@"\\.\", StringComparison.Ordinal)) return full;
+        string rest = full[4..];
+        // Only where the ordinary spelling names the same entry: a verbatim path keeps a trailing dot or space that the
+        // ordinary one drops, so then it names another file
+        string? ordinary = rest.StartsWith(@"UNC\", StringComparison.OrdinalIgnoreCase) ? @"\\" + rest[4..]
+            : rest.Length >= 2 && char.IsAsciiLetter(rest[0]) && rest[1] == ':' ? rest : null;
+        if (ordinary is not null && Path.GetFullPath(ordinary) == ordinary) return ordinary;
+        return @"\\?\" + rest;
     }
 
     private static void PrintDiagnostics(IReadOnlyList<NwcDiagnostic> diagnostics, TextWriter err)
