@@ -1003,7 +1003,11 @@ internal static class IfcExporter
             "IFCROOF" => isIfc4
                 ? w.Add("IFCROOFTYPE", $"{prefix},.NOTDEFINED.")
                 : w.Add("IFCBUILDINGELEMENTPROXYTYPE", $"{prefix},.NOTDEFINED."),
-            "IFCSTAIR" => w.Add("IFCSTAIRFLIGHTTYPE", $"{prefix},.NOTDEFINED."),
+            // A stair flight type types an IfcStairFlight, and IFC4 requires an IfcStair to be typed by an IfcStairType.
+            // IFC2x3 has no stair type, so a proxy type stands in, as for roofs and footings.
+            "IFCSTAIR" => isIfc4
+                ? w.Add("IFCSTAIRTYPE", $"{prefix},.NOTDEFINED.")
+                : w.Add("IFCBUILDINGELEMENTPROXYTYPE", $"{prefix},.NOTDEFINED."),
             "IFCPIPESEGMENT" => w.Add("IFCPIPESEGMENTTYPE", $"{prefix},.NOTDEFINED."),
             "IFCDUCTSEGMENT" => w.Add("IFCDUCTSEGMENTTYPE", $"{prefix},.NOTDEFINED."),
             "IFCREINFORCINGBAR" => isIfc4
