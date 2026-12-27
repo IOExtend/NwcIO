@@ -111,16 +111,25 @@ public sealed class NwcTimeLinerSchedule
     /// <summary>Returns a flat enumerable of all tasks including nested child tasks.</summary>
     public IEnumerable<NwcTimeLinerTask> FlattenTasks()
     {
-        // Each task before its subtasks, with one stack: an enumerator per level put a call on the stack for each
-        // level, and every task passed up through all of them
-        var pending = new Stack<NwcTimeLinerTask>();
-        for (int i = Tasks.Count - 1; i >= 0; i--)
-            pending.Push(Tasks[i]);
-        while (pending.TryPop(out var task))
+        // Each task before its subtasks. A stack of list enumerators holds one cursor per active level, so only
+        // siblings already visited are read and a prefix never pays for the rest of a wide list.
+        Stack<List<NwcTimeLinerTask>.Enumerator>? pending = null;
+        foreach (var task in Tasks)
         {
             yield return task;
-            for (int i = task.Children.Count - 1; i >= 0; i--)
-                pending.Push(task.Children[i]);
+            if (task.Children.Count == 0) continue;
+
+            var levels = pending ??= new Stack<List<NwcTimeLinerTask>.Enumerator>();
+            levels.Push(task.Children.GetEnumerator());
+            while (levels.TryPop(out var children))
+            {
+                if (!children.MoveNext()) continue;
+                var child = children.Current;
+                levels.Push(children);
+                yield return child;
+                if (child.Children.Count > 0)
+                    levels.Push(child.Children.GetEnumerator());
+            }
         }
     }
 
