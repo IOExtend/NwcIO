@@ -84,7 +84,9 @@ public sealed partial class NwcAssembly
 
     private const int MaxReasonsInError = 10;
 
-    /// <summary>The entries of a .nwl list: one per line that is not blank, trimmed, with environment variables expanded.</summary>
+    /// <summary>The entries of a .nwl list: one per line that is not blank, trimmed, as written. Environment variables in
+    /// an entry are expanded only to look it up, so a warning or diagnostic names the entry as the list does and never
+    /// carries a variable's value.</summary>
     internal static List<NwcXRef> ParseNwl(string text)
     {
         var references = new List<NwcXRef>();
@@ -94,7 +96,7 @@ public sealed partial class NwcAssembly
         {
             string line = raw.Trim();
             if (line.Length == 0) continue;
-            string path = Environment.ExpandEnvironmentVariables(line);
+            string path = line;
             if (Path.DirectorySeparatorChar != '\\') path = path.Replace('\\', Path.DirectorySeparatorChar);
             references.Add(new NwcXRef(path, ""));
         }

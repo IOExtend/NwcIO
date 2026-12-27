@@ -1656,6 +1656,41 @@ public class AssemblyTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task OpenNwl_NamesAnEntryAsTheListWritesItAndNotByTheValueOfItsVariables(bool asynchronous)
+    {
+        string dir = Path.Join(Path.GetTempPath(), "nwcio-nwl-" + Guid.NewGuid().ToString("N"));
+        string other = Path.Join(Path.GetTempPath(), "nwcio-nwl-secret-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        Directory.CreateDirectory(other);
+        string variable = "NWCIO_TEST_" + Guid.NewGuid().ToString("N");
+        Environment.SetEnvironmentVariable(variable, other);
+        try
+        {
+            CreateComponentModel("C.rvt", 3, offsetX: 0).Save(Path.Join(other, "C.nwc"));
+            File.WriteAllText(Path.Join(other, "nested.nwf"), "x");
+            string nwl = Path.Join(dir, "project.nwl");
+            File.WriteAllText(nwl, string.Join("\n", $"%{variable}%/C.nwc", $"%{variable}%/missing.nwc", $"%{variable}%/nested.nwf"));
+
+            var assembly = asynchronous ? await NwcAssembly.OpenNwlAsync(nwl) : NwcAssembly.OpenNwl(nwl);
+
+            // The variable still finds the model, while every report keeps the entry as written
+            Assert.Equal([Path.Join(other, "C.nwc")], assembly.Models.Select(model => model.GetLoadedPath()));
+            Assert.Equal($"%{variable}%/missing.nwc", Assert.Single(assembly.UnresolvedXRefs).EffectivePath);
+            Assert.Equal($"%{variable}%/nested.nwf", Assert.Single(assembly.SkippedXRefs).EffectivePath);
+            Assert.NotEmpty(assembly.Diagnostics);
+            Assert.All(assembly.Diagnostics, d => Assert.DoesNotContain(other, d.Message, StringComparison.Ordinal));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(variable, null);
+            Directory.Delete(dir, recursive: true);
+            Directory.Delete(other, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task OpenNwl_ReadsAnEntryOnlyAtThePathItStates(bool asynchronous)
     {
         string dir = Path.Join(Path.GetTempPath(), "nwcio-nwl-" + Guid.NewGuid().ToString("N"));

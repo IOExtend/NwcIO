@@ -1299,6 +1299,16 @@ public class CliArgumentValidationTests
     }
 
     [Fact]
+    public void Identity_IsNoneWhereTheFileNumberNamesNoOneFile()
+    {
+        // A volume that gives every file the number 0, or the invalid file ID, would make every file one file
+        Assert.Null(NwcIO.Internal.IO.FileSystemEntry.Usable((7, 0, 1)));
+        Assert.Null(NwcIO.Internal.IO.FileSystemEntry.Usable((7, ulong.MaxValue, 1)));
+        Assert.Null(NwcIO.Internal.IO.FileSystemEntry.Usable(null));
+        Assert.Equal((7UL, 42UL, 2UL), NwcIO.Internal.IO.FileSystemEntry.Usable((7, 42, 2)));
+    }
+
+    [Fact]
     public void ExtendedPath_SpellsALongPathInTheExtendedForm()
     {
         string folder = string.Concat(Enumerable.Repeat(@"\folder-name", 25));

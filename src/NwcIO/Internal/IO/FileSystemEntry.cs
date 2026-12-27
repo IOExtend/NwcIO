@@ -14,7 +14,15 @@ internal static class FileSystemEntry
 {
     /// <summary>The identity of an existing file or folder, its volume and file index on Windows and its device and inode
     /// on Linux and macOS, and the file's number of links.</summary>
-    internal static (ulong Device, ulong File, ulong Links)? Identity(string path)
+    internal static (ulong Device, ulong File, ulong Links)? Identity(string path) => Usable(Query(path));
+
+    /// <summary>An identity as the file system gave it, or null where its file number names no one file: 0, which some
+    /// file systems report for every file (WinFsp volumes such as sshfs-win), and all ones, the invalid file ID. A
+    /// caller then compares paths, rather than take every file of such a volume for one file.</summary>
+    internal static (ulong Device, ulong File, ulong Links)? Usable((ulong Device, ulong File, ulong Links)? identity) =>
+        identity is { File: not 0 and not ulong.MaxValue } ? identity : null;
+
+    private static (ulong Device, ulong File, ulong Links)? Query(string path)
     {
         try
         {
