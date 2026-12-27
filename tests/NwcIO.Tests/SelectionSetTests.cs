@@ -44,6 +44,32 @@ public class SelectionSetTests
         "</selectionsets></exchange>";
 
     [Fact]
+    public void ReadAndWrite_HandleFoldersAtTheLimitOnASmallThreadStack()
+    {
+        // macOS gives secondary threads 512 KB; a thread of 256 KB reads and writes the deepest sets allowed
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                using var deepest = new MemoryStream(Encoding.UTF8.GetBytes(NestedFolders(NwcXmlSetSerializer.MaxFolderDepth)));
+                var sets = NwcXmlSetSerializer.Read(deepest);
+                using var written = new MemoryStream();
+                NwcXmlSetSerializer.Write(sets, written);
+                written.Position = 0;
+                Assert.Single(NwcXmlSetSerializer.Read(written));
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+        }, maxStackSize: 256 * 1024);
+        thread.Start();
+        thread.Join();
+        Assert.Null(failure);
+    }
+
+    [Fact]
     public void Read_RejectsFoldersNestedPastTheLimitInsteadOfOverflowingTheStack()
     {
         using var deepest = new MemoryStream(Encoding.UTF8.GetBytes(NestedFolders(NwcXmlSetSerializer.MaxFolderDepth)));
@@ -80,6 +106,36 @@ public class SelectionSetTests
         var deepest = OpenFramedSets(NestedFolders(NwcXmlSetSerializer.MaxFolderDepth), new NwcReaderOptions { Strict = true });
         Assert.Single(deepest.SelectionSets);
         Assert.DoesNotContain(OpenFramedSets("<selectionsets><x").Diagnostics, d => d.Code == "selection-sets-unreadable");
+    }
+
+    [Fact]
+    public void ReadAndWrite_ReportTheFirstFaultInDocumentOrder()
+    {
+        // One folder holding two faults: a branch that reaches the 257th level, and a folder with a set whose
+        // operator is unknown. The one that comes first is reported.
+        string branch = string.Concat(Enumerable.Repeat("<viewfolder name=\"f\">", NwcXmlSetSerializer.MaxFolderDepth)) +
+            string.Concat(Enumerable.Repeat("</viewfolder>", NwcXmlSetSerializer.MaxFolderDepth));
+        const string unknown = "<viewfolder name=\"g\"><selectionset name=\"bad\"><findspec><conditions>" +
+            "<condition test=\"unsupported\"/></conditions></findspec></selectionset></viewfolder>";
+        static string Top(string first, string second) =>
+            $"<exchange><selectionsets><viewfolder name=\"top\">{first}{second}</viewfolder></selectionsets></exchange>";
+
+        using var depthFirst = new MemoryStream(Encoding.UTF8.GetBytes(Top(branch, unknown)));
+        Assert.Throws<InvalidDataException>(() => NwcXmlSetSerializer.Read(depthFirst));
+        Assert.Single(OpenFramedSets(Top(branch, unknown)).Diagnostics, d => d.Code == "selection-sets-unreadable");
+        using var operatorFirst = new MemoryStream(Encoding.UTF8.GetBytes(Top(unknown, branch)));
+        Assert.Throws<FormatException>(() => NwcXmlSetSerializer.Read(operatorFirst));
+
+        var bad = new NwcSelectionSetFolder("g");
+        bad.Children.Add(new NwcSearchSet("bad", [new NwcSearchCondition("Item", "Name", (NwcSearchOperator)99, "x")]));
+        var top = new NwcSelectionSetFolder("top");
+        top.Children.Add(FolderChain(NwcXmlSetSerializer.MaxFolderDepth));
+        top.Children.Add(bad);
+        using var output = new MemoryStream();
+        Assert.Throws<ArgumentException>(() => NwcXmlSetSerializer.Write([top], output));
+        top.Children.Reverse();
+        Assert.Throws<ArgumentOutOfRangeException>(() => NwcXmlSetSerializer.Write([top], output));
+        Assert.Equal(0, output.Length);
     }
 
     private static byte[] Words(params int[] words) => words.SelectMany(BitConverter.GetBytes).ToArray();

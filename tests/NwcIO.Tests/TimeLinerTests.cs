@@ -9,6 +9,37 @@ namespace NwcIO.Tests;
 public class TimeLinerTests
 {
     [Fact]
+    public void FlattenTasks_TakesAPrefixWithoutAllocatingForUnvisitedSiblings()
+    {
+        var flat = new NwcTimeLinerSchedule("Flat");
+        for (int i = 0; i < 100_000; i++)
+            flat.Tasks.Add(new NwcTimeLinerTask($"t{i}", $"t{i}", DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddDays(1)));
+        _ = new NwcTimeLinerSchedule("Warm", [flat.Tasks[0]]).FlattenTasks().First();
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var first = flat.FlattenTasks().First();
+        long flatAllocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal("t0", first.Id);
+        // A stack filled with every top-level sibling grew with the width of the schedule
+        Assert.True(flatAllocated < 1024, $"taking the first of {flat.Tasks.Count} flat tasks allocated {flatAllocated} bytes");
+
+        var wide = new NwcTimeLinerSchedule("Wide");
+        var parent = new NwcTimeLinerTask("p", "p", DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddDays(1));
+        for (int i = 0; i < 100_000; i++)
+            parent.Children.Add(new NwcTimeLinerTask($"c{i}", $"c{i}", DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddDays(1)));
+        wide.Tasks.Add(parent);
+        _ = new NwcTimeLinerSchedule("Warm", [new NwcTimeLinerTask("p", "p", DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddDays(1))])
+            .FlattenTasks().First();
+
+        before = GC.GetAllocatedBytesForCurrentThread();
+        var prefix = wide.FlattenTasks().Take(2).ToArray();
+        long childAllocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(["p", "c0"], prefix.Select(task => task.Id));
+        // A stack filled with every child before yielding the first grew with the number of siblings
+        Assert.True(childAllocated < 1024, $"taking the first child of {parent.Children.Count} allocated {childAllocated} bytes");
+    }
+
+    [Fact]
     public void TimeLinerSchedule_NwcRoundtrip_PreservesTaskTreeAndMetadata()
     {
         var start = new DateTimeOffset(2026, 9, 1, 0, 0, 0, TimeSpan.Zero);

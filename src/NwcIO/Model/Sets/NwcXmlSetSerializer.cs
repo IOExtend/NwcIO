@@ -51,10 +51,28 @@ public static class NwcXmlSetSerializer
         root.Add(selectionsets);
 
         // Serialize each item before the next is requested: a single-pass source may reuse one item. The folder depth
-        // is checked as the tree is built, before the stream or a file is touched.
+        // is checked as the tree is built, before the stream or a file is touched. A folder's contents are written
+        // with one cursor per open folder. Finish each subtree before visiting its next sibling, and keep it
+        // detached until then so adding a child does not make LINQ to XML walk all its ancestors.
+        var pending = new Stack<(List<NwcSetItem>.Enumerator Children, XElement Element)>();
         foreach (var item in sets)
         {
-            selectionsets.Add(SerializeItem(item, depth: 1, nameof(sets)));
+            var elem = SerializeItem(item, depth: 1, nameof(sets));
+            if (item is NwcSelectionSetFolder top) pending.Push((top.Children.GetEnumerator(), elem));
+            else selectionsets.Add(elem);
+            while (pending.TryPop(out var level))
+            {
+                if (!level.Children.MoveNext())
+                {
+                    (pending.TryPeek(out var parent) ? parent.Element : selectionsets).Add(level.Element);
+                    continue;
+                }
+                pending.Push(level);
+                var child = level.Children.Current;
+                var childElem = SerializeItem(child, pending.Count + 1, nameof(sets));
+                if (child is NwcSelectionSetFolder folder) pending.Push((folder.Children.GetEnumerator(), childElem));
+                else level.Element.Add(childElem);
+            }
         }
 
         return new XDocument(new XDeclaration("1.0", "UTF-8", null), root);
@@ -88,7 +106,11 @@ public static class NwcXmlSetSerializer
         var setsContainer = doc.Root?.Element("selectionsets");
         if (setsContainer is null) return Array.Empty<NwcSetItem>();
 
+        // A folder's contents are read with a stack of their own rather than a call per level, each of which put a
+        // frame on the stack. It holds one cursor per open folder, so items are read in document order and the first
+        // fault in the file is the one reported.
         var list = new List<NwcSetItem>();
+        var pending = new Stack<(IEnumerator<XElement> Children, NwcSelectionSetFolder Folder)>();
         foreach (var elem in setsContainer.Elements())
         {
             var item = DeserializeItem(elem, depth: 1);
@@ -96,13 +118,26 @@ public static class NwcXmlSetSerializer
             {
                 list.Add(item);
             }
+            if (item is NwcSelectionSetFolder top) pending.Push((elem.Elements().GetEnumerator(), top));
+            while (pending.TryPop(out var level))
+            {
+                if (!level.Children.MoveNext()) continue;
+                pending.Push(level);
+                var child = level.Children.Current;
+                if (child.Name.LocalName is "viewfolder" or "selectionset"
+                    && DeserializeItem(child, pending.Count + 1) is { } childItem)
+                {
+                    level.Folder.Children.Add(childItem);
+                    if (childItem is NwcSelectionSetFolder folder) pending.Push((child.Elements().GetEnumerator(), folder));
+                }
+            }
         }
 
         return list;
     }
 
-    // The reader rejects folders deeper than MaxFolderDepth, so the writer refuses them; checking here also bounds
-    // the recursion.
+    // One item's own element, a folder's without its contents; the reader rejects folders deeper than MaxFolderDepth,
+    // so the writer refuses them.
     private static XElement SerializeItem(NwcSetItem item, int depth, string paramName)
     {
         if (item is NwcSelectionSetFolder folder)
@@ -119,10 +154,6 @@ public static class NwcXmlSetSerializer
                 folderElem.Add(new XElement("comments", new XElement("comment", folder.Comment)));
             }
 
-            foreach (var child in folder.Children)
-            {
-                folderElem.Add(SerializeItem(child, depth + 1, paramName));
-            }
             return folderElem;
         }
 
@@ -207,8 +238,8 @@ public static class NwcXmlSetSerializer
         return element;
     }
 
-    // Folders are read recursively, and so are the trees that hold them later; past this depth a file is rejected
-    // instead of overflowing the stack, which no caller could catch.
+    // The trees that hold folders are walked recursively later; past this depth a file is rejected instead of
+    // overflowing the stack, which no caller could catch.
     internal const int MaxFolderDepth = 256;
 
     /// <summary>Marks the exception for folders nested past <see cref="MaxFolderDepth"/>, which a document reports
@@ -233,25 +264,12 @@ public static class NwcXmlSetSerializer
                 throw error;
             }
 
-            var folder = new NwcSelectionSetFolder(name)
+            // Its contents are read by the caller
+            return new NwcSelectionSetFolder(name)
             {
                 SetGuid = guid != Guid.Empty ? guid : Guid.NewGuid(),
                 Comment = comment,
             };
-
-            foreach (var child in elem.Elements())
-            {
-                if (child.Name.LocalName is "viewfolder" or "selectionset")
-                {
-                    var childItem = DeserializeItem(child, depth + 1);
-                    if (childItem is not null)
-                    {
-                        folder.Children.Add(childItem);
-                    }
-                }
-            }
-
-            return folder;
         }
 
         if (elem.Name.LocalName.Equals("selectionset", StringComparison.OrdinalIgnoreCase))
