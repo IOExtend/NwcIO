@@ -1135,26 +1135,32 @@ public class SelectionSetTests
     {
         const string xml = """
             <?xml version="1.0" encoding="UTF-8"?>
-            <exchange><selectionsets>
+            <exchange xml:space="preserve"><selectionsets>
               <selectionset name="Unknown values"><findspec mode="all" disjoint="0"><conditions>
-                <condition test="FutureTest"><category><name>Item</name></category><property><name>Name</name></property><value><data type="wstring" xml:space="preserve"> </data></value></condition>
+                <condition test="FutureTest"><category><name>Item</name></category><property><name>Name</name></property><value><data type="wstring"> </data></value></condition>
                 <condition test="AnotherTest"><category><name>Item</name></category><property><name>Name</name></property><value><data type="wstring">L&#xD;R</data></value></condition>
+                <condition test="LocalPreserve"><value xml:space="default"><data type="wstring" xml:space="preserve"> </data></value></condition>
+                <condition test="LocalDefault"><value xml:space="default"><data type="wstring"> </data></value></condition>
               </conditions></findspec></selectionset>
             </selectionsets></exchange>
             """;
         using var input = new MemoryStream(Encoding.UTF8.GetBytes(xml));
         var set = Assert.IsType<NwcSearchSet>(Assert.Single(NwcXmlSetSerializer.Read(input)));
-        Assert.Equal([" ", "L\rR"], set.Conditions.Select(c => c.Value));
+        Assert.Equal([" ", "L\rR", " ", ""], set.Conditions.Select(c => c.Value));
 
         using var written = new MemoryStream();
         NwcXmlSetSerializer.Write([set], written);
         written.Position = 0;
         var reloaded = Assert.IsType<NwcSearchSet>(Assert.Single(NwcXmlSetSerializer.Read(written)));
-        Assert.Equal(["FutureTest", "AnotherTest"], reloaded.Conditions.Select(c => c.UnrecognizedTest));
-        Assert.Equal([" ", "L\rR"], reloaded.Conditions.Select(c => c.Value));
+        Assert.Equal(["FutureTest", "AnotherTest", "LocalPreserve", "LocalDefault"], reloaded.Conditions.Select(c => c.UnrecognizedTest));
+        Assert.Equal([" ", "L\rR", " ", ""], reloaded.Conditions.Select(c => c.Value));
         written.Position = 0;
-        var data = XDocument.Load(written).Descendants("data").ToList();
-        Assert.Equal("preserve", (string?)data[0].Attribute(XNamespace.Xml + "space"));
+        var values = XDocument.Load(written).Descendants("value").ToList();
+        var space = XNamespace.Xml + "space";
+        Assert.Equal("preserve", (string?)values[0].Attribute(space));
+        Assert.Equal("default", (string?)values[2].Attribute(space));
+        Assert.Equal("preserve", (string?)values[2].Element("data")!.Attribute(space));
+        Assert.Equal("default", (string?)values[3].Attribute(space));
 
         // Editing the value writes the edited value instead of the one read
         set.Conditions[0].Value = "Wall";

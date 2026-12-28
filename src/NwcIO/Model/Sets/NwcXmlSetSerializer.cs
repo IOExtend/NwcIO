@@ -255,6 +255,25 @@ public static class NwcXmlSetSerializer
         return element;
     }
 
+    private static XElement CopyValueElement(XElement value)
+    {
+        var copy = new XElement(value);
+        XName space = XNamespace.Xml + "space";
+        if (copy.Attribute(space) is null)
+        {
+            // The retained value is detached from the ancestors that set its whitespace handling.
+            for (var parent = value.Parent; parent is not null; parent = parent.Parent)
+            {
+                if (parent.Attribute(space) is { } inherited)
+                {
+                    copy.SetAttributeValue(space, inherited.Value);
+                    break;
+                }
+            }
+        }
+        return copy;
+    }
+
     // The trees that hold folders are walked recursively later; past this depth a file is rejected instead of
     // overflowing the stack, which no caller could catch.
     internal const int MaxFolderDepth = 256;
@@ -329,7 +348,7 @@ public static class NwcXmlSetSerializer
                             // Kept as read, so that the set keeps its meaning when it is written back
                             UnrecognizedTest = known ? null : test,
                             HasValueElement = valueNode is not null,
-                            OriginalValueElement = known || valueNode is null ? null : new XElement(valueNode),
+                            OriginalValueElement = known || valueNode is null ? null : CopyValueElement(valueNode),
                             OriginalValueText = known ? null : val,
                             OriginalValueType = known ? null : valueType,
                         });
