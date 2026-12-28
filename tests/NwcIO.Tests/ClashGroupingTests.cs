@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Globalization;
 using System.IO.Compression;
 using System.Text;
@@ -100,6 +101,100 @@ public sealed class ClashGroupingTests
                 new NwcSearchCondition("Item", "Name", NwcSearchOperator.Equals, "Door"));
             yield return test;
         }
+    }
+
+    [Theory]
+    [InlineData("Write", false)]
+    [InlineData("Write", true)]
+    [InlineData("WriteDocument", false)]
+    [InlineData("WriteDocument", true)]
+    [InlineData("Save", false)]
+    [InlineData("Save", true)]
+    public void NwcXmlClashSerializer_WritesAChangingCollectionInOnePass(string method, bool unrecognizedLater)
+    {
+        var first = new NwcClashTest("Walls")
+        {
+            SelectionA = NwcClashSelection.FromCondition("Filtered",
+                new NwcSearchCondition("Item", "Name", NwcSearchOperator.Equals, "Wall")),
+        };
+        var laterCondition = new NwcSearchCondition("Item", "Name", NwcSearchOperator.Equals, "Door");
+        if (unrecognizedLater) laterCondition.UnrecognizedTest = "FutureTest";
+        var later = new NwcClashTest("Doors")
+        {
+            SelectionA = NwcClashSelection.FromCondition("Filtered", laterCondition),
+        };
+        var tests = new ChangingCollection([first], [later]);
+
+        string path = Path.Join(Path.GetTempPath(), "nwcio-clash-" + Guid.NewGuid().ToString("N") + ".xml");
+        try
+        {
+            using var stream = new MemoryStream();
+            if (method == "Save") NwcXmlClashSerializer.Save(path, tests);
+            else if (method == "Write") NwcXmlClashSerializer.Write(stream, tests);
+            else
+            {
+                using var xml = XmlWriter.Create(stream, new XmlWriterSettings { Encoding = new UTF8Encoding(false) });
+                NwcXmlClashSerializer.WriteDocument(xml, tests);
+            }
+
+            // A second enumeration would yield another test, with an unknown condition when unrecognizedLater
+            Assert.Equal(1, tests.Enumerations);
+            Assert.Equal(["Walls"], Read(stream).Select(test => test.Name));
+            Assert.Equal(["Wall"], Read(stream).Select(test => test.SelectionA.FilterCondition!.Value));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+
+        List<NwcClashTest> Read(MemoryStream stream)
+        {
+            if (method == "Save") return NwcXmlClashSerializer.Open(path);
+            stream.Position = 0;
+            return NwcXmlClashSerializer.Read(stream);
+        }
+    }
+
+    [Fact]
+    public void NwcXmlClashSerializer_RoundTripsAReportLargerThanTheStagingBuffer()
+    {
+        var test = new NwcClashTest("Large");
+        for (int i = 0; i < 500; i++)
+        {
+            var clash = CreateClash($"Clash {i}", new Vector3d(i, 0, 0), -0.01);
+            clash.Description = new string('d', 200);
+            test.Results.Add(clash);
+        }
+
+        using var stream = new MemoryStream();
+        NwcXmlClashSerializer.Write(stream, new[] { test }.Where(t => t.Name == "Large"));
+        stream.Position = 0;
+        var loaded = Assert.Single(NwcXmlClashSerializer.Read(stream));
+        Assert.Equal(500, loaded.Results.Count);
+        Assert.Equal(test.Results[^1].ResultGuid, loaded.Results[^1].ResultGuid);
+        Assert.Equal(test.Results[^1].Description, loaded.Results[^1].Description);
+    }
+
+    private sealed class ChangingCollection(NwcClashTest[] first, NwcClashTest[] later) : ICollection<NwcClashTest>
+    {
+        public int Enumerations { get; private set; }
+
+        public int Count => first.Length;
+        public bool IsReadOnly => true;
+
+        public IEnumerator<NwcClashTest> GetEnumerator()
+        {
+            var items = Enumerations++ == 0 ? first : later;
+            return ((IEnumerable<NwcClashTest>)items).GetEnumerator();
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+        public void Add(NwcClashTest item) => throw new NotSupportedException();
+        public void Clear() => throw new NotSupportedException();
+        public bool Contains(NwcClashTest item) => Array.IndexOf(first, item) >= 0;
+        public void CopyTo(NwcClashTest[] array, int arrayIndex) => first.CopyTo(array, arrayIndex);
+        public bool Remove(NwcClashTest item) => throw new NotSupportedException();
     }
 
     [Fact]

@@ -21,6 +21,20 @@ public static class NwcXmlClashSerializer
         OmitXmlDeclaration = false,
     };
 
+    private static readonly XmlWriterSettings StagingSettings = new()
+    {
+        Indent = false,
+        Encoding = new UTF8Encoding(false),
+        OmitXmlDeclaration = true,
+        CloseOutput = false,
+    };
+
+    private static readonly XmlReaderSettings StagingReaderSettings = new()
+    {
+        CloseInput = false,
+        DtdProcessing = DtdProcessing.Prohibit,
+    };
+
     /// <summary>
     /// Saves a collection of clash tests as a Navisworks Clash Report XML file.
     /// </summary>
@@ -28,7 +42,7 @@ public static class NwcXmlClashSerializer
     {
         ArgumentNullException.ThrowIfNull(path);
         ArgumentNullException.ThrowIfNull(tests);
-        var writeTests = Prepare(tests);
+        using var prepared = Prepare(tests);
 
         string? dir = Path.GetDirectoryName(Path.GetFullPath(path));
         if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
@@ -37,7 +51,7 @@ public static class NwcXmlClashSerializer
         }
 
         using var fs = File.Create(path);
-        WriteDocument(fs, writeTests, batchName);
+        WriteDocument(fs, prepared, batchName);
     }
 
     /// <summary>
@@ -47,7 +61,8 @@ public static class NwcXmlClashSerializer
     {
         ArgumentNullException.ThrowIfNull(stream);
         ArgumentNullException.ThrowIfNull(tests);
-        WriteDocument(stream, Prepare(tests), batchName);
+        using var prepared = Prepare(tests);
+        WriteDocument(stream, prepared, batchName);
     }
 
     /// <summary>
@@ -57,16 +72,17 @@ public static class NwcXmlClashSerializer
     {
         ArgumentNullException.ThrowIfNull(xml);
         ArgumentNullException.ThrowIfNull(tests);
-        WriteDocument(xml, Prepare(tests), batchName);
+        using var prepared = Prepare(tests);
+        WriteDocument(xml, prepared, batchName);
     }
 
-    private static void WriteDocument(Stream stream, Action<XmlWriter> writeTests, string batchName)
+    private static void WriteDocument(Stream stream, PreparedTests tests, string batchName)
     {
         using var writer = XmlWriter.Create(stream, Settings);
-        WriteDocument(writer, writeTests, batchName);
+        WriteDocument(writer, tests, batchName);
     }
 
-    private static void WriteDocument(XmlWriter xml, Action<XmlWriter> writeTests, string batchName)
+    private static void WriteDocument(XmlWriter xml, PreparedTests tests, string batchName)
     {
         xml.WriteStartDocument();
         xml.WriteStartElement("exchange");
@@ -77,7 +93,7 @@ public static class NwcXmlClashSerializer
         xml.WriteAttributeString("name", batchName);
 
         xml.WriteStartElement("classtests");
-        writeTests(xml);
+        tests.WriteTo(xml);
         xml.WriteEndElement(); // classtests
 
         xml.WriteEndElement(); // batchtest
@@ -85,31 +101,117 @@ public static class NwcXmlClashSerializer
         xml.WriteEndDocument();
     }
 
-    // Checks every test before any output. A lazy source can yield one object again after changing it, so each of its
-    // tests is serialized before the next one is asked for.
-    private static Action<XmlWriter> Prepare(IEnumerable<NwcClashTest> tests)
+    // Checks every test before any output. The tests are enumerated once and each is serialized before the next one is
+    // asked for, because a lazy source can yield one object again after changing it. The serialized tests are staged in
+    // a buffer that spills to disk past a small limit, so memory does not grow with the report.
+    private static PreparedTests Prepare(IEnumerable<NwcClashTest> tests)
     {
-        if (tests is ICollection<NwcClashTest>)
+        var staging = new StagingStream();
+        try
         {
-            foreach (var test in tests) Validate(test);
-            return xml =>
+            using (var writer = XmlWriter.Create(staging, StagingSettings))
             {
-                foreach (var test in tests) WriteClashTest(xml, test);
-            };
+                writer.WriteStartElement("tests");
+                foreach (var test in tests)
+                {
+                    Validate(test);
+                    WriteClashTest(writer, test);
+                }
+                writer.WriteEndElement();
+            }
+
+            staging.Position = 0;
+            return new PreparedTests(staging);
+        }
+        catch
+        {
+            staging.Dispose();
+            throw;
+        }
+    }
+
+    private sealed class PreparedTests(StagingStream staging) : IDisposable
+    {
+        public void WriteTo(XmlWriter xml)
+        {
+            using var reader = XmlReader.Create(staging, StagingReaderSettings);
+            reader.MoveToContent();
+            if (reader.IsEmptyElement)
+            {
+                return;
+            }
+            reader.Read();
+            while (reader.ReadState == ReadState.Interactive && reader.NodeType != XmlNodeType.EndElement)
+            {
+                xml.WriteNode(reader, true);
+            }
         }
 
-        var elements = new List<XElement>();
-        foreach (var test in tests)
+        public void Dispose() => staging.Dispose();
+    }
+
+    // Holds serialized tests in memory until they pass a small limit, then moves them to a temporary file.
+    private sealed class StagingStream : Stream
+    {
+        private const int MemoryLimit = 64 * 1024;
+        private Stream _inner = new MemoryStream();
+
+        public override bool CanRead => true;
+        public override bool CanSeek => true;
+        public override bool CanWrite => true;
+        public override long Length => _inner.Length;
+        public override long Position
         {
-            Validate(test);
-            var element = new XDocument();
-            using (var writer = element.CreateWriter()) WriteClashTest(writer, test);
-            elements.Add(element.Root!);
+            get => _inner.Position;
+            set => _inner.Position = value;
         }
-        return xml =>
+
+        public override void Write(byte[] buffer, int offset, int count)
         {
-            foreach (var element in elements) element.WriteTo(xml);
-        };
+            SpillIfNeeded(count);
+            _inner.Write(buffer, offset, count);
+        }
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            SpillIfNeeded(buffer.Length);
+            _inner.Write(buffer);
+        }
+
+        private void SpillIfNeeded(int count)
+        {
+            if (_inner is not MemoryStream memory || memory.Length + count <= MemoryLimit)
+            {
+                return;
+            }
+
+            string path = Path.Combine(Path.GetTempPath(), "nwcio-clash-" + Guid.NewGuid().ToString("N") + ".tmp");
+            var file = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 8192,
+                FileOptions.SequentialScan | FileOptions.DeleteOnClose);
+            memory.Position = 0;
+            memory.CopyTo(file);
+            memory.Dispose();
+            _inner = file;
+        }
+
+        public override void Flush() => _inner.Flush();
+
+        public override int Read(byte[] buffer, int offset, int count) => _inner.Read(buffer, offset, count);
+
+        public override int Read(Span<byte> buffer) => _inner.Read(buffer);
+
+        public override long Seek(long offset, SeekOrigin origin) => _inner.Seek(offset, origin);
+
+        public override void SetLength(long value) => _inner.SetLength(value);
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _inner.Dispose();
+            }
+            base.Dispose(disposing);
+        }
     }
 
     // The XML stores only the operator, so a selection filter condition with an unrecognized test cannot be written
