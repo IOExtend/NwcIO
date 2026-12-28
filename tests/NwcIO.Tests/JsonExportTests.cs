@@ -155,6 +155,50 @@ public sealed class JsonExportTests
         Assert.False(transforms[1].TryGetProperty("scale", out _));
     }
 
+    [Fact]
+    public async Task Json_PreservesGuidTextAndMatricesInBothTransformLocations()
+    {
+        var guid = Guid.Parse("ABCDEF01-2345-6789-ABCD-EF0123456789");
+        var uniform = new NwcTransform { Id = 1, Scale = -2, Translation = new(10, 20, 30) };
+        var affine = new NwcTransform
+        {
+            Id = 2,
+            Matrix = [1, .25, 0, 0, 0, 2, double.NaN, 0, 0, 0, 3, 0, 100, 200, 300, 1],
+        };
+        var root = new NwcNode { Id = 1, Name = "Root", Class = "Root", ElementGuid = guid, Transform = uniform };
+        root.Children.Add(new NwcNode { Id = 2, Name = "Affine", Class = "Leaf", Transform = affine, Parent = root });
+        var doc = new NwcDocumentBuilder().SetRootNode(root)
+            .AddGuid(guid).AddGuid(Guid.Empty)
+            .AddTransform(uniform).AddTransform(affine)
+            .AddSavedViewpoint(new NwcSavedViewpoint { Id = guid, Name = "Known", Camera = new() })
+            .AddSavedViewpoint(new NwcSavedViewpoint { Id = null, Name = "Unknown", Camera = new() })
+            .Build();
+        using var output = new MemoryStream();
+        var options = new NwcJsonExportOptions { Indented = false };
+        await doc.SaveJsonAsync(output, options);
+        Assert.Equal(doc.ToJson(options), System.Text.Encoding.UTF8.GetString(output.ToArray()));
+        using var json = JsonDocument.Parse(output.ToArray());
+        var document = json.RootElement;
+        Assert.Equal("abcdef01-2345-6789-abcd-ef0123456789", document.GetProperty("guids")[0].GetString());
+        Assert.Equal("00000000-0000-0000-0000-000000000000", document.GetProperty("guids")[1].GetString());
+        var tree = document.GetProperty("sceneTree");
+        Assert.Equal(document.GetProperty("guids")[0].GetString(), tree.GetProperty("guid").GetString());
+        var child = tree.GetProperty("children")[0];
+        Assert.False(child.TryGetProperty("guid", out _));
+        Assert.Equal(document.GetProperty("guids")[0].GetString(), document.GetProperty("savedViewpoints")[0].GetProperty("id").GetString());
+        Assert.Equal(JsonValueKind.Null, document.GetProperty("savedViewpoints")[1].GetProperty("id").ValueKind);
+
+        var transforms = document.GetProperty("transforms");
+        AssertMatrix(transforms[0], [-2, 0, 0, 0, 0, -2, 0, 0, 0, 0, -2, 0, 10, 20, 30, 1]);
+        AssertMatrix(transforms[1], [1, .25, 0, 0, 0, 2, null, 0, 0, 0, 3, 0, 100, 200, 300, 1]);
+        Assert.Equal(transforms[0].GetProperty("matrix").GetRawText(), tree.GetProperty("transform").GetProperty("matrix").GetRawText());
+        Assert.Equal(transforms[1].GetProperty("matrix").GetRawText(), child.GetProperty("transform").GetProperty("matrix").GetRawText());
+
+        static void AssertMatrix(JsonElement transform, double?[] expected) =>
+            Assert.Equal(expected, transform.GetProperty("matrix").EnumerateArray()
+                .Select(value => value.ValueKind == JsonValueKind.Null ? (double?)null : value.GetDouble()).ToArray());
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
