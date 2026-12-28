@@ -43,15 +43,17 @@ public static class NwcXmlClashSerializer
     {
         ArgumentNullException.ThrowIfNull(path);
         ArgumentNullException.ThrowIfNull(tests);
-        using var prepared = Prepare(tests);
+        string fullPath = Path.GetFullPath(path);
+        string? dir = Path.GetDirectoryName(fullPath);
+        // If the destination directory is new, don't create it until validation succeeds.
+        using var prepared = Prepare(tests, Directory.Exists(dir) ? dir : null);
 
-        string? dir = Path.GetDirectoryName(Path.GetFullPath(path));
         if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
         {
             Directory.CreateDirectory(dir);
         }
 
-        using var fs = File.Create(path);
+        using var fs = File.Create(fullPath);
         WriteDocument(fs, prepared, batchName);
     }
 
@@ -103,11 +105,11 @@ public static class NwcXmlClashSerializer
     }
 
     // Checks every test before any output. The tests are enumerated once and each is serialized before the next one is
-    // asked for, because a lazy source can yield one object again after changing it. The serialized tests are staged in
-    // a buffer that spills to disk past a small limit, so memory does not grow with the report.
-    private static PreparedTests Prepare(IEnumerable<NwcClashTest> tests)
+    // asked for, because a lazy source can yield one object again after changing it. Large reports spill to disk
+    // when a spill file can be opened; otherwise the serialized tests stay in memory.
+    private static PreparedTests Prepare(IEnumerable<NwcClashTest> tests, string? spillDirectory = null)
     {
-        var staging = new StagingStream();
+        var staging = new StagingStream(spillDirectory);
         try
         {
             using (var writer = XmlWriter.Create(staging, StagingSettings))
@@ -151,11 +153,11 @@ public static class NwcXmlClashSerializer
         public void Dispose() => staging.Dispose();
     }
 
-    // Holds serialized tests in memory until they pass a small limit, then moves them to a temporary file.
-    private sealed class StagingStream : Stream
+    private sealed class StagingStream(string? spillDirectory) : Stream
     {
         private const int MemoryLimit = 64 * 1024;
         private Stream _inner = new MemoryStream();
+        private bool _spillUnavailable;
 
         public override bool CanRead => true;
         public override bool CanSeek => true;
@@ -181,16 +183,34 @@ public static class NwcXmlClashSerializer
 
         private void SpillIfNeeded(int count)
         {
-            if (_inner is not MemoryStream memory || memory.Length + count <= MemoryLimit)
+            if (_spillUnavailable || _inner is not MemoryStream memory || memory.Length + count <= MemoryLimit)
             {
                 return;
             }
 
-            string path = Path.Combine(Path.GetTempPath(), "nwcio-clash-" + Guid.NewGuid().ToString("N") + ".tmp");
-            var file = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 8192,
-                FileOptions.SequentialScan | FileOptions.DeleteOnClose);
-            memory.Position = 0;
-            memory.CopyTo(file);
+            FileStream file;
+            try
+            {
+                string path = Path.Combine(spillDirectory ?? Path.GetTempPath(), "nwcio-clash-" + Guid.NewGuid().ToString("N") + ".tmp");
+                file = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 8192,
+                    FileOptions.SequentialScan | FileOptions.DeleteOnClose);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _spillUnavailable = true;
+                return;
+            }
+
+            try
+            {
+                memory.Position = 0;
+                memory.CopyTo(file);
+            }
+            catch
+            {
+                file.Dispose();
+                throw;
+            }
             memory.Dispose();
             _inner = file;
         }
