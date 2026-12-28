@@ -25,6 +25,7 @@ public static class NwcXmlClashSerializer
     {
         Indent = false,
         Encoding = new UTF8Encoding(false),
+        NewLineHandling = NewLineHandling.Entitize,
         OmitXmlDeclaration = true,
         CloseOutput = false,
     };

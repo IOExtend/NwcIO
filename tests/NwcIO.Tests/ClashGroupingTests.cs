@@ -49,6 +49,29 @@ public sealed class ClashGroupingTests
         Assert.False(File.Exists(path));
     }
 
+    [Fact]
+    public void NwcXmlClashSerializer_WriteDocument_PreservesCarriageReturnsForTheCallerWriter()
+    {
+        const string name = "L\rR";
+        var node = new NwcNode { Id = 1, Name = name, Class = "LcOaNode" };
+        var test = new NwcClashTest("Filtered")
+        {
+            SelectionA = NwcClashSelection.FromCondition("Filtered",
+                new NwcSearchCondition("Item", "Name", NwcSearchOperator.Equals, name)),
+        };
+
+        using var stream = new MemoryStream();
+        using (var xml = XmlWriter.Create(stream, new XmlWriterSettings { NewLineHandling = NewLineHandling.Entitize }))
+        {
+            NwcXmlClashSerializer.WriteDocument(xml, [test]);
+        }
+        stream.Position = 0;
+        var filter = Assert.Single(NwcXmlClashSerializer.Read(stream)).SelectionA.FilterCondition;
+        Assert.NotNull(filter);
+        Assert.Equal(name, filter.Value);
+        Assert.True(filter.Evaluate(node));
+    }
+
     [Theory]
     [InlineData("Write")]
     [InlineData("WriteDocument")]
