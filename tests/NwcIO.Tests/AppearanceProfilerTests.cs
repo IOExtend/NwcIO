@@ -239,8 +239,8 @@ public sealed class AppearanceProfilerTests
 <value><data type="wstring">Wall</data></value></condition>
 </conditions></findspec></selectionset></selectionsets></exchange>
 """;
-        var condition = Assert.Single(Assert.IsType<NwcSearchSet>(Assert.Single(
-            NwcXmlSetSerializer.Read(new MemoryStream(Encoding.UTF8.GetBytes(setXml))))).Conditions);
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(setXml));
+        var condition = Assert.Single(Assert.IsType<NwcSearchSet>(Assert.Single(NwcXmlSetSerializer.Read(input))).Conditions);
         var wall = new NwcNode { Id = 1, Name = "Wall", Class = "LcOaNode" };
         // The operator looks like equality, but the condition as read from the set matches nothing
         Assert.Equal(NwcSearchOperator.Equals, condition.Operator);

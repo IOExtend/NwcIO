@@ -21,8 +21,8 @@ public sealed class ClashGroupingTests
 <value><data type="wstring">Wall</data></value></condition>
 </conditions></findspec></selectionset></selectionsets></exchange>
 """;
-        var condition = Assert.Single(Assert.IsType<NwcSearchSet>(Assert.Single(
-            NwcXmlSetSerializer.Read(new MemoryStream(Encoding.UTF8.GetBytes(setXml))))).Conditions);
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(setXml));
+        var condition = Assert.Single(Assert.IsType<NwcSearchSet>(Assert.Single(NwcXmlSetSerializer.Read(input))).Conditions);
         var wall = new NwcNode { Id = 1, Name = "Wall", Class = "LcOaNode" };
         // The operator looks like equality, but the condition as read from the set matches nothing
         Assert.Equal(NwcSearchOperator.Equals, condition.Operator);
@@ -46,6 +46,60 @@ public sealed class ClashGroupingTests
         string path = Path.Combine(Path.GetTempPath(), "nwcio-clash-" + Guid.NewGuid().ToString("N") + ".xml");
         Assert.Throws<NotSupportedException>(() => NwcXmlClashSerializer.Save(path, [test]));
         Assert.False(File.Exists(path));
+    }
+
+    [Theory]
+    [InlineData("Write")]
+    [InlineData("WriteDocument")]
+    [InlineData("Save")]
+    public void NwcXmlClashSerializer_WritesEachStateOfAReusedTest(string method)
+    {
+        string path = Path.Join(Path.GetTempPath(), "nwcio-clash-" + Guid.NewGuid().ToString("N") + ".xml");
+        try
+        {
+            using var stream = new MemoryStream();
+            Write(stream, unrecognizedFirst: false);
+            stream.Position = 0;
+            var loaded = method == "Save" ? NwcXmlClashSerializer.Open(path) : NwcXmlClashSerializer.Read(stream);
+            Assert.Equal(["Walls", "Doors"], loaded.Select(test => test.Name));
+            Assert.Equal(["Wall", "Door"], loaded.Select(test => test.SelectionA.FilterCondition!.Value));
+
+            File.Delete(path);
+            using var refused = new MemoryStream();
+            var error = Assert.Throws<NotSupportedException>(() => Write(refused, unrecognizedFirst: true));
+            Assert.Contains("FutureTest", error.Message, StringComparison.Ordinal);
+            Assert.Equal(0, refused.Length);
+            Assert.False(File.Exists(path));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+
+        void Write(MemoryStream stream, bool unrecognizedFirst)
+        {
+            var tests = ReusedTest(unrecognizedFirst);
+            if (method == "Save") NwcXmlClashSerializer.Save(path, tests);
+            else if (method == "Write") NwcXmlClashSerializer.Write(stream, tests);
+            else
+            {
+                using var xml = XmlWriter.Create(stream, new XmlWriterSettings { Encoding = new UTF8Encoding(false) });
+                NwcXmlClashSerializer.WriteDocument(xml, tests);
+            }
+        }
+
+        // A source that yields one test object twice, changed in between
+        static IEnumerable<NwcClashTest> ReusedTest(bool unrecognizedFirst)
+        {
+            var condition = new NwcSearchCondition("Item", "Name", NwcSearchOperator.Equals, "Wall");
+            if (unrecognizedFirst) condition.UnrecognizedTest = "FutureTest";
+            var test = new NwcClashTest("Walls") { SelectionA = NwcClashSelection.FromCondition("Filtered", condition) };
+            yield return test;
+            test.Name = "Doors";
+            test.SelectionA = NwcClashSelection.FromCondition("Filtered",
+                new NwcSearchCondition("Item", "Name", NwcSearchOperator.Equals, "Door"));
+            yield return test;
+        }
     }
 
     [Fact]

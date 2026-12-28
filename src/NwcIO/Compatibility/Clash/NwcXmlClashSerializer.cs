@@ -28,8 +28,7 @@ public static class NwcXmlClashSerializer
     {
         ArgumentNullException.ThrowIfNull(path);
         ArgumentNullException.ThrowIfNull(tests);
-        var validated = tests as ICollection<NwcClashTest> ?? tests.ToList();
-        Validate(validated);
+        var writeTests = Prepare(tests);
 
         string? dir = Path.GetDirectoryName(Path.GetFullPath(path));
         if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
@@ -38,7 +37,7 @@ public static class NwcXmlClashSerializer
         }
 
         using var fs = File.Create(path);
-        Write(fs, validated, batchName);
+        WriteDocument(fs, writeTests, batchName);
     }
 
     /// <summary>
@@ -48,11 +47,7 @@ public static class NwcXmlClashSerializer
     {
         ArgumentNullException.ThrowIfNull(stream);
         ArgumentNullException.ThrowIfNull(tests);
-        var validated = tests as ICollection<NwcClashTest> ?? tests.ToList();
-        Validate(validated);
-
-        using var writer = XmlWriter.Create(stream, Settings);
-        WriteDocument(writer, validated, batchName);
+        WriteDocument(stream, Prepare(tests), batchName);
     }
 
     /// <summary>
@@ -62,9 +57,17 @@ public static class NwcXmlClashSerializer
     {
         ArgumentNullException.ThrowIfNull(xml);
         ArgumentNullException.ThrowIfNull(tests);
-        var validated = tests as ICollection<NwcClashTest> ?? tests.ToList();
-        Validate(validated);
+        WriteDocument(xml, Prepare(tests), batchName);
+    }
 
+    private static void WriteDocument(Stream stream, Action<XmlWriter> writeTests, string batchName)
+    {
+        using var writer = XmlWriter.Create(stream, Settings);
+        WriteDocument(writer, writeTests, batchName);
+    }
+
+    private static void WriteDocument(XmlWriter xml, Action<XmlWriter> writeTests, string batchName)
+    {
         xml.WriteStartDocument();
         xml.WriteStartElement("exchange");
         xml.WriteAttributeString("xmlns", "xsi", null, "http://www.w3.org/2001/XMLSchema-instance");
@@ -74,10 +77,7 @@ public static class NwcXmlClashSerializer
         xml.WriteAttributeString("name", batchName);
 
         xml.WriteStartElement("classtests");
-        foreach (var test in validated)
-        {
-            WriteClashTest(xml, test);
-        }
+        writeTests(xml);
         xml.WriteEndElement(); // classtests
 
         xml.WriteEndElement(); // batchtest
@@ -85,20 +85,44 @@ public static class NwcXmlClashSerializer
         xml.WriteEndDocument();
     }
 
-    // The XML stores only the operator, so a selection filter condition with an unrecognized test cannot be written
-    // as it matches.
-    private static void Validate(IEnumerable<NwcClashTest> tests)
+    // Checks every test before any output. A lazy source can yield one object again after changing it, so each of its
+    // tests is serialized before the next one is asked for.
+    private static Action<XmlWriter> Prepare(IEnumerable<NwcClashTest> tests)
     {
+        if (tests is ICollection<NwcClashTest>)
+        {
+            foreach (var test in tests) Validate(test);
+            return xml =>
+            {
+                foreach (var test in tests) WriteClashTest(xml, test);
+            };
+        }
+
+        var elements = new List<XElement>();
         foreach (var test in tests)
         {
-            if (test.SelectionA.FilterCondition is { } a)
-            {
-                NwcSearchOperatorFormat.ThrowIfUnrecognized(a);
-            }
-            if (test.SelectionB.FilterCondition is { } b)
-            {
-                NwcSearchOperatorFormat.ThrowIfUnrecognized(b);
-            }
+            Validate(test);
+            var element = new XDocument();
+            using (var writer = element.CreateWriter()) WriteClashTest(writer, test);
+            elements.Add(element.Root!);
+        }
+        return xml =>
+        {
+            foreach (var element in elements) element.WriteTo(xml);
+        };
+    }
+
+    // The XML stores only the operator, so a selection filter condition with an unrecognized test cannot be written
+    // as it matches.
+    private static void Validate(NwcClashTest test)
+    {
+        if (test.SelectionA.FilterCondition is { } a)
+        {
+            NwcSearchOperatorFormat.ThrowIfUnrecognized(a);
+        }
+        if (test.SelectionB.FilterCondition is { } b)
+        {
+            NwcSearchOperatorFormat.ThrowIfUnrecognized(b);
         }
     }
 

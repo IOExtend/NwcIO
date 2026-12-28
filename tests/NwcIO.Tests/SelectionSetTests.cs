@@ -1103,7 +1103,8 @@ public class SelectionSetTests
               </conditions></findspec></selectionset>
             </selectionsets></exchange>
             """;
-        var set = Assert.IsType<NwcSearchSet>(Assert.Single(NwcXmlSetSerializer.Read(new MemoryStream(Encoding.UTF8.GetBytes(xml)))));
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(xml));
+        var set = Assert.IsType<NwcSearchSet>(Assert.Single(NwcXmlSetSerializer.Read(input)));
         Assert.Equal(["some_future_test", "another_test", null], set.Conditions.Select(c => c.UnrecognizedTest));
         // Under "any", the known condition still matches; the unrecognized ones match nothing
         Assert.True(set.Matches(new NwcNode { Id = 1, Name = "Door", Class = "LcOaNode" }));
@@ -1111,8 +1112,8 @@ public class SelectionSetTests
 
         using var written = new MemoryStream();
         NwcXmlSetSerializer.Write([set], written);
-        var conditions = System.Xml.Linq.XDocument.Load(new MemoryStream(written.ToArray()))
-            .Descendants("condition").ToList();
+        written.Position = 0;
+        var conditions = System.Xml.Linq.XDocument.Load(written).Descendants("condition").ToList();
         Assert.Equal(["some_future_test", "another_test", "equals"], conditions.Select(c => (string?)c.Attribute("test")));
         Assert.Equal(["10", "74", "10"], conditions.Select(c => (string?)c.Attribute("flags")));
         // A condition read without a value is written without one
@@ -1124,7 +1125,7 @@ public class SelectionSetTests
         Assert.Null(set.Conditions[0].UnrecognizedTest);
         using var edited = new MemoryStream();
         NwcXmlSetSerializer.Write([set], edited);
-        Assert.Equal("contains", (string?)System.Xml.Linq.XDocument.Load(new MemoryStream(edited.ToArray()))
-            .Descendants("condition").First().Attribute("test"));
+        edited.Position = 0;
+        Assert.Equal("contains", (string?)System.Xml.Linq.XDocument.Load(edited).Descendants("condition").First().Attribute("test"));
     }
 }
