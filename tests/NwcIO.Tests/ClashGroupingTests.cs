@@ -76,6 +76,56 @@ public sealed class ClashGroupingTests
     [InlineData("Write")]
     [InlineData("WriteDocument")]
     [InlineData("Save")]
+    public void NwcXmlClashSerializer_NormalizesCrLfOnceInLongFilterValues(string method)
+    {
+        var tests = Enumerable.Range(1022, 3).Select(length => new NwcClashTest("Filtered")
+        {
+            SelectionA = NwcClashSelection.FromCondition("Filtered",
+                new NwcSearchCondition("Item", "Name", NwcSearchOperator.Equals, new string('A', length) + "\r\nZ")),
+        }).ToArray();
+
+        using var stream = new MemoryStream();
+        List<NwcClashTest> loaded;
+        if (method == "Save")
+        {
+            string path = Path.Join(Path.GetTempPath(), "nwcio-clash-" + Guid.NewGuid().ToString("N") + ".xml");
+            try
+            {
+                NwcXmlClashSerializer.Save(path, tests);
+                loaded = NwcXmlClashSerializer.Open(path);
+            }
+            finally
+            {
+                File.Delete(path);
+            }
+        }
+        else
+        {
+            if (method == "Write") NwcXmlClashSerializer.Write(stream, tests);
+            else
+            {
+                using var xml = XmlWriter.Create(stream, new XmlWriterSettings { NewLineHandling = NewLineHandling.Replace });
+                NwcXmlClashSerializer.WriteDocument(xml, tests);
+            }
+            stream.Position = 0;
+            loaded = NwcXmlClashSerializer.Read(stream);
+        }
+
+        Assert.Equal(tests.Length, loaded.Count);
+        for (int i = 0; i < loaded.Count; i++)
+        {
+            string name = new string('A', 1022 + i) + "\nZ";
+            var filter = loaded[i].SelectionA.FilterCondition;
+            Assert.NotNull(filter);
+            Assert.Equal(name, filter.Value);
+            Assert.True(filter.Evaluate(new NwcNode { Id = 1, Name = name, Class = "LcOaNode" }));
+        }
+    }
+
+    [Theory]
+    [InlineData("Write")]
+    [InlineData("WriteDocument")]
+    [InlineData("Save")]
     public void NwcXmlClashSerializer_WritesEachStateOfAReusedTest(string method)
     {
         string path = Path.Join(Path.GetTempPath(), "nwcio-clash-" + Guid.NewGuid().ToString("N") + ".xml");

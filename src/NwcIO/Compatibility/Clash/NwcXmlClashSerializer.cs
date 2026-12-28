@@ -143,10 +143,28 @@ public static class NwcXmlClashSerializer
             {
                 return;
             }
-            reader.Read();
-            while (reader.ReadState == ReadState.Interactive && reader.NodeType != XmlNodeType.EndElement)
+            while (reader.Read() && reader.Depth > 0)
             {
-                xml.WriteNode(reader, true);
+                // Replay only the node kinds produced by the staging writer. WriteNode chunks text, which can
+                // split CRLF into two line breaks when the final writer normalizes each chunk separately.
+                switch (reader.NodeType)
+                {
+                    case XmlNodeType.Element:
+                        xml.WriteStartElement(reader.Prefix, reader.LocalName, reader.NamespaceURI);
+                        xml.WriteAttributes(reader, defattr: true);
+                        if (reader.IsEmptyElement) xml.WriteEndElement();
+                        break;
+                    case XmlNodeType.EndElement:
+                        xml.WriteFullEndElement();
+                        break;
+                    case XmlNodeType.Text:
+                        xml.WriteString(reader.Value);
+                        break;
+                    case XmlNodeType.Whitespace:
+                    case XmlNodeType.SignificantWhitespace:
+                        xml.WriteWhitespace(reader.Value);
+                        break;
+                }
             }
         }
 
