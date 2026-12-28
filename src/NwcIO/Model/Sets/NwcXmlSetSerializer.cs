@@ -1,4 +1,5 @@
 using System.Text;
+using System.Xml;
 using System.Xml.Linq;
 
 namespace NwcIO.Model.Sets;
@@ -78,9 +79,17 @@ public static class NwcXmlSetSerializer
         return new XDocument(new XDeclaration("1.0", "UTF-8", null), root);
     }
 
+    private static readonly XmlWriterSettings Settings = new()
+    {
+        Indent = true,
+        // Preserve carriage returns and other line breaks as read instead of rewriting them to the platform newline.
+        NewLineHandling = NewLineHandling.Entitize,
+    };
+
     private static void SaveDocument(XDocument doc, Stream stream)
     {
-        using var writer = new StreamWriter(stream, Encoding.UTF8, bufferSize: 4096, leaveOpen: true);
+        using var textWriter = new StreamWriter(stream, Encoding.UTF8, bufferSize: 4096, leaveOpen: true);
+        using var writer = XmlWriter.Create(textWriter, Settings);
         doc.Save(writer);
     }
 
@@ -185,7 +194,12 @@ public static class NwcXmlSetSerializer
 
                 condElem.Add(new XElement("category", NameElement(c.Category, c.InternalCategory)));
                 condElem.Add(new XElement("property", NameElement(c.Property, c.InternalProperty)));
-                if (c.UnrecognizedTest is null || c.HasValueElement || c.Value.Length > 0)
+                if (c.UnrecognizedTest is not null && c.OriginalValueElement is not null
+                    && c.Value == c.OriginalValueText && c.ValueType == c.OriginalValueType)
+                {
+                    condElem.Add(new XElement(c.OriginalValueElement));
+                }
+                else if (c.UnrecognizedTest is null || c.HasValueElement || c.Value.Length > 0)
                 {
                     condElem.Add(new XElement("value",
                         new XElement("data", new XAttribute("type", string.IsNullOrEmpty(c.ValueType) ? "wstring" : c.ValueType), c.Value)));
@@ -298,8 +312,10 @@ public static class NwcXmlSetSerializer
                         var propertyElem = cElem.Element("property")?.Element("name");
                         string category = categoryElem?.Value ?? "Item";
                         string property = propertyElem?.Value ?? "Name";
-                        var valueElem = cElem.Element("value")?.Element("data");
+                        var valueNode = cElem.Element("value");
+                        var valueElem = valueNode?.Element("data");
                         string val = valueElem?.Value ?? string.Empty;
+                        string valueType = valueElem?.Attribute("type")?.Value ?? "wstring";
 
                         string? test = cElem.Attribute("test")?.Value;
                         bool known = NwcSearchOperatorFormat.TryParse(test, out var op);
@@ -309,10 +325,13 @@ public static class NwcXmlSetSerializer
                             Flags = cElem.Attribute("flags")?.Value,
                             InternalCategory = categoryElem?.Attribute("internal")?.Value,
                             InternalProperty = propertyElem?.Attribute("internal")?.Value,
-                            ValueType = valueElem?.Attribute("type")?.Value ?? "wstring",
+                            ValueType = valueType,
                             // Kept as read, so that the set keeps its meaning when it is written back
                             UnrecognizedTest = known ? null : test,
-                            HasValueElement = cElem.Element("value") is not null,
+                            HasValueElement = valueNode is not null,
+                            OriginalValueElement = known || valueNode is null ? null : new XElement(valueNode),
+                            OriginalValueText = known ? null : val,
+                            OriginalValueType = known ? null : valueType,
                         });
                     }
                 }

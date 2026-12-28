@@ -1,4 +1,5 @@
 using System.Text;
+using System.Xml.Linq;
 using NwcIO.Internal.Container;
 using NwcIO.Internal.Parsing;
 using NwcIO.Model;
@@ -1126,6 +1127,40 @@ public class SelectionSetTests
         using var edited = new MemoryStream();
         NwcXmlSetSerializer.Write([set], edited);
         edited.Position = 0;
-        Assert.Equal("contains", (string?)System.Xml.Linq.XDocument.Load(edited).Descendants("condition").First().Attribute("test"));
+        Assert.Equal("contains", (string?)XDocument.Load(edited).Descendants("condition").First().Attribute("test"));
+    }
+
+    [Fact]
+    public void Write_KeepsTheValueXmlOfAnUnrecognizedConditionAsRead()
+    {
+        const string xml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <exchange><selectionsets>
+              <selectionset name="Unknown values"><findspec mode="all" disjoint="0"><conditions>
+                <condition test="FutureTest"><category><name>Item</name></category><property><name>Name</name></property><value><data type="wstring" xml:space="preserve"> </data></value></condition>
+                <condition test="AnotherTest"><category><name>Item</name></category><property><name>Name</name></property><value><data type="wstring">L&#xD;R</data></value></condition>
+              </conditions></findspec></selectionset>
+            </selectionsets></exchange>
+            """;
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(xml));
+        var set = Assert.IsType<NwcSearchSet>(Assert.Single(NwcXmlSetSerializer.Read(input)));
+        Assert.Equal([" ", "L\rR"], set.Conditions.Select(c => c.Value));
+
+        using var written = new MemoryStream();
+        NwcXmlSetSerializer.Write([set], written);
+        written.Position = 0;
+        var reloaded = Assert.IsType<NwcSearchSet>(Assert.Single(NwcXmlSetSerializer.Read(written)));
+        Assert.Equal(["FutureTest", "AnotherTest"], reloaded.Conditions.Select(c => c.UnrecognizedTest));
+        Assert.Equal([" ", "L\rR"], reloaded.Conditions.Select(c => c.Value));
+        written.Position = 0;
+        var data = XDocument.Load(written).Descendants("data").ToList();
+        Assert.Equal("preserve", (string?)data[0].Attribute(XNamespace.Xml + "space"));
+
+        // Editing the value writes the edited value instead of the one read
+        set.Conditions[0].Value = "Wall";
+        using var edited = new MemoryStream();
+        NwcXmlSetSerializer.Write([set], edited);
+        edited.Position = 0;
+        Assert.Equal("Wall", XDocument.Load(edited).Descendants("data").First().Value);
     }
 }

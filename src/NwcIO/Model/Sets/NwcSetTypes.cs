@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Xml.Linq;
 
 namespace NwcIO.Model.Sets;
 
@@ -127,6 +128,12 @@ public sealed class NwcSearchCondition
     // Whether the condition read from XML had a value element; a condition with an unrecognized test is written back
     // the same way
     internal bool HasValueElement { get; set; } = true;
+
+    // The value element read from XML and the value and data type it held, kept so an untouched condition with an
+    // unrecognized test writes its payload back as it was, including attributes and whitespace.
+    internal XElement? OriginalValueElement { get; set; }
+    internal string? OriginalValueText { get; set; }
+    internal string? OriginalValueType { get; set; }
 
     /// <summary>Raw condition <c>flags</c> attribute, preserved for round-trips.</summary>
     public string? Flags { get; set; }
