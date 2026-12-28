@@ -41,6 +41,16 @@ internal static class NwcSearchOperatorFormat
         return parsed.HasValue;
     }
 
+    /// <summary>
+    /// Rejects a condition whose test this format cannot store. Only <see cref="NwcSearchCondition.Operator"/>
+    /// is written, so writing such a condition would turn it into a comparison it is not.
+    /// </summary>
+    public static void ThrowIfUnrecognized(NwcSearchCondition condition)
+    {
+        if (condition.UnrecognizedTest is { } test)
+            throw new NotSupportedException($"The search condition test '{test}' cannot be written; only the known search operators can be stored.");
+    }
+
     private static NwcSearchOperator? Known(string? opStr) => opStr?.ToLowerInvariant() switch
     {
         null or "" or "equals" => NwcSearchOperator.Equals,

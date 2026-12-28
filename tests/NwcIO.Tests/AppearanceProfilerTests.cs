@@ -1,3 +1,4 @@
+using System.Text;
 using NwcIO.Model;
 using NwcIO.Model.Appearance;
 using NwcIO.Model.Sets;
@@ -227,6 +228,36 @@ public sealed class AppearanceProfilerTests
                 Directory.Delete(tempDir, true);
             }
         }
+    }
+
+    [Fact]
+    public void XmlAppearanceProfiler_RejectsConditionWithUnrecognizedTestFromSetReader()
+    {
+        const string setXml = """
+<exchange><selectionsets><selectionset name="S"><findspec mode="all"><conditions>
+<condition test="FutureTest"><category><name>Item</name></category><property><name>Name</name></property>
+<value><data type="wstring">Wall</data></value></condition>
+</conditions></findspec></selectionset></selectionsets></exchange>
+""";
+        var condition = Assert.Single(Assert.IsType<NwcSearchSet>(Assert.Single(
+            NwcXmlSetSerializer.Read(new MemoryStream(Encoding.UTF8.GetBytes(setXml))))).Conditions);
+        var wall = new NwcNode { Id = 1, Name = "Wall", Class = "LcOaNode" };
+        // The operator looks like equality, but the condition as read from the set matches nothing
+        Assert.Equal(NwcSearchOperator.Equals, condition.Operator);
+        Assert.False(condition.Evaluate(wall));
+
+        var profiler = new NwcAppearanceProfiler();
+        profiler.AddRule("Future", condition, new RgbaColor(1.0f, 0.0f, 0.0f, 1.0f));
+        Assert.False(profiler.Rules[0].Matches(wall));
+
+        using var ms = new MemoryStream();
+        var error = Assert.Throws<NotSupportedException>(() => NwcXmlAppearanceProfilerSerializer.Write(profiler, ms));
+        Assert.Contains("FutureTest", error.Message, StringComparison.Ordinal);
+        Assert.Equal(0, ms.Length);
+
+        string path = Path.Combine(Path.GetTempPath(), "nwcio-profiler-" + Guid.NewGuid().ToString("N") + ".xml");
+        Assert.Throws<NotSupportedException>(() => NwcXmlAppearanceProfilerSerializer.Save(profiler, path));
+        Assert.False(File.Exists(path));
     }
 
     [Fact]

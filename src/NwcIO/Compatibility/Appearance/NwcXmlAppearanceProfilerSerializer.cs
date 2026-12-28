@@ -20,6 +20,7 @@ public static class NwcXmlAppearanceProfilerSerializer
     {
         ArgumentNullException.ThrowIfNull(profiler);
         ArgumentNullException.ThrowIfNull(filePath);
+        Validate(profiler);
 
         using var fs = File.Create(filePath);
         Write(profiler, fs);
@@ -32,6 +33,7 @@ public static class NwcXmlAppearanceProfilerSerializer
     {
         ArgumentNullException.ThrowIfNull(profiler);
         ArgumentNullException.ThrowIfNull(stream);
+        Validate(profiler);
 
         var root = new XElement("exchange",
             new XAttribute(XNamespace.Xmlns + "xsi", "http://www.w3.org/2001/XMLSchema-instance"),
@@ -70,6 +72,15 @@ public static class NwcXmlAppearanceProfilerSerializer
         var doc = new XDocument(new XDeclaration("1.0", "UTF-8", null), root);
         using var writer = new StreamWriter(stream, Encoding.UTF8, bufferSize: 4096, leaveOpen: true);
         doc.Save(writer);
+    }
+
+    // The XML stores only the operator, so a condition with an unrecognized test cannot be written as it matches.
+    private static void Validate(NwcAppearanceProfiler profiler)
+    {
+        foreach (var rule in profiler.Rules)
+        {
+            NwcSearchOperatorFormat.ThrowIfUnrecognized(rule.Condition);
+        }
     }
 
     /// <summary>

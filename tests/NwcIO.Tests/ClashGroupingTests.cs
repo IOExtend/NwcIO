@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO.Compression;
 using System.Text;
+using System.Xml;
 using System.Xml.Linq;
 using NwcIO.Model;
 using NwcIO.Model.Clash;
@@ -11,6 +12,42 @@ namespace NwcIO.Tests;
 
 public sealed class ClashGroupingTests
 {
+    [Fact]
+    public void NwcXmlClashSerializer_RejectsSelectionConditionWithUnrecognizedTestFromSetReader()
+    {
+        const string setXml = """
+<exchange><selectionsets><selectionset name="S"><findspec mode="all"><conditions>
+<condition test="FutureTest"><category><name>Item</name></category><property><name>Name</name></property>
+<value><data type="wstring">Wall</data></value></condition>
+</conditions></findspec></selectionset></selectionsets></exchange>
+""";
+        var condition = Assert.Single(Assert.IsType<NwcSearchSet>(Assert.Single(
+            NwcXmlSetSerializer.Read(new MemoryStream(Encoding.UTF8.GetBytes(setXml))))).Conditions);
+        var wall = new NwcNode { Id = 1, Name = "Wall", Class = "LcOaNode" };
+        // The operator looks like equality, but the condition as read from the set matches nothing
+        Assert.Equal(NwcSearchOperator.Equals, condition.Operator);
+        Assert.False(condition.Evaluate(wall));
+
+        var test = new NwcClashTest("Filtered")
+        {
+            SelectionB = NwcClashSelection.FromCondition("Filtered", condition),
+        };
+
+        using var stream = new MemoryStream();
+        var error = Assert.Throws<NotSupportedException>(() => NwcXmlClashSerializer.Write(stream, [test]));
+        Assert.Contains("FutureTest", error.Message, StringComparison.Ordinal);
+        Assert.Equal(0, stream.Length);
+
+        using var directStream = new MemoryStream();
+        using var xml = XmlWriter.Create(directStream);
+        Assert.Throws<NotSupportedException>(() => NwcXmlClashSerializer.WriteDocument(xml, [test]));
+        Assert.Equal(0, directStream.Length);
+
+        string path = Path.Combine(Path.GetTempPath(), "nwcio-clash-" + Guid.NewGuid().ToString("N") + ".xml");
+        Assert.Throws<NotSupportedException>(() => NwcXmlClashSerializer.Save(path, [test]));
+        Assert.False(File.Exists(path));
+    }
+
     [Fact]
     public void NwcXmlClashSerializer_PreservesIdentitiesRulesDatesAndSelections()
     {

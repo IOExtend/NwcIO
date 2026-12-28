@@ -194,7 +194,7 @@ The file is accessed synchronously, also by `OpenAsync`. The directory is ignore
 | `NwcClashGrouper` | Automated clustering of clashes by proximity, element, grid line, or layer. Frozen: bug fixes only. |
 | `NwcClashMatrix`, `NwcClashDiscipline`, `NwcClashMatrixCell` | $N \times M$ multi-discipline coordination matrix with per-cell tolerance/type, automated execution, Markdown generation, and BCF 2.1 export. Frozen: bug fixes only. |
 | `NwcClashBcfExporter` | buildingSMART BCF 2.1 export of clash tests and results. Frozen: bug fixes only. |
-| `NwcXmlClashSerializer` | Roundtrip Navisworks Clash Report XML (`nw-clashreport-11.0.xsd`) reader and writer. Frozen: bug fixes only. |
+| `NwcXmlClashSerializer` | Roundtrip Navisworks Clash Report XML (`nw-clashreport-11.0.xsd`) reader and writer. Writes throw `NotSupportedException` before writing output for a selection filter condition whose test is unrecognized, since the format stores only the operator. Frozen: bug fixes only. |
 | `NwcNwfManifest` | Federation manifest used by `NwcAssembly` tooling. |
 
 `NwcClashDetector.Run` and the `RunClashDetection` methods on `NwcDocument` and `NwcAssembly`
@@ -223,7 +223,7 @@ region before testing for intersection. Proximity grouping finds nearby clashes 
 | `NwcSearchCondition` & `NwcSearchOperator` | Search criteria over node built-ins and property records (equals, contains, wildcard, comparisons). A condition read with a `test` NwcIO does not know keeps it in `UnrecognizedTest`, matches no node and is written back unchanged; `Open` reports it as `selection-set-condition-unrecognized`. |
 | `NwcXmlSetSerializer` | Navisworks selection-set XML exchange. Frozen: bug fixes only. |
 | `NwcQuickProperties` | Curated quick-properties view over property records. |
-| `NwcAppearanceProfiler`, `NwcAppearanceRule`, `NwcXmlAppearanceProfilerSerializer` | Rule-based colouring by search conditions and its XML exchange format. Frozen: bug fixes only. |
+| `NwcAppearanceProfiler`, `NwcAppearanceRule`, `NwcXmlAppearanceProfilerSerializer` | Rule-based colouring by search conditions and its XML exchange format. Writes throw `NotSupportedException` before writing output for a rule condition whose test is unrecognized, since the format stores only the operator. Frozen: bug fixes only. |
 
 ## 3D Geometry & Spatial Analysis (`NwcIO.Model.Grids`, `.Measure`, `.Diff`, `.Spatial`, `.Sectioning`, `.Redline`)
 
