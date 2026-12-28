@@ -65,11 +65,11 @@ public sealed class NwcNwfManifest
         Write(stream, BuildSections());
     }
 
-    private readonly record struct Sections(XElement? Viewpoints, XElement? Sets, XElement? Rules);
+    private readonly record struct Sections(XElement? Viewpoints, string? SetsXml, XElement? Rules);
 
     private Sections BuildSections() => new(
         SavedViewpoints.Count > 0 ? XDocument.Parse(Sectioning.NwcXmlViewpointSerializer.Serialize(SavedViewpoints)).Root! : null,
-        Sets.Count > 0 ? ExchangeRoot(s => NwcXmlSetSerializer.Write(Sets, s)) : null,
+        Sets.Count > 0 ? NwcXmlSetSerializer.SerializeExchangeFragment(Sets) : null,
         AppearanceProfiler.Rules.Count > 0
             ? ExchangeRoot(s => NwcXmlAppearanceProfilerSerializer.Write(AppearanceProfiler, s))
             : null);
@@ -100,9 +100,12 @@ public sealed class NwcNwfManifest
             sections.Viewpoints.WriteTo(xml);
             xml.WriteEndElement();
         }
-        if (sections.Sets is not null)
+        if (sections.SetsXml is not null)
         {
-            WriteExchange(xml, "Sets", sections.Sets);
+            xml.WriteStartElement("Sets");
+            // This fragment was already escaped, with carriage returns entitized and no added indentation.
+            xml.WriteRaw(sections.SetsXml);
+            xml.WriteEndElement();
         }
         if (sections.Rules is not null)
         {
@@ -223,8 +226,7 @@ public sealed class NwcNwfManifest
         }
         if (root.Element("Sets")?.Element("exchange") is { } sets)
         {
-            using var input = new MemoryStream(Encoding.UTF8.GetBytes(sets.ToString(SaveOptions.DisableFormatting)));
-            manifest.Sets.AddRange(NwcXmlSetSerializer.Read(input));
+            manifest.Sets.AddRange(NwcXmlSetSerializer.ReadExchange(sets));
         }
         if (root.Element("AppearanceRules") is { } appearance)
         {

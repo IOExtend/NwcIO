@@ -81,7 +81,8 @@ public static class NwcXmlSetSerializer
 
     private static readonly XmlWriterSettings Settings = new()
     {
-        Indent = true,
+        // Indentation would add text to retained value subtrees under xml:space="preserve".
+        Indent = false,
         // Preserve carriage returns and other line breaks as read instead of rewriting them to the platform newline.
         NewLineHandling = NewLineHandling.Entitize,
     };
@@ -91,6 +92,19 @@ public static class NwcXmlSetSerializer
         using var textWriter = new StreamWriter(stream, Encoding.UTF8, bufferSize: 4096, leaveOpen: true);
         using var writer = XmlWriter.Create(textWriter, Settings);
         doc.Save(writer);
+    }
+
+    internal static string SerializeExchangeFragment(IEnumerable<NwcSetItem> sets)
+    {
+        var doc = BuildDocument(sets);
+        var text = new StringBuilder();
+        var settings = Settings.Clone();
+        settings.ConformanceLevel = ConformanceLevel.Fragment;
+        using (var writer = XmlWriter.Create(text, settings))
+        {
+            doc.Root!.WriteTo(writer);
+        }
+        return text.ToString();
     }
 
     /// <summary>
@@ -111,8 +125,12 @@ public static class NwcXmlSetSerializer
     public static IReadOnlyList<NwcSetItem> Read(Stream stream)
     {
         ArgumentNullException.ThrowIfNull(stream);
-        var doc = XDocument.Load(stream);
-        var setsContainer = doc.Root?.Element("selectionsets");
+        return ReadExchange(XDocument.Load(stream).Root);
+    }
+
+    internal static IReadOnlyList<NwcSetItem> ReadExchange(XElement? exchange)
+    {
+        var setsContainer = exchange?.Element("selectionsets");
         if (setsContainer is null) return Array.Empty<NwcSetItem>();
 
         // A folder's contents are read with a stack of their own rather than a call per level, each of which put a
