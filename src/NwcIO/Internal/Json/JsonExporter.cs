@@ -85,7 +85,7 @@ internal static class JsonExporter
         writer.WriteStartArray("guids");
         foreach (var guid in document.Guids)
         {
-            writer.WriteStringValue(guid.ToString("D"));
+            writer.WriteStringValue(guid);
             await FlushIfNeeded(writer, asynchronous, cancellationToken).ConfigureAwait(false);
         }
 
@@ -135,13 +135,7 @@ internal static class JsonExporter
                     writer.WriteEndObject();
                 }
 
-                writer.WriteStartArray("matrix");
-                foreach (double m in transform.ToMatrix4x4())
-                {
-                    WriteSafeNumberValue(writer, m);
-                }
-
-                writer.WriteEndArray();
+                WriteMatrix(writer, transform);
 
                 writer.WriteEndObject();
                 await FlushIfNeeded(writer, asynchronous, cancellationToken).ConfigureAwait(false);
@@ -285,7 +279,10 @@ internal static class JsonExporter
             {
                 await FlushIfNeeded(writer, asynchronous, cancellationToken).ConfigureAwait(false);
                 writer.WriteStartObject();
-                writer.WriteString("id", vp.Id?.ToString("D"));
+                if (vp.Id is { } id)
+                    writer.WriteString("id", id);
+                else
+                    writer.WriteNull("id");
                 writer.WriteString("name", vp.Name);
 
                 writer.WriteStartObject("camera");
@@ -431,7 +428,7 @@ internal static class JsonExporter
 
         if (node.ElementGuid is { } guid)
         {
-            writer.WriteString("guid", guid.ToString("D"));
+            writer.WriteString("guid", guid);
         }
 
         if (node.SourceIfcGlobalId is { } sourceIfcGlobalId)
@@ -458,12 +455,7 @@ internal static class JsonExporter
                 WriteSafeNumber(writer, "scale", transform.Scale);
             }
 
-            writer.WriteStartArray("matrix");
-            foreach (double m in transform.ToMatrix4x4())
-            {
-                WriteSafeNumberValue(writer, m);
-            }
-            writer.WriteEndArray();
+            WriteMatrix(writer, transform);
             writer.WriteEndObject();
         }
 
@@ -617,6 +609,19 @@ internal static class JsonExporter
         {
             writer.WriteNull(propertyName);
         }
+    }
+
+    private static void WriteMatrix(Utf8JsonWriter writer, NwcTransform transform)
+    {
+        // A fixed-size matrix can be written without allocating an array for every transform.
+        Span<double> matrix = stackalloc double[16];
+        transform.CopyMatrixTo(matrix);
+        writer.WriteStartArray("matrix");
+        foreach (double value in matrix)
+        {
+            WriteSafeNumberValue(writer, value);
+        }
+        writer.WriteEndArray();
     }
 
     private static void WriteSafeNumberValue(Utf8JsonWriter writer, double value)
