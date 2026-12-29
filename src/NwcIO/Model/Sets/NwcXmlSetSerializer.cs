@@ -16,7 +16,10 @@ public static class NwcXmlSetSerializer
     private static readonly XName XmlSpace = XNamespace.Xml + "space";
     private static readonly XmlReaderSettings LoadSettings = new()
     {
-        DtdProcessing = DtdProcessing.Prohibit,
+        // Match LINQ to XML's former defaults: allow bounded internal entities, never resolve external ones.
+        DtdProcessing = DtdProcessing.Parse,
+        XmlResolver = null,
+        MaxCharactersFromEntities = 10_000_000,
         IgnoreWhitespace = false,
     };
 

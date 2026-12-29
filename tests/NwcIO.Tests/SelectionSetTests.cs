@@ -1,4 +1,5 @@
 using System.Text;
+using System.Xml;
 using System.Xml.Linq;
 using NwcIO.Internal.Container;
 using NwcIO.Internal.Parsing;
@@ -1128,6 +1129,61 @@ public class SelectionSetTests
         NwcXmlSetSerializer.Write([set], edited);
         edited.Position = 0;
         Assert.Equal("contains", (string?)XDocument.Load(edited).Descendants("condition").First().Attribute("test"));
+    }
+
+    [Fact]
+    public void ReadSetXml_ExpandsInternalEntitiesInSetsAndManifests()
+    {
+        const string declaration = " [<!ENTITY label 'Wall'>]>";
+        const string exchange = """
+            <exchange><selectionsets><selectionset name="S"><findspec><conditions>
+            <condition test="equals"><value><data type="wstring">&label;</data></value></condition>
+            </conditions></findspec></selectionset></selectionsets></exchange>
+            """;
+        string xml = "<!DOCTYPE exchange" + declaration + exchange;
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(xml));
+        AssertValue(NwcXmlSetSerializer.Read(input));
+
+        var document = OpenFramedSets(xml, new NwcReaderOptions { Strict = true });
+        AssertValue(document.SelectionSets);
+        Assert.DoesNotContain(document.Diagnostics, d => d.Code == "selection-sets-unreadable");
+
+        using var manifest = new MemoryStream(Encoding.UTF8.GetBytes(
+            "<!DOCTYPE NavisworksFederation" + declaration + "<NavisworksFederation><Sets>" + exchange + "</Sets></NavisworksFederation>"));
+        AssertValue(Model.Clash.NwcNwfManifest.Read(manifest).Sets);
+
+        static void AssertValue(IReadOnlyList<NwcSetItem> items) =>
+            Assert.Equal("Wall", Assert.Single(Assert.IsType<NwcSearchSet>(Assert.Single(items)).Conditions).Value);
+    }
+
+    [Fact]
+    public void ReadSetXml_DoesNotResolveExternalSubsets()
+    {
+        string path = Path.Join(Path.GetTempPath(), "nwcio-sets-" + Guid.NewGuid().ToString("N") + ".dtd");
+        try
+        {
+            File.WriteAllText(path, "<!ATTLIST selectionset name CDATA 'external'>");
+            string xml = $"<!DOCTYPE exchange SYSTEM \"{new Uri(path).AbsoluteUri}\">"
+                + "<exchange><selectionsets><selectionset/></selectionsets></exchange>";
+            using var input = new MemoryStream(Encoding.UTF8.GetBytes(xml));
+            Assert.Equal(string.Empty, Assert.Single(NwcXmlSetSerializer.Read(input)).Name);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void ReadSetXml_LimitsInternalEntityExpansion()
+    {
+        string entity = new('x', 10_000);
+        string references = string.Concat(Enumerable.Repeat("&label;", 1001));
+        string xml = $"<!DOCTYPE exchange [<!ENTITY label '{entity}'>]>"
+            + $"<exchange><selectionsets><selectionset name='{references}'/></selectionsets></exchange>";
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(xml));
+        var error = Assert.Throws<XmlException>(() => NwcXmlSetSerializer.Read(input));
+        Assert.Contains(nameof(XmlReaderSettings.MaxCharactersFromEntities), error.Message, StringComparison.Ordinal);
     }
 
     [Fact]
