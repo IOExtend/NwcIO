@@ -1145,6 +1145,73 @@ public class SelectionSetTests
         Assert.Equal(["L\rR", " "], set.Conditions.Select(c => c.Value));
     }
 
+    [Theory]
+    [InlineData(false, false, "urn:shape")]
+    [InlineData(false, true, "urn:local")]
+    [InlineData(true, false, "urn:shape")]
+    [InlineData(true, true, "urn:local")]
+    public void UnrecognizedValueXml_KeepsQNameBindings(bool embedded, bool local, string expectedNamespace)
+    {
+        const string xsi = "http://www.w3.org/2001/XMLSchema-instance";
+        string localDeclaration = local ? " xmlns:shape=\"urn:local\"" : "";
+        string exchange = $"""
+            <exchange xmlns:shape="urn:outer" xmlns:xsi="{xsi}"><selectionsets xmlns:shape="urn:shape">
+            <selectionset><findspec><conditions><condition test="FutureTest">
+            <value{localDeclaration}><data type="wstring" xsi:type="shape:Label">Wall</data></value>
+            </condition></conditions></findspec></selectionset></selectionsets></exchange>
+            """;
+        using var written = RoundTripSetXml(exchange, embedded);
+        AssertBinding(XDocument.Load(written).Descendants("data").Single());
+        written.Position = 0;
+        var condition = Assert.Single(ReadSearchSet(written, embedded).Conditions);
+        AssertBinding(condition.OriginalValueElement!.Element("data")!);
+
+        void AssertBinding(XElement data)
+        {
+            string qname = (string)data.Attribute(XName.Get("type", xsi))!;
+            Assert.Equal("shape:Label", qname);
+            Assert.Equal(expectedNamespace, data.GetNamespaceOfPrefix(qname.Split(':')[0])?.NamespaceName);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UnrecognizedValueXml_KeepsWhitespaceBetweenElements(bool embedded)
+    {
+        const string exchange = """
+            <exchange><selectionsets><selectionset><findspec><conditions>
+            <condition test="FutureTest"><value><data type="wstring"><word>New</word> <word>Wall</word></data></value></condition>
+            <condition test="equals"><value><data type="wstring"><word>New</word> <word>Wall</word></data></value></condition>
+            <condition test="equals"><value><data type="wstring" xml:space="preserve"><word>New</word> <word>Wall</word></data></value></condition>
+            </conditions></findspec></selectionset></selectionsets></exchange>
+            """;
+        using var written = RoundTripSetXml(exchange, embedded);
+        string[] expected = ["New Wall", "NewWall", "New Wall"];
+        var values = XDocument.Load(written, LoadOptions.PreserveWhitespace).Descendants("data").ToArray();
+        Assert.Equal(expected, values.Select(data => data.Value));
+        Assert.Collection(values[0].Nodes(),
+            node => Assert.Equal("New", Assert.IsType<XElement>(node).Value),
+            node => Assert.Equal(" ", Assert.IsType<XText>(node).Value),
+            node => Assert.Equal("Wall", Assert.IsType<XElement>(node).Value));
+        written.Position = 0;
+        Assert.Equal(expected, ReadSearchSet(written, embedded).Conditions.Select(c => c.Value));
+    }
+
+    private static MemoryStream RoundTripSetXml(string exchange, bool embedded)
+    {
+        string xml = embedded ? $"<NavisworksFederation><Sets>{exchange}</Sets></NavisworksFederation>" : exchange;
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(xml));
+        var output = new MemoryStream();
+        if (embedded) Model.Clash.NwcNwfManifest.Read(input).Write(output);
+        else NwcXmlSetSerializer.Write(NwcXmlSetSerializer.Read(input), output);
+        output.Position = 0;
+        return output;
+    }
+
+    private static NwcSearchSet ReadSearchSet(Stream stream, bool embedded) => Assert.IsType<NwcSearchSet>(
+        Assert.Single(embedded ? Model.Clash.NwcNwfManifest.Read(stream).Sets : NwcXmlSetSerializer.Read(stream)));
+
     [Fact]
     public void WriteManifest_KeepsCarriageReturnAndNestedXmlInEmbeddedSetValue()
     {
@@ -1208,21 +1275,22 @@ public class SelectionSetTests
             """;
         using var input = new MemoryStream(Encoding.UTF8.GetBytes(xml));
         var set = Assert.IsType<NwcSearchSet>(Assert.Single(NwcXmlSetSerializer.Read(input)));
-        Assert.Equal([" ", "L\rR", " ", ""], set.Conditions.Select(c => c.Value));
+        Assert.Equal([" ", "L\rR", " ", " "], set.Conditions.Select(c => c.Value));
 
         using var written = new MemoryStream();
         NwcXmlSetSerializer.Write([set], written);
         written.Position = 0;
         var reloaded = Assert.IsType<NwcSearchSet>(Assert.Single(NwcXmlSetSerializer.Read(written)));
         Assert.Equal(["FutureTest", "AnotherTest", "LocalPreserve", "LocalDefault"], reloaded.Conditions.Select(c => c.UnrecognizedTest));
-        Assert.Equal([" ", "L\rR", " ", ""], reloaded.Conditions.Select(c => c.Value));
+        Assert.Equal([" ", "L\rR", " ", " "], reloaded.Conditions.Select(c => c.Value));
         written.Position = 0;
-        var values = XDocument.Load(written).Descendants("value").ToList();
+        var values = XDocument.Load(written, LoadOptions.PreserveWhitespace).Descendants("value").ToList();
         var space = XNamespace.Xml + "space";
         Assert.Equal("preserve", (string?)values[0].Attribute(space));
         Assert.Equal("default", (string?)values[2].Attribute(space));
         Assert.Equal("preserve", (string?)values[2].Element("data")!.Attribute(space));
         Assert.Equal("default", (string?)values[3].Attribute(space));
+        Assert.Equal(" ", values[3].Value);
 
         // Editing the value writes the edited value instead of the one read
         set.Conditions[0].Value = "Wall";

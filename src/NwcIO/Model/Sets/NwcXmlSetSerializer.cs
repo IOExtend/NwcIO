@@ -13,6 +13,7 @@ namespace NwcIO.Model.Sets;
 public static class NwcXmlSetSerializer
 {
     private const string SchemaLocation = "http://download.autodesk.com/us/navisworks/schemas/nw-exchange-12.0.xsd";
+    private static readonly XName XmlSpace = XNamespace.Xml + "space";
 
     /// <summary>
     /// Serializes a collection of selection set items (including folders and search sets) to a Navisworks XML file.
@@ -125,7 +126,7 @@ public static class NwcXmlSetSerializer
     public static IReadOnlyList<NwcSetItem> Read(Stream stream)
     {
         ArgumentNullException.ThrowIfNull(stream);
-        return ReadExchange(XDocument.Load(stream).Root);
+        return ReadExchange(XDocument.Load(stream, LoadOptions.PreserveWhitespace).Root);
     }
 
     internal static IReadOnlyList<NwcSetItem> ReadExchange(XElement? exchange)
@@ -276,20 +277,46 @@ public static class NwcXmlSetSerializer
     private static XElement CopyValueElement(XElement value)
     {
         var copy = new XElement(value);
-        XName space = XNamespace.Xml + "space";
-        if (copy.Attribute(space) is null)
+        // Keep the nearest binding for each prefix, including prefixes used only in QName values.
+        for (var parent = value.Parent; parent is not null; parent = parent.Parent)
         {
-            // The retained value is detached from the ancestors that set its whitespace handling.
-            for (var parent = value.Parent; parent is not null; parent = parent.Parent)
+            foreach (var attribute in parent.Attributes())
             {
-                if (parent.Attribute(space) is { } inherited)
-                {
-                    copy.SetAttributeValue(space, inherited.Value);
-                    break;
-                }
+                if ((attribute.IsNamespaceDeclaration || attribute.Name == XmlSpace) && copy.Attribute(attribute.Name) is null)
+                    copy.Add(new XAttribute(attribute));
             }
         }
         return copy;
+    }
+
+    // PreserveWhitespace is needed for opaque values. For interpreted fields, keep the former
+    // XML reader behavior: drop formatting whitespace unless xml:space is in effect.
+    private static string InterpretedText(XElement element)
+    {
+        if (element.FirstNode is XText only && only.NextNode is null)
+        {
+            return IsInterpreted(only) ? only.Value : string.Empty;
+        }
+
+        var text = new StringBuilder();
+        foreach (var node in element.DescendantNodes())
+        {
+            if (node is XText part && IsInterpreted(part))
+            {
+                text.Append(part.Value);
+            }
+        }
+        return text.ToString();
+
+        static bool IsInterpreted(XText part)
+        {
+            if (part is XCData || part.Value.AsSpan().IndexOfAnyExcept(" \t\r\n") >= 0) return true;
+            for (var parent = part.Parent; parent is not null; parent = parent.Parent)
+            {
+                if (parent.Attribute(XmlSpace) is { } space) return space.Value == "preserve";
+            }
+            return false;
+        }
     }
 
     // The trees that hold folders are walked recursively later; past this depth a file is rejected instead of
@@ -307,7 +334,7 @@ public static class NwcXmlSetSerializer
         string? guidStr = elem.Attribute("guid")?.Value;
         _ = Guid.TryParse(guidStr, out var guid);
 
-        string? comment = elem.Element("comments")?.Element("comment")?.Value;
+        string? comment = elem.Element("comments")?.Element("comment") is { } commentElem ? InterpretedText(commentElem) : null;
 
         if (elem.Name.LocalName.Equals("viewfolder", StringComparison.OrdinalIgnoreCase))
         {
@@ -347,15 +374,15 @@ public static class NwcXmlSetSerializer
                     {
                         var categoryElem = cElem.Element("category")?.Element("name");
                         var propertyElem = cElem.Element("property")?.Element("name");
-                        string category = categoryElem?.Value ?? "Item";
-                        string property = propertyElem?.Value ?? "Name";
+                        string category = categoryElem is null ? "Item" : InterpretedText(categoryElem);
+                        string property = propertyElem is null ? "Name" : InterpretedText(propertyElem);
                         var valueNode = cElem.Element("value");
                         var valueElem = valueNode?.Element("data");
-                        string val = valueElem?.Value ?? string.Empty;
                         string valueType = valueElem?.Attribute("type")?.Value ?? "wstring";
 
                         string? test = cElem.Attribute("test")?.Value;
                         bool known = NwcSearchOperatorFormat.TryParse(test, out var op);
+                        string val = valueElem is null ? string.Empty : known ? InterpretedText(valueElem) : valueElem.Value;
 
                         searchSet.Conditions.Add(new NwcSearchCondition(category, property, op, val)
                         {
@@ -388,12 +415,12 @@ public static class NwcXmlSetSerializer
             {
                 foreach (var pElem in pathsElem.Elements("path"))
                 {
-                    string? nodeVal = pElem.Element("node")?.Value;
+                    string? nodeVal = pElem.Element("node") is { } nodeElem ? InterpretedText(nodeElem) : null;
                     if (int.TryParse(nodeVal, out int nodeId))
                     {
                         selectionSet.NodeIds.Add(nodeId);
                     }
-                    string? pathVal = pElem.Element("nodepath")?.Value;
+                    string? pathVal = pElem.Element("nodepath") is { } pathElem ? InterpretedText(pathElem) : null;
                     if (!string.IsNullOrEmpty(pathVal))
                     {
                         selectionSet.NodePaths.Add(pathVal);
