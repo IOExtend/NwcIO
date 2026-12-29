@@ -249,6 +249,13 @@ public sealed class ClashGroupingTests
             {
                 SelectionA = NwcClashSelection.FromCondition("Filtered",
                     new NwcSearchCondition("Item", "Name", NwcSearchOperator.Equals, new string(fill, length))),
+                Rules =
+                {
+                    new NwcClashRule("Large", NwcClashRuleType.Custom, true)
+                    {
+                        PropertyValue = new string(fill, length),
+                    },
+                },
             },
         ];
 

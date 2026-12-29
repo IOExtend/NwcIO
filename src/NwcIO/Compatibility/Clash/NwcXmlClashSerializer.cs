@@ -1,4 +1,6 @@
+using System.Buffers.Binary;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Xml;
 using System.Xml.Linq;
@@ -21,20 +23,13 @@ public static class NwcXmlClashSerializer
         OmitXmlDeclaration = false,
     };
 
-    private static readonly XmlWriterSettings StagingSettings = new()
-    {
-        Indent = false,
-        Encoding = new UTF8Encoding(false),
-        NewLineHandling = NewLineHandling.Entitize,
-        OmitXmlDeclaration = true,
-        CloseOutput = false,
-    };
-
-    private static readonly XmlReaderSettings StagingReaderSettings = new()
-    {
-        CloseInput = false,
-        DtdProcessing = DtdProcessing.Prohibit,
-    };
+    private const byte StartElementOp = 1;
+    private const byte StartAttributeOp = 2;
+    private const byte EndAttributeOp = 3;
+    private const byte EndElementOp = 4;
+    private const byte FullEndElementOp = 5;
+    private const byte StringOp = 6;
+    private const byte WhitespaceOp = 7;
 
     /// <summary>
     /// Saves a collection of clash tests as a Navisworks Clash Report XML file.
@@ -112,15 +107,13 @@ public static class NwcXmlClashSerializer
         var staging = new StagingStream(spillDirectory);
         try
         {
-            using (var writer = XmlWriter.Create(staging, StagingSettings))
+            using (var writer = new RecordingXmlWriter(staging))
             {
-                writer.WriteStartElement("tests");
                 foreach (var test in tests)
                 {
                     Validate(test);
                     WriteClashTest(writer, test);
                 }
-                writer.WriteEndElement();
             }
 
             staging.Position = 0;
@@ -137,45 +130,49 @@ public static class NwcXmlClashSerializer
     {
         public void WriteTo(XmlWriter xml)
         {
-            using var reader = XmlReader.Create(staging, StagingReaderSettings);
-            reader.MoveToContent();
-            if (reader.IsEmptyElement)
-            {
-                return;
-            }
+            staging.Position = 0;
             char[]? textBuffer = null;
-            while (reader.Read() && reader.Depth > 0)
+            for (int op = staging.ReadByte(); op >= 0; op = staging.ReadByte())
             {
-                // Replay only the node kinds produced by the staging writer. WriteNode chunks text, which can
-                // split CRLF into two line breaks when the final writer normalizes each chunk separately.
-                switch (reader.NodeType)
+                switch (op)
                 {
-                    case XmlNodeType.Element:
-                        xml.WriteStartElement(reader.Prefix, reader.LocalName, reader.NamespaceURI);
-                        xml.WriteAttributes(reader, defattr: true);
-                        if (reader.IsEmptyElement) xml.WriteEndElement();
+                    case StartElementOp:
+                        xml.WriteStartElement(ReadString(staging), ReadString(staging)!, ReadString(staging));
                         break;
-                    case XmlNodeType.EndElement:
+                    case StartAttributeOp:
+                        xml.WriteStartAttribute(ReadString(staging), ReadString(staging)!, ReadString(staging));
+                        break;
+                    case EndAttributeOp:
+                        xml.WriteEndAttribute();
+                        break;
+                    case EndElementOp:
+                        xml.WriteEndElement();
+                        break;
+                    case FullEndElementOp:
                         xml.WriteFullEndElement();
                         break;
-                    case XmlNodeType.Text:
-                        WriteText(reader, xml, textBuffer ??= new char[1025]);
+                    case StringOp:
+                        WriteText(staging, xml, textBuffer ??= new char[1025]);
                         break;
-                    case XmlNodeType.Whitespace:
-                    case XmlNodeType.SignificantWhitespace:
-                        xml.WriteWhitespace(reader.Value);
+                    case WhitespaceOp:
+                        xml.WriteWhitespace(ReadLongString(staging));
                         break;
                 }
             }
         }
 
-        private static void WriteText(XmlReader reader, XmlWriter xml, char[] buffer)
+        private static void WriteText(Stream stream, XmlWriter xml, char[] buffer)
         {
+            int remaining = ReadInt(stream);
+            if (remaining <= 0) return;
+
             int carry = 0;
-            int read;
-            while ((read = reader.ReadValueChunk(buffer, carry, buffer.Length - 1)) > 0)
+            while (remaining > 0)
             {
-                int count = carry + read;
+                int take = Math.Min(remaining, buffer.Length - carry);
+                stream.ReadExactly(MemoryMarshal.AsBytes(buffer.AsSpan(carry, take)));
+                remaining -= take;
+                int count = carry + take;
                 // A normalizing writer must see both characters of a CRLF in one call.
                 carry = buffer[count - 1] == '\r' ? 1 : 0;
                 if (count > carry) xml.WriteChars(buffer, 0, count - carry);
@@ -185,6 +182,139 @@ public static class NwcXmlClashSerializer
         }
 
         public void Dispose() => staging.Dispose();
+    }
+
+    // Records the writer calls a test is serialized with, so validation can finish before the caller's stream or
+    // writer is touched. Replaying the calls directly keeps the caller's writer settings and lets a large text or
+    // attribute value stream through in bounded chunks instead of making an XML reader buffer a whole start tag.
+    private sealed class RecordingXmlWriter(StagingStream output) : XmlWriter
+    {
+        public override WriteState WriteState => WriteState.Element;
+
+        public override void Flush()
+        {
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            base.Dispose(disposing);
+        }
+
+        public override void WriteStartElement(string? prefix, string localName, string? ns)
+        {
+            WriteOp(StartElementOp);
+            WriteStringValue(prefix);
+            WriteStringValue(localName);
+            WriteStringValue(ns);
+        }
+
+        public override void WriteEndElement() => WriteOp(EndElementOp);
+
+        public override void WriteFullEndElement() => WriteOp(FullEndElementOp);
+
+        public override void WriteStartAttribute(string? prefix, string localName, string? ns)
+        {
+            WriteOp(StartAttributeOp);
+            WriteStringValue(prefix);
+            WriteStringValue(localName);
+            WriteStringValue(ns);
+        }
+
+        public override void WriteEndAttribute() => WriteOp(EndAttributeOp);
+
+        public override void WriteString(string? text)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            WriteOp(StringOp);
+            WriteChars(text.AsSpan());
+        }
+
+        public override void WriteChars(char[] buffer, int index, int count)
+        {
+            if (count <= 0) return;
+            WriteOp(StringOp);
+            WriteChars(new ReadOnlySpan<char>(buffer, index, count));
+        }
+
+        public override void WriteWhitespace(string? ws)
+        {
+            if (string.IsNullOrEmpty(ws)) return;
+            WriteOp(WhitespaceOp);
+            WriteChars(ws.AsSpan());
+        }
+
+        private void WriteOp(byte op)
+        {
+            Span<byte> value = stackalloc byte[1];
+            value[0] = op;
+            output.Write(value);
+        }
+
+        private void WriteChars(ReadOnlySpan<char> value)
+        {
+            Span<byte> length = stackalloc byte[4];
+            BinaryPrimitives.WriteInt32LittleEndian(length, value.Length);
+            output.Write(length);
+            output.Write(MemoryMarshal.AsBytes(value));
+        }
+
+        private void WriteStringValue(string? value)
+        {
+            if (value is null)
+            {
+                WriteNullString();
+                return;
+            }
+            WriteChars(value.AsSpan());
+        }
+
+        private void WriteNullString()
+        {
+            Span<byte> length = stackalloc byte[4];
+            BinaryPrimitives.WriteInt32LittleEndian(length, -1);
+            output.Write(length);
+        }
+
+        public override void WriteStartDocument() => throw new NotSupportedException();
+        public override void WriteStartDocument(bool standalone) => throw new NotSupportedException();
+        public override void WriteEndDocument() => throw new NotSupportedException();
+        public override void WriteDocType(string name, string? pubid, string? sysid, string? subset) => throw new NotSupportedException();
+        public override void WriteCData(string? text) => throw new NotSupportedException();
+        public override void WriteComment(string? text) => throw new NotSupportedException();
+        public override void WriteProcessingInstruction(string name, string? text) => throw new NotSupportedException();
+        public override void WriteEntityRef(string name) => throw new NotSupportedException();
+        public override void WriteCharEntity(char ch) => throw new NotSupportedException();
+        public override void WriteSurrogateCharEntity(char lowChar, char highChar) => throw new NotSupportedException();
+        public override void WriteRaw(char[] buffer, int index, int count) => throw new NotSupportedException();
+        public override void WriteRaw(string data) => throw new NotSupportedException();
+        public override void WriteBase64(byte[] buffer, int index, int count) => throw new NotSupportedException();
+        public override string? LookupPrefix(string ns) => null;
+    }
+
+    private static int ReadInt(Stream stream)
+    {
+        Span<byte> bytes = stackalloc byte[4];
+        stream.ReadExactly(bytes);
+        return BinaryPrimitives.ReadInt32LittleEndian(bytes);
+    }
+
+    private static string? ReadString(Stream stream)
+    {
+        int length = ReadInt(stream);
+        if (length < 0) return null;
+        if (length == 0) return string.Empty;
+        var chars = new char[length];
+        stream.ReadExactly(MemoryMarshal.AsBytes(chars.AsSpan()));
+        return new string(chars);
+    }
+
+    private static string ReadLongString(Stream stream)
+    {
+        int length = ReadInt(stream);
+        if (length <= 0) return string.Empty;
+        var chars = new char[length];
+        stream.ReadExactly(MemoryMarshal.AsBytes(chars.AsSpan()));
+        return new string(chars);
     }
 
     private sealed class StagingStream(string? spillDirectory) : Stream
@@ -250,6 +380,8 @@ public static class NwcXmlClashSerializer
         }
 
         public override void Flush() => _inner.Flush();
+
+        public override int ReadByte() => _inner.ReadByte();
 
         public override int Read(byte[] buffer, int offset, int count) => _inner.Read(buffer, offset, count);
 
