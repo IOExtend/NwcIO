@@ -130,6 +130,213 @@ internal static class ViewpointParser
         return results;
     }
 
+    // LcOpSavedViewsElement has named folder and view records. Review state after a camera
+    // varies by version, so identify views by their complete named header and aligned camera.
+    public static IReadOnlyList<NwcSavedViewpoint> ParseSavedViewsElement(byte[] data)
+    {
+        const int nameLimit = 64 * 1024;
+        const int viewHeader = 24; // two words around the source GUID
+        const int cameraHeader = 8;
+        const int cameraBytes = 11 * sizeof(double);
+        if (data.Length < sizeof(int) || ReadInt32(data, 0) < 0 || ReadInt32(data, 0) > data.Length / sizeof(int))
+        {
+            throw new InvalidDataException("Invalid saved-views entry count.");
+        }
+
+        if (ReadInt32(data, 0) == 0)
+        {
+            if (data.Length <= 8 && data.AsSpan(sizeof(int)).IndexOfAnyExcept((byte)0) < 0)
+            {
+                return [];
+            }
+            throw new InvalidDataException("An empty saved-views entry has an unexpected payload.");
+        }
+
+        var views = new List<NwcSavedViewpoint>();
+        var cameraOffsets = new HashSet<int>();
+        for (int offset = sizeof(int); offset <= data.Length - viewHeader - cameraHeader - cameraBytes - 8; offset += 4)
+        {
+            if (ReadInt32(data, offset) != 0) // named view entry
+            {
+                continue;
+            }
+
+            int length = ReadInt32(data, offset + sizeof(int));
+            int nameStart = offset + 2 * sizeof(int);
+            if (length < 0 || length > nameLimit || length > data.Length - nameStart - viewHeader - cameraHeader - cameraBytes)
+            {
+                continue;
+            }
+
+            int header = (nameStart + length + 3) & ~3;
+            int tag = header + viewHeader;
+            int aligned = (tag + cameraHeader + 7) & ~7;
+            int version = ReadInt32(data, tag);
+            if (aligned + cameraBytes > data.Length || version is not (517 or 847 or 887 or 895 or 1919) ||
+                ReadInt32(data, tag + sizeof(int)) is not (0 or 1) ||
+                ReadInt32(data, header) != 0 || ReadInt32(data, tag - sizeof(int)) != 0 ||
+                data.AsSpan(nameStart + length, header - nameStart - length).IndexOfAnyExcept((byte)0) >= 0 ||
+                data.AsSpan(tag + cameraHeader, aligned - tag - cameraHeader).IndexOfAnyExcept((byte)0) >= 0)
+            {
+                continue;
+            }
+
+            var nameBytes = data.AsSpan(nameStart, length);
+            if (!Utf8.IsValid(nameBytes) || nameBytes.Contains((byte)0))
+            {
+                continue;
+            }
+
+            var name = Encoding.UTF8.GetString(nameBytes);
+            double Reading(int i) => BinaryPrimitives.ReadDoubleLittleEndian(data.AsSpan(aligned + i * sizeof(double)));
+            var position = new Vector3d(Reading(0), Reading(1), Reading(2));
+            var rotation = new Quaterniond(Reading(3), Reading(4), Reading(5), Reading(6));
+            double norm = rotation.X * rotation.X + rotation.Y * rotation.Y + rotation.Z * rotation.Z + rotation.W * rotation.W;
+            double aspect = Reading(7);
+            double lens = Reading(8);
+            double near = Reading(9);
+            double far = Reading(10);
+            bool orthographic = ReadInt32(data, tag + sizeof(int)) == 1;
+            if (name.Any(char.IsControl) || !double.IsFinite(position.X) || !double.IsFinite(position.Y) || !double.IsFinite(position.Z) ||
+                !(Math.Abs(norm - 1) < 0.01) || !double.IsFinite(aspect) || aspect <= 0 ||
+                !double.IsFinite(lens) || lens <= 0 || (!orthographic && lens >= Math.PI) ||
+                !double.IsFinite(near) || !double.IsFinite(far) || near < 0 || far <= near)
+            {
+                continue;
+            }
+
+            if (!cameraOffsets.Add(tag))
+            {
+                throw new InvalidDataException("Ambiguous saved-view camera header.");
+            }
+
+            var id = new Guid(data.AsSpan(header + sizeof(int), 16));
+            int sectionStart = aligned + cameraBytes + (version switch { 847 => 144, 887 => 152, 895 => 160, 1919 => 168, _ => 0 });
+            var section = ReadNativeSection(data, sectionStart);
+            var review = section.HasValue ? NativeViewReview.Read(data, sectionStart + 736) : default;
+            double focal = version == 1919 && section.HasValue
+                ? BinaryPrimitives.ReadDoubleLittleEndian(data.AsSpan(sectionStart)) : 0;
+            // Use the authored focal distance where it is decoded. Older perspective cameras use the clip interval.
+            // For orthographic views the equivalent FOV at one view height gives exactly the stored height.
+            views.Add(new NwcSavedViewpoint
+            {
+                Id = id == Guid.Empty ? null : id,
+                Name = name,
+                HasSectionState = section.HasValue,
+                SectionPlanes = section?.Planes ?? [],
+                SectionBox = section?.Box,
+                HiddenNodeIds = review.Hidden,
+                RequiredNodeIds = review.Required,
+                AppearanceOverrides = review.Appearance,
+                HasUnsupportedReviewOverrides = review.Unsupported,
+                Camera = new NwcCamera
+                {
+                    Position = position,
+                    Rotation = rotation,
+                    AspectRatio = aspect,
+                    FocalDistance = orthographic ? lens : double.IsFinite(focal) && focal > 0 ? focal : near + (far - near) / 2,
+                    FieldOfView = (orthographic ? 2 * Math.Atan(0.5) : lens) * 180 / Math.PI,
+                    NearDistance = near,
+                    FarDistance = far,
+                    Projection = orthographic ? NwcCameraProjection.Orthographic : NwcCameraProjection.Perspective,
+                },
+            });
+        }
+
+        if (views.Count == 0)
+        {
+            throw new InvalidDataException("No supported saved-view cameras in the named stream.");
+        }
+        return views;
+    }
+
+    private static (IReadOnlyList<NwcSectionPlane> Planes, NwcSectionBox? Box)? ReadNativeSection(
+        byte[] data, int start)
+    {
+        if (start > data.Length - 736 || ReadInt32(data, start + 104) != 6)
+        {
+            return null;
+        }
+
+        int mode = ReadInt32(data, start + 648);
+        int enabled = ReadInt32(data, start + 652);
+        if (mode is not (0 or 1) || enabled is not (0 or 1))
+        {
+            throw new InvalidDataException("Invalid saved-view section mode or enable flag.");
+        }
+
+        if (enabled == 0) return ([], null);
+
+        Vector3d ReadVector(int offset) => new(
+            BinaryPrimitives.ReadDoubleLittleEndian(data.AsSpan(offset)),
+            BinaryPrimitives.ReadDoubleLittleEndian(data.AsSpan(offset + 8)),
+            BinaryPrimitives.ReadDoubleLittleEndian(data.AsSpan(offset + 16)));
+
+        if (mode == 1)
+        {
+            var bounds = new BoundingBox3d(ReadVector(start + 656), ReadVector(start + 680));
+            var xyz = ReadVector(start + 704);
+            var rotation = new Quaterniond(xyz.X, xyz.Y, xyz.Z,
+                BinaryPrimitives.ReadDoubleLittleEndian(data.AsSpan(start + 728)));
+            if (!double.IsFinite(bounds.Min.LengthSquared) || !double.IsFinite(bounds.Max.LengthSquared) ||
+                bounds.IsEmpty || !rotation.IsNormalized(0.01))
+            {
+                throw new InvalidDataException("Invalid saved-view section box.");
+            }
+
+            if (xyz.LengthSquared == 0) return ([], new NwcSectionBox(bounds));
+
+            var center = bounds.Center;
+            var unit = rotation.Normalized();
+            var axis = new Vector3d(unit.X, unit.Y, unit.Z);
+            var planes = new NwcSectionBox(bounds).ToSectionPlanes().Select(plane =>
+            {
+                var cross = Vector3d.Cross(axis, plane.Normal);
+                var normal = plane.Normal + (cross * unit.W + Vector3d.Cross(axis, cross)) * 2;
+                return plane with
+                {
+                    Normal = normal,
+                    Distance = plane.Distance - Vector3d.Dot(plane.Normal, center) + Vector3d.Dot(normal, center),
+                    Alignment = NwcSectionAlignment.Custom,
+                };
+            }).ToArray();
+            return (planes, null);
+        }
+
+        var active = new List<NwcSectionPlane>();
+        int slot = start + 108;
+        for (int index = 0; index < 6; index++)
+        {
+            int state = ReadInt32(data, slot);
+            int vectors = (slot + 15) & ~7;
+            if (state == 1)
+            {
+                var point = ReadVector(vectors);
+                var normal = ReadVector(vectors + 24);
+                if (!double.IsFinite(point.LengthSquared) || !(Math.Abs(normal.LengthSquared - 1) < 0.01))
+                {
+                    throw new InvalidDataException("Invalid saved-view section plane.");
+                }
+
+                var alignment = ReadInt32(data, slot + 4) switch
+                {
+                    6 => NwcSectionAlignment.Top,
+                    7 => NwcSectionAlignment.Bottom,
+                    3 => NwcSectionAlignment.Front,
+                    2 => NwcSectionAlignment.Back,
+                    4 => NwcSectionAlignment.Left,
+                    5 => NwcSectionAlignment.Right,
+                    _ => NwcSectionAlignment.Custom,
+                };
+                normal = normal.Normalize();
+                active.Add(new NwcSectionPlane(index, normal, Vector3d.Dot(point, normal), true, alignment));
+            }
+
+            slot = vectors + 72;
+        }
+        return (active, null);
+    }
+
     internal static bool IsWritableName(string? name)
     {
         if (string.IsNullOrWhiteSpace(name) || name.Trim() != name)

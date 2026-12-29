@@ -4,6 +4,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageVersion Include="IOScene" Version="[0.1.0, 0.2.0-0.0)" />
+    <PackageVersion Include="IOViewer" Version="[0.4.6]" />
     <PackageVersion Include="IfcIO" Version="0.14.0" />
     <PackageVersion Include="coverlet.collector" Version="10.1.1" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />

@@ -4,6 +4,10 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 
 ## [Unreleased]
 
+### Changed
+
+- The CLI's --html-viewer option writes one compressed offline viewer with shared geometry and on-demand properties. It includes named NWD cameras, sectioning, visibility and supported color and opacity overrides, with no fixed vertex budget. An additional primary output requires an explicit path.
+
 ## [0.23.0] - 2026-12-29
 
 ### Added

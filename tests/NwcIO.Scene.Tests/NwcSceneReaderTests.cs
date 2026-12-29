@@ -1313,7 +1313,7 @@ public sealed class NwcSceneReaderTests
     }
 
     [Fact]
-    public void Read_SavedViewpointsWithSectionPlanesOrBox_ReportSkippedContent()
+    public void Read_SavedViewpointsWithSectionPlanesOrBox_KeepsReviewState()
     {
         var camera = new NwcCamera { Position = new NwcIO.Model.Vector3d(1, 2, 3), Rotation = Quaterniond.Identity };
         var document = NwcDocument.Create(savedViewpoints:
@@ -1326,7 +1326,10 @@ public sealed class NwcSceneReaderTests
         var result = Valid(NwcSceneReader.Read(document, new NwcSceneOptions { ModelKey = "k", LengthUnit = NwcLengthUnit.Meters }));
 
         Assert.Equal(3, result.Document.Viewpoints.Count);
-        Assert.Contains(result.Diagnostics, d => d.Code == "viewpoint-content-skipped" && d.Message.StartsWith("2 saved viewpoints", StringComparison.Ordinal));
+        Assert.Single(result.ViewpointReviews[result.Document.Viewpoints[0]].Source.SectionPlanes);
+        Assert.NotNull(result.ViewpointReviews[result.Document.Viewpoints[1]].Source.SectionBox);
+        Assert.False(result.ViewpointReviews.ContainsKey(result.Document.Viewpoints[2]));
+        Assert.DoesNotContain(result.Diagnostics, d => d.Code == "viewpoint-content-skipped");
     }
 
     [Fact]
@@ -1357,11 +1360,19 @@ public sealed class NwcSceneReaderTests
     }
 
     [Fact]
-    public void Read_FileWithSavedViews_SkipsThemWithAWarning()
+    public void Read_FileWithUnreadableSavedViews_SkipsThemWithAWarning()
+    {
+        var result = Scene(RevitSample.Build(extraStreams: [("LcOpSavedViewsElement", [1, 0, 0, 0, 0, 0, 0, 0])]));
+        Assert.Empty(result.Document.Viewpoints);
+        AssertSampleDiagnostics(result, (SceneSeverity.Warning, "viewpoints-skipped"));
+    }
+
+    [Fact]
+    public void Read_FileWithEmptySavedViews_DoesNotReportMissingCameras()
     {
         var result = Scene(RevitSample.Build(extraStreams: [("LcOpSavedViewsElement", new byte[8])]));
         Assert.Empty(result.Document.Viewpoints);
-        AssertSampleDiagnostics(result, (SceneSeverity.Warning, "viewpoints-skipped"));
+        AssertSampleDiagnostics(result);
     }
 
     // RevitSample holds two values the adapter leaves out for a reason other than the unit (value types 0 and 5), so every conversion of it

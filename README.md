@@ -79,8 +79,8 @@ nwcio ./models --clash-bcf clashes.bcfzip --clash-group proximity --clash-radius
 # Execute multi-discipline clash matrix across a federated folder
 nwcio ./models --clash-matrix matrix.json --clash-matrix-md matrix.md --clash-matrix-bcf matrix.bcfzip
 
-# Export standalone 3D WebGL HTML viewer with sectioning and measure tools
-nwcio model.nwc --html-viewer viewer.html --grids grids.xml
+# Export one compressed offline 3D WebGL HTML with sectioning and measure tools
+nwcio model.nwd --html-viewer viewer.html
 ```
 
 TimeLiner, viewpoints, search sets, and revision diff:

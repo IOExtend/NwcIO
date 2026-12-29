@@ -16,6 +16,13 @@ public sealed class NwcSceneResult
     /// </summary>
     public IReadOnlyList<SceneDiagnostic> Diagnostics { get; init; } = [];
 
+    /// <summary>Saved review state keyed by the corresponding viewpoint in <see cref="Document"/>.</summary>
+    public IReadOnlyDictionary<SceneViewpoint, NwcSceneViewpointReview> ViewpointReviews { get; init; }
+        = new Dictionary<SceneViewpoint, NwcSceneViewpointReview>();
+
+    /// <summary>Scene element IDs hidden in the source documents' current visibility state.</summary>
+    public IReadOnlyList<long> InitiallyHiddenElementIds { get; init; } = [];
+
     /// <summary>The number of elements in the scene: Revit element nodes plus leaves outside elements.</summary>
     public int ElementCount { get; init; }
 

@@ -427,11 +427,46 @@ public sealed partial class NwcDocument
         }
 
         var savedViewpoints = new List<NwcSavedViewpoint>();
+        if (segments is not null && rootNode is not null)
+        {
+            try
+            {
+                var visibility = ModelGraphReader.FindNamedStream(container, dbCache, "LcOpShadOverridesElement");
+                if (visibility is not null)
+                {
+                    NativeViewReview.ApplyDocumentVisibility(await visibility.GetDataAsync().ConfigureAwait(false), rootNode);
+                }
+            }
+            catch (InvalidDataException ex)
+            {
+                diagnostics.Add(new NwcDiagnostic(NwcDiagnosticSeverity.Warning, "document-visibility-unreadable", ex.Message));
+            }
+        }
         if (options.ReadSavedViewpoints)
         {
-            foreach (var s in container.Streams.Where(s => s.Kind == NwcStreamKind.SavedViews))
+            LcRawStream? namedViews = null;
+            try
+            {
+                namedViews = ModelGraphReader.FindNamedStream(container, dbCache, "LcOpSavedViewsElement");
+                if (namedViews is not null)
+                {
+                    savedViewpoints.AddRange(ViewpointParser.ParseSavedViewsElement(await namedViews.GetDataAsync().ConfigureAwait(false)));
+                }
+            }
+            catch (InvalidDataException ex)
+            {
+                diagnostics.Add(new NwcDiagnostic(NwcDiagnosticSeverity.Warning, "saved-views-unreadable", ex.Message));
+            }
+
+            foreach (var s in container.Streams.Where(s => s.Kind == NwcStreamKind.SavedViews && s != namedViews))
             {
                 savedViewpoints.AddRange(ViewpointParser.Parse(await s.LoadAsync().ConfigureAwait(false)));
+            }
+            int unsupported = savedViewpoints.Count(view => view.HasUnsupportedReviewOverrides);
+            if (unsupported > 0)
+            {
+                diagnostics.Add(new NwcDiagnostic(NwcDiagnosticSeverity.Warning, "saved-view-overrides-unreadable",
+                    FormattableString.Invariant($"{unsupported} saved viewpoints carry unsupported review overrides.")));
             }
         }
 

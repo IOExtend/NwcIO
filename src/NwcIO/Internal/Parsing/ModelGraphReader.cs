@@ -128,6 +128,23 @@ internal static class ModelGraphReader
             container.Sections.Select(s => s.InternalVersion).FirstOrDefault(v => v is not null));
     }
 
+    internal static LcRawStream? FindNamedStream(NwcContainer container, NwcDbCacheDirectory? directory, string segment)
+    {
+        NwcDbCacheEntry? found = null;
+        if (directory is not null)
+        {
+            foreach (var entry in directory.Entries)
+            {
+                if (entry.Name.AsSpan(entry.Name.LastIndexOf('\\') + 1).Equals(segment, StringComparison.OrdinalIgnoreCase))
+                {
+                    found = Once(found, entry, segment);
+                }
+            }
+        }
+
+        return found is null ? null : SingleStream(container.Streams, found, segment);
+    }
+
     public static async ValueTask<NwcLengthUnit> ReadPartitionUnitAsync(NwcContainer container, ModelSegments segments)
     {
         const string name = "LcOpNwdPartition";
