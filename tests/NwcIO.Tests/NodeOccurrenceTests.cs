@@ -27,6 +27,12 @@ public class NodeOccurrenceTests
 
     private static readonly NwcReaderOptions TreeOnly = new() { ReadMeshes = false };
 
+    private static NwcDocument Open(byte[] bytes, NwcReaderOptions options)
+    {
+        using var input = new MemoryStream(bytes);
+        return NwcDocument.Open(input, options);
+    }
+
     // A shared subtree, inline and partition properties, a repeated tab, hyperlinks, a sibling pair of one element, an element
     // placed again under another parent, and both sources of IFC ids.
     private static byte[] Model()
@@ -111,9 +117,9 @@ public class NodeOccurrenceTests
     {
         var hierarchy = HierarchyParserTests.TransformLeafHierarchy();
         byte[] bytes = SyntheticNwcFile.Build(hierarchy, null, [], []);
-        var expected = NwcDocument.Open(new MemoryStream(bytes), TreeOnly).RootNode!.Children[0].Children[0].Transform!;
+        var expected = Open(bytes, TreeOnly).RootNode!.Children[0].Children[0].Transform!;
         var transforms = new List<NwcTransform?>();
-        NwcDocument.Open(new MemoryStream(bytes), new() { ReadMeshes = false, OnNodeOccurrence = o => transforms.Add(o.Transform) });
+        Open(bytes, new() { ReadMeshes = false, OnNodeOccurrence = o => transforms.Add(o.Transform) });
 
         Assert.Equal([null, null, expected.Translation], transforms.Select(t => t?.Translation));
     }
@@ -146,9 +152,9 @@ public class NodeOccurrenceTests
     public void Open_WithoutMeshesStillChecksLinksAndKeepsTransforms()
     {
         byte[] bytes = SyntheticNwcFile.Build(FormatVectors.H1, FormatVectors.F1, [FormatVectors.R1], [120]);
-        var expected = NwcDocument.Open(new MemoryStream(bytes), TreeOnly);
+        var expected = Open(bytes, TreeOnly);
         int calls = 0;
-        var document = NwcDocument.Open(new MemoryStream(bytes), new() { ReadMeshes = false, OnNodeOccurrence = _ => calls++ });
+        var document = Open(bytes, new() { ReadMeshes = false, OnNodeOccurrence = _ => calls++ });
         Assert.Equal(8, calls);
         Assert.NotEmpty(expected.Transforms);
         Assert.Equal(expected.Transforms.Select(t => (t.Id, t.Translation)), document.Transforms.Select(t => (t.Id, t.Translation)));
@@ -156,8 +162,8 @@ public class NodeOccurrenceTests
         // Node 1 is a group, so a fragment must not point to it.
         byte[] invalid = SyntheticNwcFile.Build(FormatVectors.H1,
             SyntheticFragments.Build(new Frag(1, Vector3d.Zero, -1, 2, 4, Rec: 1)), [FormatVectors.R1], [120]);
-        var ordinary = Assert.Throws<InvalidDataException>(() => NwcDocument.Open(new MemoryStream(invalid), TreeOnly));
-        var error = Assert.Throws<InvalidDataException>(() => NwcDocument.Open(new MemoryStream(invalid),
+        var ordinary = Assert.Throws<InvalidDataException>(() => Open(invalid, TreeOnly));
+        var error = Assert.Throws<InvalidDataException>(() => Open(invalid,
             new() { ReadMeshes = false, OnNodeOccurrence = _ => Assert.Fail("Invalid input was emitted") }));
         Assert.Equal(ordinary.Message, error.Message);
     }
@@ -173,7 +179,7 @@ public class NodeOccurrenceTests
         var (hierarchy, _) = SyntheticTree.Write(1, new TreeNode("Group", "Group", Children: [.. Enumerable.Repeat(leaf, Count)]));
         long first = 0, last = 0;
         int calls = 0, properties = 0;
-        NwcDocument.Open(new MemoryStream(SyntheticNwcFile.Build(hierarchy, null, [], [])), new()
+        Open(SyntheticNwcFile.Build(hierarchy, null, [], []), new()
         {
             ReadMeshes = false,
             ReadPropertyRecords = readProperties,
@@ -205,9 +211,9 @@ public class NodeOccurrenceTests
 
         byte[] bytes = SyntheticNwcFile.Build(hierarchy, null, [], []);
         int limit = overLimit ? 1 : 100;
-        var ordinary = Assert.Throws<InvalidDataException>(() => NwcDocument.Open(new MemoryStream(bytes),
+        var ordinary = Assert.Throws<InvalidDataException>(() => Open(bytes,
             new() { ReadMeshes = false, MaxExpandedPropertyReferences = limit }));
-        var error = Assert.Throws<InvalidDataException>(() => NwcDocument.Open(new MemoryStream(bytes), new()
+        var error = Assert.Throws<InvalidDataException>(() => Open(bytes, new()
         {
             ReadMeshes = false,
             MaxExpandedPropertyReferences = limit,
@@ -262,7 +268,7 @@ public class NodeOccurrenceTests
         byte[] bytes = writerFile
             ? NwcDocument.Create(rootNode: new NwcNode { Id = 0, Name = "Root", Class = "Model" }).ToByteArray()
             : SyntheticNwcFile.Build(FormatVectors.H1, null, [], []);
-        var document = NwcDocument.Open(new MemoryStream(bytes), new()
+        var document = Open(bytes, new()
         {
             ReadMeshes = false,
             BuildSceneTree = writerFile,
