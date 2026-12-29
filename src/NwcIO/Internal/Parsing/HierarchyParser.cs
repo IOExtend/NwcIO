@@ -525,18 +525,23 @@ internal static class HierarchyParser
 
             nodes.Add(occurrence);
             occurrence.Element = item.ElementId is int elementId ? nodes[elementId] : null;
-            parent?.Children.Add(occurrence);
+            if (parent is null)
+            {
+                return; // the synthetic root
+            }
+
+            parent.Children.Add(occurrence);
             if (item.IsLinkPlacement)
             {
                 // Mark one model root for the whole placed subtree: the element itself when it is a
                 // direct child, otherwise the highest group below the linking element or the root.
-                NwcNode linkRoot = parent!;
+                NwcNode linkRoot = parent;
                 while (linkRoot.Parent is not null && linkRoot.Parent.Id != 0 && !linkRoot.Parent.IsElement)
                 {
                     linkRoot = linkRoot.Parent;
                 }
 
-                if (ReferenceEquals(linkRoot, parent) && (parent!.Id == 0 || parent.IsElement))
+                if (ReferenceEquals(linkRoot, parent) && (parent.Id == 0 || parent.IsElement))
                 {
                     occurrence.IsLinkRoot = true;
                 }
