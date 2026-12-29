@@ -107,17 +107,15 @@ public static class NwcXmlClashSerializer
         var staging = new StagingStream(spillDirectory);
         try
         {
-            using (var writer = new RecordingXmlWriter(staging))
+            using var writer = new RecordingXmlWriter(staging);
+            foreach (var test in tests)
             {
-                foreach (var test in tests)
-                {
-                    Validate(test);
-                    WriteClashTest(writer, test);
-                }
+                Validate(test);
+                WriteClashTest(writer, test);
             }
 
             staging.Position = 0;
-            return new PreparedTests(staging);
+            return new PreparedTests(staging, writer.Names);
         }
         catch
         {
@@ -126,7 +124,9 @@ public static class NwcXmlClashSerializer
         }
     }
 
-    private sealed class PreparedTests(StagingStream staging) : IDisposable
+    private readonly record struct QualifiedName(string? Prefix, string LocalName, string? Namespace);
+
+    private sealed class PreparedTests(StagingStream staging, List<QualifiedName> names) : IDisposable
     {
         public void WriteTo(XmlWriter xml)
         {
@@ -137,10 +137,12 @@ public static class NwcXmlClashSerializer
                 switch (op)
                 {
                     case StartElementOp:
-                        xml.WriteStartElement(ReadString(staging), ReadString(staging)!, ReadString(staging));
+                        var element = names[ReadInt(staging)];
+                        xml.WriteStartElement(element.Prefix, element.LocalName, element.Namespace);
                         break;
                     case StartAttributeOp:
-                        xml.WriteStartAttribute(ReadString(staging), ReadString(staging)!, ReadString(staging));
+                        var attribute = names[ReadInt(staging)];
+                        xml.WriteStartAttribute(attribute.Prefix, attribute.LocalName, attribute.Namespace);
                         break;
                     case EndAttributeOp:
                         xml.WriteEndAttribute();
@@ -190,6 +192,10 @@ public static class NwcXmlClashSerializer
     // attribute value stream through in bounded chunks instead of making an XML reader buffer a whole start tag.
     private sealed class RecordingXmlWriter(StagingStream output) : XmlWriter
     {
+        // Only the fixed names from WriteClashTest and its helpers go into the table, not values.
+        private readonly Dictionary<QualifiedName, int> _nameIds = new();
+        public List<QualifiedName> Names { get; } = new();
+
         public override WriteState WriteState => WriteState.Element;
 
         public override void Flush()
@@ -201,25 +207,15 @@ public static class NwcXmlClashSerializer
             base.Dispose(disposing);
         }
 
-        public override void WriteStartElement(string? prefix, string localName, string? ns)
-        {
-            WriteOp(StartElementOp);
-            WriteStringValue(prefix);
-            WriteStringValue(localName);
-            WriteStringValue(ns);
-        }
+        public override void WriteStartElement(string? prefix, string localName, string? ns) =>
+            WriteName(StartElementOp, new QualifiedName(prefix, localName, ns));
 
         public override void WriteEndElement() => WriteOp(EndElementOp);
 
         public override void WriteFullEndElement() => WriteOp(FullEndElementOp);
 
-        public override void WriteStartAttribute(string? prefix, string localName, string? ns)
-        {
-            WriteOp(StartAttributeOp);
-            WriteStringValue(prefix);
-            WriteStringValue(localName);
-            WriteStringValue(ns);
-        }
+        public override void WriteStartAttribute(string? prefix, string localName, string? ns) =>
+            WriteName(StartAttributeOp, new QualifiedName(prefix, localName, ns));
 
         public override void WriteEndAttribute() => WriteOp(EndAttributeOp);
 
@@ -259,21 +255,18 @@ public static class NwcXmlClashSerializer
             output.Write(MemoryMarshal.AsBytes(value));
         }
 
-        private void WriteStringValue(string? value)
+        private void WriteName(byte op, QualifiedName name)
         {
-            if (value is null)
+            if (!_nameIds.TryGetValue(name, out int id))
             {
-                WriteNullString();
-                return;
+                id = Names.Count;
+                _nameIds.Add(name, id);
+                Names.Add(name);
             }
-            WriteChars(value.AsSpan());
-        }
-
-        private void WriteNullString()
-        {
-            Span<byte> length = stackalloc byte[4];
-            BinaryPrimitives.WriteInt32LittleEndian(length, -1);
-            output.Write(length);
+            Span<byte> record = stackalloc byte[5];
+            record[0] = op;
+            BinaryPrimitives.WriteInt32LittleEndian(record[1..], id);
+            output.Write(record);
         }
 
         public override void WriteStartDocument() => throw new NotSupportedException();
@@ -297,16 +290,6 @@ public static class NwcXmlClashSerializer
         Span<byte> bytes = stackalloc byte[4];
         stream.ReadExactly(bytes);
         return BinaryPrimitives.ReadInt32LittleEndian(bytes);
-    }
-
-    private static string? ReadString(Stream stream)
-    {
-        int length = ReadInt(stream);
-        if (length < 0) return null;
-        if (length == 0) return string.Empty;
-        var chars = new char[length];
-        stream.ReadExactly(MemoryMarshal.AsBytes(chars.AsSpan()));
-        return new string(chars);
     }
 
     private static string ReadLongString(Stream stream)

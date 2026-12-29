@@ -315,6 +315,31 @@ public sealed class ClashGroupingTests
     }
 
     [Fact]
+    public void NwcXmlClashSerializer_OrdinaryReportReplayHasLowPerResultAllocations()
+    {
+        const int count = 5000;
+        var test = new NwcClashTest("Large");
+        for (int i = 0; i < count; i++)
+        {
+            test.Results.Add(CreateClash($"Clash {i}", new Vector3d(i, 0, 0), -0.01));
+        }
+        NwcClashTest[] tests = [test];
+        NwcXmlClashSerializer.Write(Stream.Null, tests);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        NwcXmlClashSerializer.Write(Stream.Null, tests);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.True(allocated < count * 1500L + 256 * 1024, $"Allocated {allocated} bytes for {count} results.");
+
+        using var output = new MemoryStream();
+        NwcXmlClashSerializer.Write(output, tests);
+        output.Position = 0;
+        var loaded = Assert.Single(NwcXmlClashSerializer.Read(output));
+        Assert.Equal(count, loaded.Results.Count);
+        Assert.Equal(test.Results[^1].ResultGuid, loaded.Results[^1].ResultGuid);
+    }
+
+    [Fact]
     public void NwcXmlClashSerializer_RoundTripsAReportLargerThanTheStagingBuffer()
     {
         var test = new NwcClashTest("Large");
