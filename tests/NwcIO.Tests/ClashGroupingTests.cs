@@ -170,6 +170,70 @@ public sealed class ClashGroupingTests
     }
 
     [Theory]
+    [InlineData("rule", 0x0001)]
+    [InlineData("filter", 0x0001)]
+    [InlineData("rule", 0xD800)]
+    [InlineData("filter", 0xDC00)]
+    [InlineData("rule", 0xFFFE)]
+    [InlineData("batch", 0x0001)]
+    public void NwcXmlClashSerializer_RejectsInvalidXmlBeforeTouchingTheDestination(string field, int codeUnit)
+    {
+        const string sentinel = "Existing report";
+        byte[] original = Encoding.UTF8.GetBytes(sentinel);
+        string invalid = new string('A', 40000) + (char)codeUnit + "Z";
+        var valid = new NwcClashTest("First");
+        // Make the first test large enough to spill before a later test fails.
+        valid.Rules.Add(new NwcClashRule("Large", NwcClashRuleType.Custom, true)
+        {
+            PropertyValue = new string('V', 40000),
+        });
+        var bad = new NwcClashTest("Second");
+        if (field == "rule")
+            bad.Rules.Add(new NwcClashRule("Large", NwcClashRuleType.Custom, true) { PropertyValue = invalid });
+        else if (field == "filter")
+            bad.SelectionA = NwcClashSelection.FromCondition("Filtered",
+                new NwcSearchCondition("Item", "Name", NwcSearchOperator.Equals, invalid));
+        string batchName = field == "batch" ? invalid : "BatchTest";
+        NwcClashTest[] tests = [valid, bad];
+
+        using var stream = new MemoryStream();
+        stream.Write(original);
+        stream.Position = 3;
+        Assert.Throws<ArgumentException>(() => NwcXmlClashSerializer.Write(stream, tests, batchName));
+        Assert.Equal(3, stream.Position);
+        Assert.Equal(original, stream.ToArray());
+
+        using var direct = new MemoryStream();
+        direct.Write(original);
+        direct.Position = 3;
+        using (var xml = XmlWriter.Create(direct, new XmlWriterSettings { CloseOutput = false }))
+        {
+            Assert.Throws<ArgumentException>(() => NwcXmlClashSerializer.WriteDocument(xml, tests, batchName));
+            Assert.Equal(WriteState.Start, xml.WriteState);
+        }
+        Assert.Equal(3, direct.Position);
+        Assert.Equal(original, direct.ToArray());
+
+        string folder = Path.Join(Path.GetTempPath(), "nwcio-clash-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            string existing = Path.Join(folder, "report.xml");
+            File.WriteAllBytes(existing, original);
+            Assert.Throws<ArgumentException>(() => NwcXmlClashSerializer.Save(existing, tests, batchName));
+            Assert.Equal(original, File.ReadAllBytes(existing));
+
+            string missingFolder = Path.Join(folder, "missing");
+            Assert.Throws<ArgumentException>(() => NwcXmlClashSerializer.Save(Path.Join(missingFolder, "report.xml"), tests, batchName));
+            Assert.False(Directory.Exists(missingFolder));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Theory]
     [InlineData("Write")]
     [InlineData("WriteDocument")]
     [InlineData("Save")]
