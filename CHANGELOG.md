@@ -4,6 +4,8 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-29
+
 ### Added
 
 - `NwcTransform.CopyMatrixTo(Span<double>)` writes the same affine matrix as `ToMatrix4x4()` into a caller-provided buffer without allocating an array.
