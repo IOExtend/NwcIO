@@ -715,9 +715,9 @@ internal static class HierarchyParser
             }
 
             string? name = _reader.ReadString();
-            // A named group can omit its class-52 label. Preserve the explicit name and leave the class empty.
+            // Groups may omit the class-52 label; an omitted name also occurs on anonymous single-child wrappers.
             var username = (Username?)_reader.ReadPointer(UsernameClasses, _readBody,
-                allowNull: classId == 53 && !string.IsNullOrEmpty(name), slot: classId switch
+                allowNull: classId == 53 && name != "", slot: classId switch
                 {
                     32 => "class-32 node username",
                     53 => "class-53 node username",
@@ -731,6 +731,12 @@ internal static class HierarchyParser
             }
 
             int attributeCount = _reader.ReadCount(4);
+            bool anonymousWrapper = classId == 53 && name is null && username is null;
+            if (anonymousWrapper && (x != 0 || attributeCount != 0))
+            {
+                throw _reader.Fail("null pointer in class-53 node username");
+            }
+
             List<NwcPropertyTab>? tabs = null;
             List<NwcHyperlink>? hyperlinks = null;
             long ownProperties = 0;
@@ -768,6 +774,11 @@ internal static class HierarchyParser
                 32 => ReadNodes(PartitionChildClasses, "class-32 child"),
                 _ => [],
             };
+            if (anonymousWrapper && children.Length != 1)
+            {
+                throw _reader.Fail("null pointer in class-53 node username");
+            }
+
             if (classId == 32)
             {
                 ReadPartitionTrailer(nodeId);
