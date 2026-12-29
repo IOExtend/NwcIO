@@ -1573,6 +1573,16 @@ public class HierarchyParserTests
     // A group whose one leaf holds a three-item class-86 tab.
     internal static byte[] PropertyLeafHierarchy() => GroupWithLeaf(1, w => PropertyTab(w, 3));
 
+    internal static byte[] TransformLeafHierarchy() => GroupWithLeaf(1, w =>
+    {
+        double h = Math.Sqrt(0.5);
+        w.New(41);
+        w.Str("Transform");
+        w.Int(0).Int(0); // x, flags
+        w.Double(10).Double(20).Double(30); // tx, ty, tz
+        w.Double(0).Double(0).Double(h).Double(h); // qx, qy, qz, qw
+    });
+
     // [k][roots, else k zeros][root 100][n]; the n top-level objects follow.
     internal static LcGraphWriter Begin(int k = 1, int n = 1, int[]? roots = null)
     {
@@ -1752,16 +1762,7 @@ public class HierarchyParserTests
     public void Read_TransformClass41_DecodesTranslationAndRotation()
     {
         double h = Math.Sqrt(0.5);
-        byte[] bytes = GroupWithLeaf(1, w =>
-        {
-            w.New(41);
-            w.Str("Transform");
-            w.Int(0).Int(0); // x, flags
-            w.Double(10).Double(20).Double(30); // tx, ty, tz
-            w.Double(0).Double(0).Double(h).Double(h); // qx, qy, qz, qw
-        });
-
-        var nodes = HierarchyParser.Read(bytes, "Model");
+        var nodes = HierarchyParser.Read(TransformLeafHierarchy(), "Model");
         var leaf = nodes[2];
         Assert.NotNull(leaf.Transform);
         Assert.Equal(new Vector3d(10, 20, 30), leaf.Transform.Translation);

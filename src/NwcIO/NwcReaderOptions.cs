@@ -56,6 +56,23 @@ public sealed class NwcReaderOptions
     public Model.NwcMeshPlacementHandler? OnBorrowedMeshPlacement { get; set; }
 
     /// <summary>
+    /// Receive each node of the expanded scene tree synchronously in preorder, the synthetic root (ID 0) first, instead of building
+    /// <see cref="NwcDocument.RootNode"/>, which is then null. IDs equal <see cref="Model.NwcNode.Id"/> of an ordinary read and the
+    /// leaf IDs of the placement callbacks, which run first. Applies to DbCache models with a hierarchy when
+    /// <see cref="BuildSceneTree"/> is enabled. Otherwise the reader keeps its ordinary behaviour without calling this.
+    /// </summary>
+    /// <remarks>
+    /// Stored meshes refer to tree nodes, so set a placement callback too or turn <see cref="ReadMeshes"/> off; opening throws
+    /// <see cref="ArgumentException"/> otherwise. The reader validates the hierarchy and checks the expansion limits before the
+    /// first call. Each distinct stored node and property tab stays in memory until the last call.
+    /// <see cref="Model.NwcNode.IsLinkRoot"/> is not available, because a later occurrence can set it on an earlier one.
+    /// Open one document at a time and do not pass this handler to assembly loaders: IDs are local to each document.
+    /// Treat the borrowed data as read-only and copy what you need to keep. Callback exceptions abort the open; discard partial
+    /// results if opening fails or is cancelled.
+    /// </remarks>
+    public Model.NwcNodeOccurrenceHandler? OnNodeOccurrence { get; set; }
+
+    /// <summary>
     /// Called with the source path recorded in the file header before any geometry is decoded; returning false stops
     /// the open with <see cref="Internal.NwcSourceRejectedException"/>. Used by the NWF loader to check a cache found by name.
     /// </summary>
@@ -68,11 +85,16 @@ public sealed class NwcReaderOptions
         return copy;
     }
 
-    internal void ValidatePlacementCallbacks()
+    internal void ValidateCallbacks()
     {
         if (OnMeshPlacement is not null && OnBorrowedMeshPlacement is not null)
         {
             throw new ArgumentException("Only one mesh placement callback can be set.");
+        }
+
+        if (OnNodeOccurrence is not null && ReadMeshes && OnMeshPlacement is null && OnBorrowedMeshPlacement is null)
+        {
+            throw new ArgumentException("OnNodeOccurrence builds no tree for stored meshes to refer to: set a mesh placement callback or ReadMeshes = false.");
         }
     }
 

@@ -193,7 +193,7 @@ public sealed partial class NwcDocument
         ArgumentNullException.ThrowIfNull(stream);
         options ??= NwcReaderOptions.Default;
         cancellationToken.ThrowIfCancellationRequested();
-        options.ValidatePlacementCallbacks();
+        options.ValidateCallbacks();
 
         bool keepStreamCatalog = options.KeepStreamCatalog;
         var verdict = new StrongBox<bool>();
@@ -689,7 +689,7 @@ public sealed partial class NwcDocument
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(stream);
         options ??= NwcReaderOptions.Default;
-        options.ValidatePlacementCallbacks();
+        options.ValidateCallbacks();
 
         bool keepStreamCatalog = options.KeepStreamCatalog;
         var verdict = new StrongBox<bool>();

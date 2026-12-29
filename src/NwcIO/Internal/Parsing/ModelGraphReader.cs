@@ -165,7 +165,7 @@ internal static class ModelGraphReader
         }
     }
 
-    /// <summary>Check the hierarchy before geometry. When streaming, defer tree expansion until after the placements.</summary>
+    /// <summary>Check the hierarchy before geometry. When streaming placements or nodes, defer tree expansion until after the placements.</summary>
     /// <exception cref="InvalidDataException">A segment breaks its grammar or a fragment breaks a link rule.</exception>
     public static async ValueTask<ModelGraph> ReadAsync(ModelSegments segments, NwcReaderOptions options, string rootName,
         NwcXRefTable? xRefs, NwcLengthUnit unit, CancellationToken cancellationToken)
@@ -183,8 +183,10 @@ internal static class ModelGraphReader
         var emit = canStream ? options.OnMeshPlacement : null;
         var borrow = canStream ? options.OnBorrowedMeshPlacement : null;
         bool streaming = emit is not null || borrow is not null;
+        var visit = options.BuildSceneTree && segments.Hierarchy is not null ? options.OnNodeOccurrence : null;
+        bool deferTree = streaming || visit is not null;
         IReadOnlyList<NwcNode>? preorder = null;
-        if (options.BuildSceneTree && !streaming)
+        if (options.BuildSceneTree && !deferTree)
         {
             preorder = segments.Hierarchy is null
                 ? [new NwcNode { Id = 0, Name = rootName, Class = "Model", Tag = 0 }]
@@ -200,10 +202,10 @@ internal static class ModelGraphReader
             await ReadPlacements().ConfigureAwait(false);
         }
 
-        if (streaming)
+        if (deferTree)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            preorder = await ReadTree().ConfigureAwait(false);
+            preorder = visit is null ? await ReadTree().ConfigureAwait(false) : await VisitTree().ConfigureAwait(false);
         }
 
         return new ModelGraph(preorder?[0], meshes, transforms, guids, materials, pointCloudReferences);
@@ -212,6 +214,14 @@ internal static class ModelGraphReader
             (data, props) => HierarchyParser.Read(data, rootName, options.ReadPropertyRecords, guids, props,
                 options.MaxExpandedPropertyReferences, sharedNodes));
 
+        ValueTask<IReadOnlyList<NwcNode>?> VisitTree() => ReadHierarchy<IReadOnlyList<NwcNode>?>(segments.Hierarchy!, segments.PartitionProps,
+            (data, props) =>
+            {
+                HierarchyParser.Visit(data, rootName, options.ReadPropertyRecords, guids, props,
+                    options.MaxExpandedPropertyReferences, sharedNodes, visit!, cancellationToken);
+                return null;
+            });
+
         // A separate frame, so data that was inflated only for this call (KeepStreamCatalog = false) is released before the geometry is read.
         async ValueTask<bool> CheckFragments() => FragmentParser.Check(await segments.Fragments!.GetDataAsync().ConfigureAwait(false),
             sharedNodes, readTextures, segments.FormatVersion);
@@ -219,7 +229,7 @@ internal static class ModelGraphReader
         // Keep the decoded records and fragments in a separate frame, released before the full tree is built.
         async ValueTask ReadPlacements()
         {
-            var leafMaterials = !streaming ? null : await ReadHierarchy(segments.Hierarchy!, segments.PartitionProps,
+            var leafMaterials = !deferTree ? null : await ReadHierarchy(segments.Hierarchy!, segments.PartitionProps,
                 (data, props) => HierarchyParser.ReadLeafMaterials(data, guids.Length, props,
                     options.MaxExpandedPropertyReferences, sharedNodes, cancellationToken)).ConfigureAwait(false);
             if (segments.Toc is null)

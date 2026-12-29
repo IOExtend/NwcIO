@@ -330,6 +330,15 @@ internal static class HierarchyParser
         return Expand(top, rootName, total, includeProperties, guids);
     }
 
+    /// <summary>Like <see cref="Read"/>, but gives each node to <paramref name="handler"/> after all checks instead of building the tree.</summary>
+    public static void Visit(byte[] data, string rootName, bool includeProperties, IReadOnlyList<Guid> guids,
+        Func<IReadOnlyList<byte[]>?> partitionProps, int maxExpandedPropertyReferences, SharedNodeTable? sharedNodes,
+        NwcNodeOccurrenceHandler handler, CancellationToken cancellationToken)
+    {
+        var (top, _) = ReadStored(data, guids.Count, partitionProps, maxExpandedPropertyReferences, sharedNodes);
+        Walk(top, rootName, includeProperties, guids, handler, cancellationToken);
+    }
+
     // Streaming needs only the expanded leaf ids and inherited names. Validate property bodies without materializing their values.
     // Null marks a non-leaf (including the synthetic root); an unnamed leaf has the empty string.
     internal static string?[] ReadLeafMaterials(byte[] data, int guidCount, Func<IReadOnlyList<byte[]>?> partitionProps,
@@ -468,32 +477,31 @@ internal static class HierarchyParser
         }
     }
 
-    // Preorder with an explicit stack: children in stored order, a back-referenced subtree walked again in full.
     private static List<NwcNode> Expand(Node[] top, string rootName, long total, bool includeProperties, IReadOnlyList<Guid> guids)
     {
-        var root = new NwcNode { Id = 0, Name = rootName, Class = "Model", Tag = 0 };
-        var nodes = new List<NwcNode>((int)total) { root };
-        var firstByX = new Dictionary<int, NwcNode>();
-        var pending = new Stack<(Node Node, NwcNode Parent)>();
-        for (int i = top.Length - 1; i >= 0; i--)
-        {
-            pending.Push((top[i], root));
-        }
+        var nodes = new List<NwcNode>((int)total);
+        Walk(top, rootName, includeProperties, guids, Add, CancellationToken.None);
+        return nodes;
 
-        while (pending.TryPop(out var item))
+        void Add(NwcNodeOccurrence item)
         {
-            var (node, parent) = item;
+            var node = item.Stored;
+            var parent = item.ParentId is int parentId ? nodes[parentId] : null;
             var occurrence = new NwcNode
             {
-                Id = nodes.Count,
+                Id = item.Id,
                 Name = node.Name,
                 Class = node.Class,
                 Tag = node.Tag,
                 IsHidden = node.IsHidden,
                 Parent = parent,
-                MaterialName = node.MaterialName ?? parent.MaterialName,
+                MaterialName = node.MaterialName ?? parent?.MaterialName,
                 Transform = node.Transform,
                 SourceIfcGlobalId = node.SourceIfcGlobalId,
+                IsElement = item.IsElement,
+                IsLinkPlacement = item.IsLinkPlacement,
+                ElementGuid = item.ElementGuid,
+                IfcGlobalId = item.IfcGlobalId,
             };
             if (includeProperties && node.Tabs is { } tabs)
             {
@@ -515,40 +523,20 @@ internal static class HierarchyParser
                 occurrence.Hyperlinks.AddRange(hyperlinks);
             }
 
-            // X > 0 marks an element node (docs/format-notes.md §2.2). The exporter writes some elements as two sibling nodes with one X;
-            // the first is the element and the second points to it. One X under different parents is a placed (linked) model.
-            if (node.X == 0)
+            nodes.Add(occurrence);
+            occurrence.Element = item.ElementId is int elementId ? nodes[elementId] : null;
+            parent?.Children.Add(occurrence);
+            if (item.IsLinkPlacement)
             {
-                occurrence.Element = parent.Element;
-            }
-            else if (!firstByX.TryGetValue(node.X, out var first))
-            {
-                occurrence.IsElement = true;
-                occurrence.Element = occurrence;
-                occurrence.ElementGuid = guids[node.X - 1];
-                string? ifcId = node.Tabs is null ? null : IfcParameter(node.Tabs);
-                occurrence.IfcGlobalId = ifcId ?? IfcGuid.ToIfcGuid(occurrence.ElementGuid.Value);
-                firstByX.Add(node.X, occurrence);
-            }
-            else if (ReferenceEquals(first.Parent, parent))
-            {
-                occurrence.Element = first;
-            }
-            else
-            {
-                // A second placement of the same element under another parent is a linked Revit model.
-                // Keep it in the tree; the adapter can put each placement in its own scene model.
-                occurrence.Element = first;
-                occurrence.IsLinkPlacement = true;
                 // Mark one model root for the whole placed subtree: the element itself when it is a
                 // direct child, otherwise the highest group below the linking element or the root.
-                NwcNode linkRoot = parent;
+                NwcNode linkRoot = parent!;
                 while (linkRoot.Parent is not null && linkRoot.Parent.Id != 0 && !linkRoot.Parent.IsElement)
                 {
                     linkRoot = linkRoot.Parent;
                 }
 
-                if (ReferenceEquals(linkRoot, parent) && (parent.Id == 0 || parent.IsElement))
+                if (ReferenceEquals(linkRoot, parent) && (parent!.Id == 0 || parent.IsElement))
                 {
                     occurrence.IsLinkRoot = true;
                 }
@@ -557,23 +545,59 @@ internal static class HierarchyParser
                     linkRoot.IsLinkRoot = true;
                 }
             }
+        }
+    }
 
-            parent.Children.Add(occurrence);
-            nodes.Add(occurrence);
+    // Preorder with an explicit stack: the synthetic root, then children in stored order, a back-referenced subtree walked again in full.
+    private static void Walk(Node[] top, string rootName, bool includeProperties, IReadOnlyList<Guid> guids,
+        NwcNodeOccurrenceHandler handler, CancellationToken cancellationToken)
+    {
+        var root = new Node(0, rootName, "Model", 0, false, null, null, null, null, null, 0, top, 0, 0, 0);
+        // -1 is no node: nullable ids would grow every pending entry by half.
+        var firstByX = new Dictionary<int, (int Id, int ParentId)>();
+        var pending = new Stack<(Node Node, int ParentId, int ElementId)>();
+        pending.Push((root, -1, -1));
+        for (int id = 0; pending.TryPop(out var item); id++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var (node, parentId, elementId) = item;
+            bool isLinkPlacement = false;
+            Guid? elementGuid = null;
+            string? ifcGlobalId = null;
+
+            // X > 0 marks an element node (docs/format-notes.md §2.2). The exporter writes some elements as two sibling nodes with one X;
+            // the first is the element and the second points to it. One X under different parents is a placed (linked) model:
+            // it stays in the tree, and the adapter can put each placement in its own scene model.
+            if (node.X != 0)
+            {
+                if (firstByX.TryGetValue(node.X, out var first))
+                {
+                    elementId = first.Id;
+                    isLinkPlacement = first.ParentId != parentId;
+                }
+                else
+                {
+                    elementId = id;
+                    elementGuid = guids[node.X - 1];
+                    ifcGlobalId = (node.Tabs is null ? null : IfcParameter(node.Tabs)) ?? IfcGuid.ToIfcGuid(elementGuid.Value);
+                    firstByX.Add(node.X, (id, parentId));
+                }
+            }
+
+            handler(new NwcNodeOccurrence(id, parentId < 0 ? null : parentId, elementId < 0 ? null : elementId, node, includeProperties,
+                isLinkPlacement, elementGuid, ifcGlobalId));
             for (int i = node.Children.Length - 1; i >= 0; i--)
             {
-                pending.Push((node.Children[i], occurrence));
+                pending.Push((node.Children[i], id, elementId));
             }
         }
-
-        return nodes;
     }
 
     // A stored node object; a back-referenced one is shared, so it can expand to several NwcNodes. Tabs holds one reference per
     // property tab slot, a back-referenced tab being the same object, so tabs and records are copied only by Expand, after the caps passed.
     // OwnProperties counts the records plus one per tab slot, the references each occurrence copies. MaterialName is the name of the
     // node's first class-31 slot ("" for a null name), null without one.
-    private sealed record Node(
+    internal sealed record Node(
         int Tag,
         string Name,
         string Class,
