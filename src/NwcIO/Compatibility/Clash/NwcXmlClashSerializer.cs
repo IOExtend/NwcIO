@@ -41,7 +41,7 @@ public static class NwcXmlClashSerializer
         string fullPath = Path.GetFullPath(path);
         string? dir = Path.GetDirectoryName(fullPath);
         // If the destination directory is new, don't create it until validation succeeds.
-        using var prepared = Prepare(tests, Directory.Exists(dir) ? dir : null);
+        using var prepared = Prepare(tests, batchName, Directory.Exists(dir) ? dir : null);
 
         if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
         {
@@ -59,7 +59,7 @@ public static class NwcXmlClashSerializer
     {
         ArgumentNullException.ThrowIfNull(stream);
         ArgumentNullException.ThrowIfNull(tests);
-        using var prepared = Prepare(tests);
+        using var prepared = Prepare(tests, batchName);
         WriteDocument(stream, prepared, batchName);
     }
 
@@ -70,7 +70,7 @@ public static class NwcXmlClashSerializer
     {
         ArgumentNullException.ThrowIfNull(xml);
         ArgumentNullException.ThrowIfNull(tests);
-        using var prepared = Prepare(tests);
+        using var prepared = Prepare(tests, batchName);
         WriteDocument(xml, prepared, batchName);
     }
 
@@ -102,8 +102,9 @@ public static class NwcXmlClashSerializer
     // Checks every test before any output. The tests are enumerated once and each is serialized before the next one is
     // asked for, because a lazy source can yield one object again after changing it. Large reports spill to disk
     // when a spill file can be opened; otherwise the serialized tests stay in memory.
-    private static PreparedTests Prepare(IEnumerable<NwcClashTest> tests, string? spillDirectory = null)
+    private static PreparedTests Prepare(IEnumerable<NwcClashTest> tests, string batchName, string? spillDirectory = null)
     {
+        VerifyText(batchName);
         var staging = new StagingStream(spillDirectory);
         try
         {
@@ -121,6 +122,20 @@ public static class NwcXmlClashSerializer
         {
             staging.Dispose();
             throw;
+        }
+    }
+
+    private static void VerifyText(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return;
+        try
+        {
+            XmlConvert.VerifyXmlChars(text);
+        }
+        catch (XmlException error)
+        {
+            // Match the argument error raised by the UTF-8 writer, but before touching the destination.
+            throw new ArgumentException(error.Message, error);
         }
     }
 
@@ -222,6 +237,7 @@ public static class NwcXmlClashSerializer
         public override void WriteString(string? text)
         {
             if (string.IsNullOrEmpty(text)) return;
+            VerifyText(text);
             WriteOp(StringOp);
             WriteChars(text.AsSpan());
         }
