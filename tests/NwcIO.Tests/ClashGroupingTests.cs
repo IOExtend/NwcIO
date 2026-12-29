@@ -1,6 +1,8 @@
+using System.Collections;
 using System.Globalization;
 using System.IO.Compression;
 using System.Text;
+using System.Xml;
 using System.Xml.Linq;
 using NwcIO.Model;
 using NwcIO.Model.Clash;
@@ -11,6 +13,374 @@ namespace NwcIO.Tests;
 
 public sealed class ClashGroupingTests
 {
+    [Fact]
+    public void NwcXmlClashSerializer_RejectsSelectionConditionWithUnrecognizedTestFromSetReader()
+    {
+        const string setXml = """
+<exchange><selectionsets><selectionset name="S"><findspec mode="all"><conditions>
+<condition test="FutureTest"><category><name>Item</name></category><property><name>Name</name></property>
+<value><data type="wstring">Wall</data></value></condition>
+</conditions></findspec></selectionset></selectionsets></exchange>
+""";
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(setXml));
+        var condition = Assert.Single(Assert.IsType<NwcSearchSet>(Assert.Single(NwcXmlSetSerializer.Read(input))).Conditions);
+        var wall = new NwcNode { Id = 1, Name = "Wall", Class = "LcOaNode" };
+        // The operator looks like equality, but the condition as read from the set matches nothing
+        Assert.Equal(NwcSearchOperator.Equals, condition.Operator);
+        Assert.False(condition.Evaluate(wall));
+
+        var test = new NwcClashTest("Filtered")
+        {
+            SelectionB = NwcClashSelection.FromCondition("Filtered", condition),
+        };
+
+        using var stream = new MemoryStream();
+        var error = Assert.Throws<NotSupportedException>(() => NwcXmlClashSerializer.Write(stream, [test]));
+        Assert.Contains("FutureTest", error.Message, StringComparison.Ordinal);
+        Assert.Equal(0, stream.Length);
+
+        using var directStream = new MemoryStream();
+        using var xml = XmlWriter.Create(directStream);
+        Assert.Throws<NotSupportedException>(() => NwcXmlClashSerializer.WriteDocument(xml, [test]));
+        Assert.Equal(0, directStream.Length);
+
+        string path = Path.Combine(Path.GetTempPath(), "nwcio-clash-" + Guid.NewGuid().ToString("N") + ".xml");
+        Assert.Throws<NotSupportedException>(() => NwcXmlClashSerializer.Save(path, [test]));
+        Assert.False(File.Exists(path));
+    }
+
+    [Fact]
+    public void NwcXmlClashSerializer_WriteDocument_PreservesCarriageReturnsForTheCallerWriter()
+    {
+        const string name = "L\rR";
+        var node = new NwcNode { Id = 1, Name = name, Class = "LcOaNode" };
+        var test = new NwcClashTest("Filtered")
+        {
+            SelectionA = NwcClashSelection.FromCondition("Filtered",
+                new NwcSearchCondition("Item", "Name", NwcSearchOperator.Equals, name)),
+        };
+
+        using var stream = new MemoryStream();
+        using (var xml = XmlWriter.Create(stream, new XmlWriterSettings { NewLineHandling = NewLineHandling.Entitize }))
+        {
+            NwcXmlClashSerializer.WriteDocument(xml, [test]);
+        }
+        stream.Position = 0;
+        var filter = Assert.Single(NwcXmlClashSerializer.Read(stream)).SelectionA.FilterCondition;
+        Assert.NotNull(filter);
+        Assert.Equal(name, filter.Value);
+        Assert.True(filter.Evaluate(node));
+    }
+
+    [Theory]
+    [InlineData("Write")]
+    [InlineData("WriteDocument")]
+    [InlineData("Save")]
+    public void NwcXmlClashSerializer_NormalizesCrLfOnceInLongFilterValues(string method)
+    {
+        var tests = Enumerable.Range(1022, 3).Select(length => new NwcClashTest("Filtered")
+        {
+            SelectionA = NwcClashSelection.FromCondition("Filtered",
+                new NwcSearchCondition("Item", "Name", NwcSearchOperator.Equals, new string('A', length) + "\r\nZ")),
+        }).ToArray();
+
+        using var stream = new MemoryStream();
+        List<NwcClashTest> loaded;
+        if (method == "Save")
+        {
+            string path = Path.Join(Path.GetTempPath(), "nwcio-clash-" + Guid.NewGuid().ToString("N") + ".xml");
+            try
+            {
+                NwcXmlClashSerializer.Save(path, tests);
+                loaded = NwcXmlClashSerializer.Open(path);
+            }
+            finally
+            {
+                File.Delete(path);
+            }
+        }
+        else
+        {
+            if (method == "Write") NwcXmlClashSerializer.Write(stream, tests);
+            else
+            {
+                using var xml = XmlWriter.Create(stream, new XmlWriterSettings { NewLineHandling = NewLineHandling.Replace });
+                NwcXmlClashSerializer.WriteDocument(xml, tests);
+            }
+            stream.Position = 0;
+            loaded = NwcXmlClashSerializer.Read(stream);
+        }
+
+        Assert.Equal(tests.Length, loaded.Count);
+        for (int i = 0; i < loaded.Count; i++)
+        {
+            string name = new string('A', 1022 + i) + "\nZ";
+            var filter = loaded[i].SelectionA.FilterCondition;
+            Assert.NotNull(filter);
+            Assert.Equal(name, filter.Value);
+            Assert.True(filter.Evaluate(new NwcNode { Id = 1, Name = name, Class = "LcOaNode" }));
+        }
+    }
+
+    [Theory]
+    [InlineData("Write")]
+    [InlineData("WriteDocument")]
+    [InlineData("Save")]
+    public void NwcXmlClashSerializer_KeepsSupplementaryCharactersAtReplayBoundaries(string method)
+    {
+        string[] values = Enumerable.Range(1023, 3).Select(length => new string('A', length) + "\U0001F6AAZ").ToArray();
+        foreach (bool attribute in new[] { false, true })
+        {
+            var tests = values.Select(value => new NwcClashTest("Boundary")
+            {
+                Name = attribute ? value : "Boundary",
+                SelectionA = attribute ? NwcClashSelection.All() : NwcClashSelection.FromCondition("Filtered",
+                    new NwcSearchCondition("Item", "Name", NwcSearchOperator.Equals, value)),
+            }).ToArray();
+            using var stream = new MemoryStream();
+            List<NwcClashTest> loaded;
+            if (method == "Save")
+            {
+                string path = Path.Join(Path.GetTempPath(), "nwcio-clash-" + Guid.NewGuid().ToString("N") + ".xml");
+                try
+                {
+                    File.WriteAllText(path, "Existing report");
+                    NwcXmlClashSerializer.Save(path, tests);
+                    loaded = NwcXmlClashSerializer.Open(path);
+                }
+                finally
+                {
+                    File.Delete(path);
+                }
+            }
+            else
+            {
+                if (method == "Write") NwcXmlClashSerializer.Write(stream, tests);
+                else
+                {
+                    using var xml = XmlWriter.Create(stream, new XmlWriterSettings { NewLineHandling = NewLineHandling.Entitize });
+                    NwcXmlClashSerializer.WriteDocument(xml, tests);
+                }
+                stream.Position = 0;
+                loaded = NwcXmlClashSerializer.Read(stream);
+            }
+
+            Assert.Equal(values, loaded.Select(test => attribute ? test.Name : test.SelectionA.FilterCondition!.Value));
+        }
+    }
+
+    [Theory]
+    [InlineData("Write")]
+    [InlineData("WriteDocument")]
+    [InlineData("Save")]
+    public void NwcXmlClashSerializer_WritesEachStateOfAReusedTest(string method)
+    {
+        string path = Path.Join(Path.GetTempPath(), "nwcio-clash-" + Guid.NewGuid().ToString("N") + ".xml");
+        try
+        {
+            using var stream = new MemoryStream();
+            Write(stream, unrecognizedFirst: false);
+            stream.Position = 0;
+            var loaded = method == "Save" ? NwcXmlClashSerializer.Open(path) : NwcXmlClashSerializer.Read(stream);
+            Assert.Equal(["Walls", "Doors"], loaded.Select(test => test.Name));
+            Assert.Equal(["Wall", "Door"], loaded.Select(test => test.SelectionA.FilterCondition!.Value));
+
+            File.Delete(path);
+            using var refused = new MemoryStream();
+            var error = Assert.Throws<NotSupportedException>(() => Write(refused, unrecognizedFirst: true));
+            Assert.Contains("FutureTest", error.Message, StringComparison.Ordinal);
+            Assert.Equal(0, refused.Length);
+            Assert.False(File.Exists(path));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+
+        void Write(MemoryStream stream, bool unrecognizedFirst)
+        {
+            var tests = ReusedTest(unrecognizedFirst);
+            if (method == "Save") NwcXmlClashSerializer.Save(path, tests);
+            else if (method == "Write") NwcXmlClashSerializer.Write(stream, tests);
+            else
+            {
+                using var xml = XmlWriter.Create(stream, new XmlWriterSettings { Encoding = new UTF8Encoding(false) });
+                NwcXmlClashSerializer.WriteDocument(xml, tests);
+            }
+        }
+
+        // A source that yields one test object twice, changed in between
+        static IEnumerable<NwcClashTest> ReusedTest(bool unrecognizedFirst)
+        {
+            var condition = new NwcSearchCondition("Item", "Name", NwcSearchOperator.Equals, "Wall");
+            if (unrecognizedFirst) condition.UnrecognizedTest = "FutureTest";
+            var test = new NwcClashTest("Walls") { SelectionA = NwcClashSelection.FromCondition("Filtered", condition) };
+            yield return test;
+            test.Name = "Doors";
+            test.SelectionA = NwcClashSelection.FromCondition("Filtered",
+                new NwcSearchCondition("Item", "Name", NwcSearchOperator.Equals, "Door"));
+            yield return test;
+        }
+    }
+
+    [Theory]
+    [InlineData("Write", false)]
+    [InlineData("Write", true)]
+    [InlineData("WriteDocument", false)]
+    [InlineData("WriteDocument", true)]
+    [InlineData("Save", false)]
+    [InlineData("Save", true)]
+    public void NwcXmlClashSerializer_WritesAChangingCollectionInOnePass(string method, bool unrecognizedLater)
+    {
+        var first = new NwcClashTest("Walls")
+        {
+            SelectionA = NwcClashSelection.FromCondition("Filtered",
+                new NwcSearchCondition("Item", "Name", NwcSearchOperator.Equals, "Wall")),
+        };
+        var laterCondition = new NwcSearchCondition("Item", "Name", NwcSearchOperator.Equals, "Door");
+        if (unrecognizedLater) laterCondition.UnrecognizedTest = "FutureTest";
+        var later = new NwcClashTest("Doors")
+        {
+            SelectionA = NwcClashSelection.FromCondition("Filtered", laterCondition),
+        };
+        var tests = new ChangingCollection([first], [later]);
+
+        string path = Path.Join(Path.GetTempPath(), "nwcio-clash-" + Guid.NewGuid().ToString("N") + ".xml");
+        try
+        {
+            using var stream = new MemoryStream();
+            if (method == "Save") NwcXmlClashSerializer.Save(path, tests);
+            else if (method == "Write") NwcXmlClashSerializer.Write(stream, tests);
+            else
+            {
+                using var xml = XmlWriter.Create(stream, new XmlWriterSettings { Encoding = new UTF8Encoding(false) });
+                NwcXmlClashSerializer.WriteDocument(xml, tests);
+            }
+
+            // A second enumeration would yield another test, with an unknown condition when unrecognizedLater
+            Assert.Equal(1, tests.Enumerations);
+            Assert.Equal(["Walls"], Read(stream).Select(test => test.Name));
+            Assert.Equal(["Wall"], Read(stream).Select(test => test.SelectionA.FilterCondition!.Value));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+
+        List<NwcClashTest> Read(MemoryStream stream)
+        {
+            if (method == "Save") return NwcXmlClashSerializer.Open(path);
+            stream.Position = 0;
+            return NwcXmlClashSerializer.Read(stream);
+        }
+    }
+
+    [Theory]
+    [InlineData('A')]
+    [InlineData(' ')]
+    public void NwcXmlClashSerializer_LargeFilterReplayHasBoundedAllocations(char fill)
+    {
+        var small = MakeTests(1 << 20);
+        var large = MakeTests(4 << 20);
+        NwcXmlClashSerializer.Write(Stream.Null, small);
+        NwcXmlClashSerializer.Write(Stream.Null, large);
+
+        long smallBytes = Measure(small);
+        long largeBytes = Measure(large);
+        Assert.True(largeBytes < 768 * 1024 && largeBytes <= smallBytes + 128 * 1024,
+            $"Allocated {smallBytes} bytes for 1 Mi characters and {largeBytes} bytes for 4 Mi characters.");
+
+        NwcClashTest[] MakeTests(int length) =>
+        [
+            new NwcClashTest("Filtered")
+            {
+                SelectionA = NwcClashSelection.FromCondition("Filtered",
+                    new NwcSearchCondition("Item", "Name", NwcSearchOperator.Equals, new string(fill, length))),
+                Rules =
+                {
+                    new NwcClashRule("Large", NwcClashRuleType.Custom, true)
+                    {
+                        PropertyValue = new string(fill, length),
+                    },
+                },
+            },
+        ];
+
+        static long Measure(NwcClashTest[] tests)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            NwcXmlClashSerializer.Write(Stream.Null, tests);
+            return GC.GetAllocatedBytesForCurrentThread() - before;
+        }
+    }
+
+    [Fact]
+    public void NwcXmlClashSerializer_OrdinaryReportReplayHasLowPerResultAllocations()
+    {
+        const int count = 5000;
+        var test = new NwcClashTest("Large");
+        for (int i = 0; i < count; i++)
+        {
+            test.Results.Add(CreateClash($"Clash {i}", new Vector3d(i, 0, 0), -0.01));
+        }
+        NwcClashTest[] tests = [test];
+        NwcXmlClashSerializer.Write(Stream.Null, tests);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        NwcXmlClashSerializer.Write(Stream.Null, tests);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.True(allocated < count * 1500L + 256 * 1024, $"Allocated {allocated} bytes for {count} results.");
+
+        using var output = new MemoryStream();
+        NwcXmlClashSerializer.Write(output, tests);
+        output.Position = 0;
+        var loaded = Assert.Single(NwcXmlClashSerializer.Read(output));
+        Assert.Equal(count, loaded.Results.Count);
+        Assert.Equal(test.Results[^1].ResultGuid, loaded.Results[^1].ResultGuid);
+    }
+
+    [Fact]
+    public void NwcXmlClashSerializer_RoundTripsAReportLargerThanTheStagingBuffer()
+    {
+        var test = new NwcClashTest("Large");
+        for (int i = 0; i < 500; i++)
+        {
+            var clash = CreateClash($"Clash {i}", new Vector3d(i, 0, 0), -0.01);
+            clash.Description = new string('d', 200);
+            test.Results.Add(clash);
+        }
+
+        using var stream = new MemoryStream();
+        NwcXmlClashSerializer.Write(stream, new[] { test }.Where(t => t.Name == "Large"));
+        stream.Position = 0;
+        var loaded = Assert.Single(NwcXmlClashSerializer.Read(stream));
+        Assert.Equal(500, loaded.Results.Count);
+        Assert.Equal(test.Results[^1].ResultGuid, loaded.Results[^1].ResultGuid);
+        Assert.Equal(test.Results[^1].Description, loaded.Results[^1].Description);
+    }
+
+    private sealed class ChangingCollection(NwcClashTest[] first, NwcClashTest[] later) : ICollection<NwcClashTest>
+    {
+        public int Enumerations { get; private set; }
+
+        public int Count => first.Length;
+        public bool IsReadOnly => true;
+
+        public IEnumerator<NwcClashTest> GetEnumerator()
+        {
+            var items = Enumerations++ == 0 ? first : later;
+            return ((IEnumerable<NwcClashTest>)items).GetEnumerator();
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+        public void Add(NwcClashTest item) => throw new NotSupportedException();
+        public void Clear() => throw new NotSupportedException();
+        public bool Contains(NwcClashTest item) => Array.IndexOf(first, item) >= 0;
+        public void CopyTo(NwcClashTest[] array, int arrayIndex) => first.CopyTo(array, arrayIndex);
+        public bool Remove(NwcClashTest item) => throw new NotSupportedException();
+    }
+
     [Fact]
     public void NwcXmlClashSerializer_PreservesIdentitiesRulesDatesAndSelections()
     {

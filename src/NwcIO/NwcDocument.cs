@@ -161,6 +161,28 @@ public sealed partial class NwcDocument
         CancellationToken cancellationToken)
         => OpenCore(stream, options, NwcFileInfo.GetPortablePathStem(fallbackName), progress, cancellationToken);
 
+    // The search set conditions of a sets stream that use a test NwcIO does not know, in document order
+    private static List<(string Set, string Test)> UnrecognizedConditions(IReadOnlyList<Model.Sets.NwcSetItem> sets)
+    {
+        var found = new List<(string Set, string Test)>();
+        var pending = new Stack<Model.Sets.NwcSetItem>(sets.Reverse());
+        while (pending.TryPop(out var item))
+        {
+            if (item is Model.Sets.NwcSelectionSetFolder folder)
+            {
+                for (int i = folder.Children.Count - 1; i >= 0; i--) pending.Push(folder.Children[i]);
+            }
+            else if (item is Model.Sets.NwcSearchSet search)
+            {
+                foreach (var condition in search.Conditions)
+                {
+                    if (condition.UnrecognizedTest is { } test) found.Add((search.Name, test));
+                }
+            }
+        }
+        return found;
+    }
+
     private static NwcDocument OpenCore(
         Stream stream,
         NwcReaderOptions? options,
@@ -421,7 +443,16 @@ public sealed partial class NwcDocument
             {
                 // Inflated once, for the sets and for the check below
                 byte[] data = await s.GetDataAsync().ConfigureAwait(false);
-                selectionSets.AddRange(SelectionSetParser.Parse(data, out string? failure));
+                var streamSets = SelectionSetParser.Parse(data, out string? failure);
+                selectionSets.AddRange(streamSets);
+                if (UnrecognizedConditions(streamSets) is { Count: > 0 } unrecognized)
+                {
+                    // The sets are kept and are written back as they were read, but no node can be matched against them
+                    diagnostics.Add(new NwcDiagnostic(NwcDiagnosticSeverity.Warning, "selection-set-condition-unrecognized",
+                        $"{unrecognized.Count} search set condition(s) of a stream use a test that is not evaluated and match no node: " +
+                        string.Join(", ", unrecognized.Take(5).Select(u => $"'{u.Set}' ({u.Test})")) + (unrecognized.Count > 5 ? ", ..." : "") + ".",
+                        s.Index));
+                }
                 if (failure is not null)
                 {
                     // An error, so that a strict open rejects the file and a save does not drop the sets unnoticed. A

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Xml.Linq;
 
 namespace NwcIO.Model.Sets;
 
@@ -102,8 +103,37 @@ public sealed class NwcSearchCondition
 {
     public string Category { get; set; } = "Item";
     public string Property { get; set; } = "Name";
-    public NwcSearchOperator Operator { get; set; } = NwcSearchOperator.Equals;
+    private NwcSearchOperator _operator = NwcSearchOperator.Equals;
+
+    /// <summary>The comparison the condition makes. Setting it clears <see cref="UnrecognizedTest"/>.</summary>
+    public NwcSearchOperator Operator
+    {
+        get => _operator;
+        set
+        {
+            _operator = value;
+            UnrecognizedTest = null;
+        }
+    }
+
     public string Value { get; set; } = string.Empty;
+
+    /// <summary>
+    /// The <c>test</c> attribute of a condition read from XML whose comparison NwcIO does not know, or null. Such a
+    /// condition matches no node, since its meaning is unknown, and is written back with this <c>test</c> and,
+    /// when it had none, without a value. Setting <see cref="Operator"/> clears it.
+    /// </summary>
+    public string? UnrecognizedTest { get; internal set; }
+
+    // Whether the condition read from XML had a value element; a condition with an unrecognized test is written back
+    // the same way
+    internal bool HasValueElement { get; set; } = true;
+
+    // The value element read from XML and the value and data type it held, kept so an untouched condition with an
+    // unrecognized test writes its payload back as it was, including attributes and whitespace.
+    internal XElement? OriginalValueElement { get; set; }
+    internal string? OriginalValueText { get; set; }
+    internal string? OriginalValueType { get; set; }
 
     /// <summary>Raw condition <c>flags</c> attribute, preserved for round-trips.</summary>
     public string? Flags { get; set; }
@@ -133,6 +163,7 @@ public sealed class NwcSearchCondition
     public bool Evaluate(NwcNode node)
     {
         ArgumentNullException.ThrowIfNull(node);
+        if (UnrecognizedTest is not null) return false;
 
         // Resolve built-ins and attached records before applying the operator.
         var candidates = new List<(string Value, bool IsNumeric)>();

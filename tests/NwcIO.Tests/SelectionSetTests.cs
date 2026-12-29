@@ -1,4 +1,6 @@
 using System.Text;
+using System.Xml;
+using System.Xml.Linq;
 using NwcIO.Internal.Container;
 using NwcIO.Internal.Parsing;
 using NwcIO.Model;
@@ -111,8 +113,9 @@ public class SelectionSetTests
     [Fact]
     public void ReadAndWrite_ReportTheFirstFaultInDocumentOrder()
     {
-        // One folder holding two faults: a branch that reaches the 257th level, and a folder with a set whose
-        // operator is unknown. The one that comes first is reported.
+        // One folder holding a branch that reaches the 257th level and a folder with a set whose operator is unknown.
+        // Reading keeps the unknown operator, so the depth is the fault either way; writing an operator outside the
+        // enumeration is a fault too, and the one that comes first is reported.
         string branch = string.Concat(Enumerable.Repeat("<viewfolder name=\"f\">", NwcXmlSetSerializer.MaxFolderDepth)) +
             string.Concat(Enumerable.Repeat("</viewfolder>", NwcXmlSetSerializer.MaxFolderDepth));
         const string unknown = "<viewfolder name=\"g\"><selectionset name=\"bad\"><findspec><conditions>" +
@@ -124,7 +127,7 @@ public class SelectionSetTests
         Assert.Throws<InvalidDataException>(() => NwcXmlSetSerializer.Read(depthFirst));
         Assert.Single(OpenFramedSets(Top(branch, unknown)).Diagnostics, d => d.Code == "selection-sets-unreadable");
         using var operatorFirst = new MemoryStream(Encoding.UTF8.GetBytes(Top(unknown, branch)));
-        Assert.Throws<FormatException>(() => NwcXmlSetSerializer.Read(operatorFirst));
+        Assert.Throws<InvalidDataException>(() => NwcXmlSetSerializer.Read(operatorFirst));
 
         var bad = new NwcSelectionSetFolder("g");
         bad.Children.Add(new NwcSearchSet("bad", [new NwcSearchCondition("Item", "Name", (NwcSearchOperator)99, "x")]));
@@ -922,7 +925,7 @@ public class SelectionSetTests
     }
 
     [Fact]
-    public void SearchSetXml_UnknownTest_Throws()
+    public void SearchSetXml_UnknownTest_IsKeptAndMatchesNothing()
     {
         const string xml = """
 <exchange><selectionsets><selectionset name="Bad"><findspec mode="all"><conditions>
@@ -931,7 +934,9 @@ public class SelectionSetTests
 """;
         using var input = new MemoryStream(Encoding.UTF8.GetBytes(xml));
 
-        Assert.Throws<FormatException>(() => NwcXmlSetSerializer.Read(input));
+        var condition = Assert.Single(Assert.IsType<NwcSearchSet>(Assert.Single(NwcXmlSetSerializer.Read(input))).Conditions);
+        Assert.Equal("bogus", condition.UnrecognizedTest);
+        Assert.False(condition.Evaluate(new NwcNode { Id = 1, Name = string.Empty, Class = "LcOaNode" }));
     }
 
     [Fact]
@@ -1035,7 +1040,7 @@ public class SelectionSetTests
     }
 
     [Fact]
-    public void SearchSet_UnknownOperator_ThrowsInsteadOfFallingBackToEquals()
+    public void SearchSet_UnknownOperator_IsKeptInsteadOfFallingBackToEquals()
     {
         var searchSet = new NwcSearchSet("S", [new NwcSearchCondition("Item", "Name", NwcSearchOperator.Equals, "x")]);
 
@@ -1049,14 +1054,19 @@ public class SelectionSetTests
         }
 
         using var invalid = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(xml.Replace("equals", "regex")));
-        Assert.Throws<FormatException>(() => NwcXmlSetSerializer.Read(invalid));
+        var condition = Assert.Single(Assert.IsType<NwcSearchSet>(Assert.Single(NwcXmlSetSerializer.Read(invalid))).Conditions);
+        Assert.Equal("regex", condition.UnrecognizedTest);
+        // Equality would match this node
+        Assert.False(condition.Evaluate(new NwcNode { Id = 1, Name = "x", Class = "LcOaNode" }));
     }
 
-    [Fact]
-    public void Open_UnknownOperatorInRawSetsStream_ThrowsInsteadOfReturningZeroSets()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Open_KeepsASearchSetWhoseConditionTestIsUnrecognized(bool strict)
     {
         // A raw XML sets stream (no [100][105] binary header) holding one valid set
-        // plus a condition with an operator this library does not know.
+        // plus a condition with a test this library does not know.
         using var xmlMs = new MemoryStream();
         NwcXmlSetSerializer.Write(
         [
@@ -1070,6 +1080,383 @@ public class SelectionSetTests
         NwcContainerWriter.Write(file, [raw]);
         file.Position = 0;
 
-        Assert.Throws<FormatException>(() => NwcDocument.Open(file));
+        // The file opens, strictly too, with both sets
+        var document = NwcDocument.Open(file, new NwcReaderOptions { Strict = strict });
+        Assert.Equal(["Piles", "S"], document.SelectionSets.Select(s => s.Name));
+        var condition = Assert.Single(Assert.IsType<NwcSearchSet>(document.SelectionSets[1]).Conditions);
+        Assert.Equal("bogus_operator", condition.UnrecognizedTest);
+        // A test whose meaning is unknown matches nothing, not even the node the original equality matched
+        Assert.False(condition.Evaluate(new NwcNode { Id = 1, Name = "x", Class = "LcOaNode" }));
+        var warning = Assert.Single(document.Diagnostics, d => d.Code == "selection-set-condition-unrecognized");
+        Assert.Equal(NwcDiagnosticSeverity.Warning, warning.Severity);
+        Assert.Contains("'S' (bogus_operator)", warning.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Write_KeepsAnUnrecognizedConditionTestAsItWasRead()
+    {
+        const string xml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <exchange><selectionsets>
+              <selectionset name="Unknown tests"><findspec mode="any" disjoint="0"><conditions>
+                <condition test="some_future_test" flags="10"><category><name internal="LcOaNode">Item</name></category><property><name internal="LcOaSceneBaseUserName">Name</name></property></condition>
+                <condition test="another_test" flags="74"><category><name>Item</name></category><property><name>Name</name></property><value><data type="wstring">Wall</data></value></condition>
+                <condition test="equals" flags="10"><category><name>Item</name></category><property><name>Name</name></property><value><data type="wstring">Door</data></value></condition>
+              </conditions></findspec></selectionset>
+            </selectionsets></exchange>
+            """;
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(xml));
+        var set = Assert.IsType<NwcSearchSet>(Assert.Single(NwcXmlSetSerializer.Read(input)));
+        Assert.Equal(["some_future_test", "another_test", null], set.Conditions.Select(c => c.UnrecognizedTest));
+        // Under "any", the known condition still matches; the unrecognized ones match nothing
+        Assert.True(set.Matches(new NwcNode { Id = 1, Name = "Door", Class = "LcOaNode" }));
+        Assert.False(set.Matches(new NwcNode { Id = 2, Name = "Wall", Class = "LcOaNode" }));
+
+        using var written = new MemoryStream();
+        NwcXmlSetSerializer.Write([set], written);
+        written.Position = 0;
+        var conditions = System.Xml.Linq.XDocument.Load(written).Descendants("condition").ToList();
+        Assert.Equal(["some_future_test", "another_test", "equals"], conditions.Select(c => (string?)c.Attribute("test")));
+        Assert.Equal(["10", "74", "10"], conditions.Select(c => (string?)c.Attribute("flags")));
+        // A condition read without a value is written without one
+        Assert.Null(conditions[0].Element("value"));
+        Assert.Equal("Wall", conditions[1].Element("value")!.Element("data")!.Value);
+
+        // Choosing a known comparison replaces the unrecognized test
+        set.Conditions[0].Operator = NwcSearchOperator.Contains;
+        Assert.Null(set.Conditions[0].UnrecognizedTest);
+        using var edited = new MemoryStream();
+        NwcXmlSetSerializer.Write([set], edited);
+        edited.Position = 0;
+        Assert.Equal("contains", (string?)XDocument.Load(edited).Descendants("condition").First().Attribute("test"));
+    }
+
+    [Fact]
+    public void ReadSetXml_ExpandsInternalEntitiesInSetsAndManifests()
+    {
+        const string declaration = " [<!ENTITY label 'Wall'>]>";
+        const string exchange = """
+            <exchange><selectionsets><selectionset name="S"><findspec><conditions>
+            <condition test="equals"><value><data type="wstring">&label;</data></value></condition>
+            </conditions></findspec></selectionset></selectionsets></exchange>
+            """;
+        string xml = "<!DOCTYPE exchange" + declaration + exchange;
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(xml));
+        AssertValue(NwcXmlSetSerializer.Read(input));
+
+        var document = OpenFramedSets(xml, new NwcReaderOptions { Strict = true });
+        AssertValue(document.SelectionSets);
+        Assert.DoesNotContain(document.Diagnostics, d => d.Code == "selection-sets-unreadable");
+
+        using var manifest = new MemoryStream(Encoding.UTF8.GetBytes(
+            "<!DOCTYPE NavisworksFederation" + declaration + "<NavisworksFederation><Sets>" + exchange + "</Sets></NavisworksFederation>"));
+        AssertValue(Model.Clash.NwcNwfManifest.Read(manifest).Sets);
+
+        static void AssertValue(IReadOnlyList<NwcSetItem> items) =>
+            Assert.Equal("Wall", Assert.Single(Assert.IsType<NwcSearchSet>(Assert.Single(items)).Conditions).Value);
+    }
+
+    [Fact]
+    public void ReadSetXml_DoesNotResolveExternalSubsets()
+    {
+        string path = Path.Join(Path.GetTempPath(), "nwcio-sets-" + Guid.NewGuid().ToString("N") + ".dtd");
+        try
+        {
+            File.WriteAllText(path, "<!ATTLIST selectionset name CDATA 'external'>");
+            string xml = $"<!DOCTYPE exchange SYSTEM \"{new Uri(path).AbsoluteUri}\">"
+                + "<exchange><selectionsets><selectionset/></selectionsets></exchange>";
+            using var input = new MemoryStream(Encoding.UTF8.GetBytes(xml));
+            Assert.Equal(string.Empty, Assert.Single(NwcXmlSetSerializer.Read(input)).Name);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void ReadSetXml_LimitsInternalEntityExpansion()
+    {
+        string entity = new('x', 10_000);
+        string references = string.Concat(Enumerable.Repeat("&label;", 1001));
+        string xml = $"<!DOCTYPE exchange [<!ENTITY label '{entity}'>]>"
+            + $"<exchange><selectionsets><selectionset name='{references}'/></selectionsets></exchange>";
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(xml));
+        var error = Assert.Throws<XmlException>(() => NwcXmlSetSerializer.Read(input));
+        Assert.Contains(nameof(XmlReaderSettings.MaxCharactersFromEntities), error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WriteManifest_KeepsMatchingForWhitespaceInheritedByKnownConditions()
+    {
+        const string xml = """
+            <NavisworksFederation xml:space="preserve"><Sets><exchange><selectionsets>
+            <selectionset name="S"><findspec><conditions>
+            <condition test="contains"><value><data type="wstring"> </data></value></condition>
+            <condition test="contains"><value><data xml:space="default" type="wstring"> </data></value></condition>
+            <condition test="SpaceTest"><value><data type="wstring"> </data></value></condition>
+            </conditions></findspec></selectionset></selectionsets></exchange></Sets></NavisworksFederation>
+            """;
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(xml));
+        var manifest = Model.Clash.NwcNwfManifest.Read(input);
+        AssertMatching(manifest);
+
+        using var written = new MemoryStream();
+        manifest.Write(written);
+        written.Position = 0;
+        AssertMatching(Model.Clash.NwcNwfManifest.Read(written));
+
+        static void AssertMatching(Model.Clash.NwcNwfManifest manifest)
+        {
+            var conditions = Assert.IsType<NwcSearchSet>(Assert.Single(manifest.Sets)).Conditions;
+            Assert.Equal([" ", string.Empty, " "], conditions.Select(c => c.Value));
+            var wall = new NwcNode { Id = 1, Name = "Wall", Class = "LcOaNode" };
+            Assert.False(conditions[0].Evaluate(wall));
+            Assert.True(conditions[1].Evaluate(wall));
+            Assert.False(conditions[2].Evaluate(wall));
+        }
+    }
+
+    [Theory]
+    [InlineData(" ", "Code", "Wall", false)]
+    [InlineData("", "Code", "Wall", true)]
+    [InlineData("Details", "Code", "Wall", true)]
+    [InlineData("Details", " ", "Door", true)]
+    [InlineData("Details", "", "Door", false)]
+    public void WriteManifest_KeepsMatchingForWhitespaceInConditionNames(string category, string property, string value, bool expectedMatch)
+    {
+        string xml = $"""
+            <NavisworksFederation xml:space="preserve"><Sets><exchange><selectionsets>
+            <selectionset name="S"><findspec><conditions><condition test="equals">
+            <category><name>{category}</name></category><property><name>{property}</name></property>
+            <value><data type="wstring">{value}</data></value>
+            </condition></conditions></findspec></selectionset></selectionsets></exchange></Sets></NavisworksFederation>
+            """;
+        var node = new NwcNode { Id = 1, Name = "Wall", Class = "LcOaNode" };
+        node.Properties.Add(new NwcPropertyRecord { FirstInt = 1, Tag = 52, Class = "Details", Name = "Code", Value = "Wall" });
+        node.Properties.Add(new NwcPropertyRecord { FirstInt = 2, Tag = 52, Class = "Details", Name = " ", Value = "Door" });
+
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(xml));
+        var manifest = Model.Clash.NwcNwfManifest.Read(input);
+        AssertMatching(manifest);
+
+        using var written = new MemoryStream();
+        manifest.Write(written);
+        written.Position = 0;
+        AssertMatching(Model.Clash.NwcNwfManifest.Read(written));
+
+        void AssertMatching(Model.Clash.NwcNwfManifest source)
+        {
+            var condition = Assert.Single(Assert.IsType<NwcSearchSet>(Assert.Single(source.Sets)).Conditions);
+            Assert.Equal(expectedMatch, condition.Evaluate(node));
+        }
+    }
+
+    [Fact]
+    public void ReadManifest_KeepsCarriageReturnInEmbeddedSetValue()
+    {
+        const string xml = """
+            <NavisworksFederation xml:space="preserve"><Sets><exchange><selectionsets>
+            <selectionset name="Unknown"><findspec><conditions>
+            <condition test="FutureTest"><value><data type="wstring"><name>L&#xD;R</name></data></value></condition>
+            <condition test="SpaceTest"><value><data type="wstring"> </data></value></condition>
+            </conditions></findspec></selectionset></selectionsets></exchange></Sets></NavisworksFederation>
+            """;
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(xml));
+        var set = Assert.IsType<NwcSearchSet>(Assert.Single(Model.Clash.NwcNwfManifest.Read(input).Sets));
+        Assert.Equal(["L\rR", " "], set.Conditions.Select(c => c.Value));
+    }
+
+    [Theory]
+    [InlineData(false, false, "urn:shape")]
+    [InlineData(false, true, "urn:local")]
+    [InlineData(true, false, "urn:shape")]
+    [InlineData(true, true, "urn:local")]
+    public void UnrecognizedValueXml_KeepsQNameBindings(bool embedded, bool local, string expectedNamespace)
+    {
+        const string xsi = "http://www.w3.org/2001/XMLSchema-instance";
+        string localDeclaration = local ? " xmlns:shape=\"urn:local\"" : "";
+        string exchange = $"""
+            <exchange xmlns:shape="urn:outer" xmlns:xsi="{xsi}"><selectionsets xmlns:shape="urn:shape">
+            <selectionset><findspec><conditions><condition test="FutureTest">
+            <value{localDeclaration}><data type="wstring" xsi:type="shape:Label">Wall</data></value>
+            </condition></conditions></findspec></selectionset></selectionsets></exchange>
+            """;
+        using var written = RoundTripSetXml(exchange, embedded);
+        AssertBinding(XDocument.Load(written).Descendants("data").Single());
+        written.Position = 0;
+        var condition = Assert.Single(ReadSearchSet(written, embedded).Conditions);
+        AssertBinding(condition.OriginalValueElement!.Element("data")!);
+
+        void AssertBinding(XElement data)
+        {
+            string qname = (string)data.Attribute(XName.Get("type", xsi))!;
+            Assert.Equal("shape:Label", qname);
+            Assert.Equal(expectedNamespace, data.GetNamespaceOfPrefix(qname.Split(':')[0])?.NamespaceName);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UnrecognizedValueXml_KeepsWhitespaceBetweenElements(bool embedded)
+    {
+        const string exchange = """
+            <exchange><selectionsets><selectionset><findspec><conditions>
+            <condition test="FutureTest"><value><data type="wstring"><word>New</word> <word>Wall</word></data></value></condition>
+            <condition test="equals"><value><data type="wstring"><word>New</word> <word>Wall</word></data></value></condition>
+            <condition test="equals"><value><data type="wstring" xml:space="preserve"><word>New</word> <word>Wall</word></data></value></condition>
+            </conditions></findspec></selectionset></selectionsets></exchange>
+            """;
+        using var written = RoundTripSetXml(exchange, embedded);
+        string[] expected = ["New Wall", "NewWall", "New Wall"];
+        var values = XDocument.Load(written, LoadOptions.PreserveWhitespace).Descendants("data").ToArray();
+        Assert.Equal(expected, values.Select(data => data.Value));
+        Assert.Collection(values[0].Nodes(),
+            node => Assert.Equal("New", Assert.IsType<XElement>(node).Value),
+            node => Assert.Equal(" ", Assert.IsType<XText>(node).Value),
+            node => Assert.Equal("Wall", Assert.IsType<XElement>(node).Value));
+        written.Position = 0;
+        Assert.Equal(expected, ReadSearchSet(written, embedded).Conditions.Select(c => c.Value));
+    }
+
+    [Theory]
+    [InlineData(4095, false, false, false)]
+    [InlineData(4096, false, false, true)]
+    [InlineData(4096, false, true, true)]
+    [InlineData(4095, true, false, true)]
+    [InlineData(4096, true, false, true)]
+    public void SearchSetXml_InterpretedValueKeepsTheReaderWhitespaceClassification(int length, bool preserve, bool embedded, bool retained)
+    {
+        string spaces = new string(' ', length);
+        string spaceAttribute = preserve ? " xml:space=\"preserve\"" : string.Empty;
+        string exchange = $"<exchange><selectionsets><selectionset name=\"S\"><findspec mode=\"all\"><conditions>" +
+            $"<condition test=\"contains\"><category><name>Item</name></category><property><name>Name</name></property>" +
+            $"<value><data type=\"wstring\"{spaceAttribute}>{spaces}</data></value></condition></conditions></findspec></selectionset></selectionsets></exchange>";
+        string xml = embedded ? $"<NavisworksFederation><Sets>{exchange}</Sets></NavisworksFederation>" : exchange;
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(xml));
+        IReadOnlyList<NwcSetItem> items = embedded ? Model.Clash.NwcNwfManifest.Read(input).Sets : NwcXmlSetSerializer.Read(input);
+        var condition = Assert.Single(Assert.IsType<NwcSearchSet>(Assert.Single(items)).Conditions);
+        Assert.Equal(NwcSearchOperator.Contains, condition.Operator);
+        Assert.Equal(retained ? spaces : string.Empty, condition.Value);
+        Assert.Equal(!retained, condition.Evaluate(new NwcNode { Id = 1, Name = "Wall", Class = "LcOaNode" }));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UnrecognizedValueXml_RetainsLongWhitespaceOperand(bool embedded)
+    {
+        string spaces = new string(' ', 4096);
+        string exchange = "<exchange><selectionsets><selectionset><findspec><conditions>" +
+            "<condition test=\"FutureTest\"><value><data type=\"wstring\">" + spaces + "</data></value></condition>" +
+            "</conditions></findspec></selectionset></selectionsets></exchange>";
+        using var written = RoundTripSetXml(exchange, embedded);
+        written.Position = 0;
+        var condition = Assert.Single(ReadSearchSet(written, embedded).Conditions);
+        Assert.Equal("FutureTest", condition.UnrecognizedTest);
+        Assert.Equal(spaces, condition.Value);
+    }
+
+    private static MemoryStream RoundTripSetXml(string exchange, bool embedded)
+    {
+        string xml = embedded ? $"<NavisworksFederation><Sets>{exchange}</Sets></NavisworksFederation>" : exchange;
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(xml));
+        var output = new MemoryStream();
+        if (embedded) Model.Clash.NwcNwfManifest.Read(input).Write(output);
+        else NwcXmlSetSerializer.Write(NwcXmlSetSerializer.Read(input), output);
+        output.Position = 0;
+        return output;
+    }
+
+    private static NwcSearchSet ReadSearchSet(Stream stream, bool embedded) => Assert.IsType<NwcSearchSet>(
+        Assert.Single(embedded ? Model.Clash.NwcNwfManifest.Read(stream).Sets : NwcXmlSetSerializer.Read(stream)));
+
+    [Fact]
+    public void WriteManifest_KeepsCarriageReturnAndNestedXmlInEmbeddedSetValue()
+    {
+        const string xml = """
+            <exchange xml:space="preserve"><selectionsets><selectionset name="Unknown"><findspec><conditions>
+            <condition test="FutureTest"><value><data type="wstring"><name>L&#xD;R</name></data></value></condition>
+            </conditions></findspec></selectionset></selectionsets></exchange>
+            """;
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(xml));
+        var manifest = new Model.Clash.NwcNwfManifest();
+        manifest.Sets.AddRange(NwcXmlSetSerializer.Read(input));
+
+        using var written = new MemoryStream();
+        manifest.Write(written);
+        written.Position = 0;
+        Assert.Equal("L\rR", Assert.Single(XDocument.Load(written).Descendants("data")).Value);
+        written.Position = 0;
+        var reopened = Assert.IsType<NwcSearchSet>(Assert.Single(Model.Clash.NwcNwfManifest.Read(written).Sets));
+        var condition = Assert.Single(reopened.Conditions);
+        Assert.Equal("FutureTest", condition.UnrecognizedTest);
+        Assert.Equal("L\rR", condition.Value);
+    }
+
+    [Fact]
+    public void Write_DoesNotIndentNestedValueXmlOfAnUnrecognizedCondition()
+    {
+        const string xml = """
+            <exchange xml:space="preserve"><selectionsets><selectionset name="Nested value"><findspec><conditions>
+            <condition test="FutureTest"><value><data type="wstring"><name>Wall</name></data></value></condition>
+            </conditions></findspec></selectionset></selectionsets></exchange>
+            """;
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(xml));
+        var set = Assert.IsType<NwcSearchSet>(Assert.Single(NwcXmlSetSerializer.Read(input)));
+        Assert.Equal("Wall", Assert.Single(set.Conditions).Value);
+
+        using var written = new MemoryStream();
+        NwcXmlSetSerializer.Write([set], written);
+        written.Position = 0;
+        var reopened = Assert.IsType<NwcSearchSet>(Assert.Single(NwcXmlSetSerializer.Read(written)));
+        Assert.Equal("Wall", Assert.Single(reopened.Conditions).Value);
+        written.Position = 0;
+        var value = Assert.Single(XDocument.Load(written).Descendants("value"));
+        Assert.True(XNode.DeepEquals(XElement.Parse("""
+            <value xml:space="preserve"><data type="wstring"><name>Wall</name></data></value>
+            """), value));
+    }
+
+    [Fact]
+    public void Write_KeepsTheValueXmlOfAnUnrecognizedConditionAsRead()
+    {
+        const string xml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <exchange xml:space="preserve"><selectionsets>
+              <selectionset name="Unknown values"><findspec mode="all" disjoint="0"><conditions>
+                <condition test="FutureTest"><category><name>Item</name></category><property><name>Name</name></property><value><data type="wstring"> </data></value></condition>
+                <condition test="AnotherTest"><category><name>Item</name></category><property><name>Name</name></property><value><data type="wstring">L&#xD;R</data></value></condition>
+                <condition test="LocalPreserve"><value xml:space="default"><data type="wstring" xml:space="preserve"> </data></value></condition>
+                <condition test="LocalDefault"><value xml:space="default"><data type="wstring"> </data></value></condition>
+              </conditions></findspec></selectionset>
+            </selectionsets></exchange>
+            """;
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(xml));
+        var set = Assert.IsType<NwcSearchSet>(Assert.Single(NwcXmlSetSerializer.Read(input)));
+        Assert.Equal([" ", "L\rR", " ", " "], set.Conditions.Select(c => c.Value));
+
+        using var written = new MemoryStream();
+        NwcXmlSetSerializer.Write([set], written);
+        written.Position = 0;
+        var reloaded = Assert.IsType<NwcSearchSet>(Assert.Single(NwcXmlSetSerializer.Read(written)));
+        Assert.Equal(["FutureTest", "AnotherTest", "LocalPreserve", "LocalDefault"], reloaded.Conditions.Select(c => c.UnrecognizedTest));
+        Assert.Equal([" ", "L\rR", " ", " "], reloaded.Conditions.Select(c => c.Value));
+        written.Position = 0;
+        var values = XDocument.Load(written, LoadOptions.PreserveWhitespace).Descendants("value").ToList();
+        var space = XNamespace.Xml + "space";
+        Assert.Equal("preserve", (string?)values[0].Attribute(space));
+        Assert.Equal("default", (string?)values[2].Attribute(space));
+        Assert.Equal("preserve", (string?)values[2].Element("data")!.Attribute(space));
+        Assert.Equal("default", (string?)values[3].Attribute(space));
+        Assert.Equal(" ", values[3].Value);
+
+        // Editing the value writes the edited value instead of the one read
+        set.Conditions[0].Value = "Wall";
+        using var edited = new MemoryStream();
+        NwcXmlSetSerializer.Write([set], edited);
+        edited.Position = 0;
+        Assert.Equal("Wall", XDocument.Load(edited).Descendants("data").First().Value);
     }
 }

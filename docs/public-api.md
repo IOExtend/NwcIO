@@ -194,7 +194,7 @@ The file is accessed synchronously, also by `OpenAsync`. The directory is ignore
 | `NwcClashGrouper` | Automated clustering of clashes by proximity, element, grid line, or layer. Frozen: bug fixes only. |
 | `NwcClashMatrix`, `NwcClashDiscipline`, `NwcClashMatrixCell` | $N \times M$ multi-discipline coordination matrix with per-cell tolerance/type, automated execution, Markdown generation, and BCF 2.1 export. Frozen: bug fixes only. |
 | `NwcClashBcfExporter` | buildingSMART BCF 2.1 export of clash tests and results. Frozen: bug fixes only. |
-| `NwcXmlClashSerializer` | Roundtrip Navisworks Clash Report XML (`nw-clashreport-11.0.xsd`) reader and writer. Frozen: bug fixes only. |
+| `NwcXmlClashSerializer` | Roundtrip Navisworks Clash Report XML (`nw-clashreport-11.0.xsd`) reader and writer. Writes throw `NotSupportedException` before writing output for a selection filter condition whose test is unrecognized, since the format stores only the operator. Large reports are staged on disk when a temporary file can be opened and in memory otherwise. Frozen: bug fixes only. |
 | `NwcNwfManifest` | Federation manifest used by `NwcAssembly` tooling. |
 
 `NwcClashDetector.Run` and the `RunClashDetection` methods on `NwcDocument` and `NwcAssembly`
@@ -220,10 +220,10 @@ region before testing for intersection. Proximity grouping finds nearby clashes 
 | `NwcTimeLinerCsvSerializer` | CSV schedule export. CSV has no UTC offset field, so dates are written as UTC and read back as UTC. Frozen: bug fixes only. |
 | `NwcTimeLinerLinker` | Rule-based automated linking of schedule tasks to geometry. Frozen: bug fixes only. |
 | `NwcSelectionSet`, `NwcSearchSet`, `NwcSelectionSetFolder`, `NwcSetItem` | Manual selection sets, dynamic query search sets, and set folders. Frozen: bug fixes only. |
-| `NwcSearchCondition` & `NwcSearchOperator` | Search criteria over node built-ins and property records (equals, contains, wildcard, comparisons). |
-| `NwcXmlSetSerializer` | Navisworks selection-set XML exchange. Frozen: bug fixes only. |
+| `NwcSearchCondition` & `NwcSearchOperator` | Search criteria over node built-ins and property records (equals, contains, wildcard, comparisons). A condition read with a `test` NwcIO does not know keeps it in `UnrecognizedTest` and matches no node. Set XML, including sets embedded in an XML federation manifest, retains the test and preserves the value subtree, its whitespace and its namespace bindings when the value and its type have not been edited. `NwcDocument.Open` reports an unrecognized test as `selection-set-condition-unrecognized`. |
+| `NwcXmlSetSerializer` | Navisworks selection-set XML exchange. The reader accepts internal XML entities within an expansion limit and does not resolve external entities. The writer preserves whitespace-only search operands, including ones inherited from `xml:space` in a federation manifest. Frozen: bug fixes only. |
 | `NwcQuickProperties` | Curated quick-properties view over property records. |
-| `NwcAppearanceProfiler`, `NwcAppearanceRule`, `NwcXmlAppearanceProfilerSerializer` | Rule-based colouring by search conditions and its XML exchange format. Frozen: bug fixes only. |
+| `NwcAppearanceProfiler`, `NwcAppearanceRule`, `NwcXmlAppearanceProfilerSerializer` | Rule-based colouring by search conditions and its XML exchange format. Writes throw `NotSupportedException` before writing output for a rule condition whose test is unrecognized, since the format stores only the operator. Frozen: bug fixes only. |
 
 ## 3D Geometry & Spatial Analysis (`NwcIO.Model.Grids`, `.Measure`, `.Diff`, `.Spatial`, `.Sectioning`, `.Redline`)
 

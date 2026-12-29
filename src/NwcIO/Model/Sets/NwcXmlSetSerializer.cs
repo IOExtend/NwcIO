@@ -1,4 +1,5 @@
 using System.Text;
+using System.Xml;
 using System.Xml.Linq;
 
 namespace NwcIO.Model.Sets;
@@ -12,6 +13,15 @@ namespace NwcIO.Model.Sets;
 public static class NwcXmlSetSerializer
 {
     private const string SchemaLocation = "http://download.autodesk.com/us/navisworks/schemas/nw-exchange-12.0.xsd";
+    private static readonly XName XmlSpace = XNamespace.Xml + "space";
+    private static readonly XmlReaderSettings LoadSettings = new()
+    {
+        // Match LINQ to XML's former defaults: allow bounded internal entities, never resolve external ones.
+        DtdProcessing = DtdProcessing.Parse,
+        XmlResolver = null,
+        MaxCharactersFromEntities = 10_000_000,
+        IgnoreWhitespace = false,
+    };
 
     /// <summary>
     /// Serializes a collection of selection set items (including folders and search sets) to a Navisworks XML file.
@@ -78,10 +88,32 @@ public static class NwcXmlSetSerializer
         return new XDocument(new XDeclaration("1.0", "UTF-8", null), root);
     }
 
+    private static readonly XmlWriterSettings Settings = new()
+    {
+        // Indentation would add text to retained value subtrees under xml:space="preserve".
+        Indent = false,
+        // Preserve carriage returns and other line breaks as read instead of rewriting them to the platform newline.
+        NewLineHandling = NewLineHandling.Entitize,
+    };
+
     private static void SaveDocument(XDocument doc, Stream stream)
     {
-        using var writer = new StreamWriter(stream, Encoding.UTF8, bufferSize: 4096, leaveOpen: true);
+        using var textWriter = new StreamWriter(stream, Encoding.UTF8, bufferSize: 4096, leaveOpen: true);
+        using var writer = XmlWriter.Create(textWriter, Settings);
         doc.Save(writer);
+    }
+
+    internal static string SerializeExchangeFragment(IEnumerable<NwcSetItem> sets)
+    {
+        var doc = BuildDocument(sets);
+        var text = new StringBuilder();
+        var settings = Settings.Clone();
+        settings.ConformanceLevel = ConformanceLevel.Fragment;
+        using (var writer = XmlWriter.Create(text, settings))
+        {
+            doc.Root!.WriteTo(writer);
+        }
+        return text.ToString();
     }
 
     /// <summary>
@@ -102,8 +134,80 @@ public static class NwcXmlSetSerializer
     public static IReadOnlyList<NwcSetItem> Read(Stream stream)
     {
         ArgumentNullException.ThrowIfNull(stream);
-        var doc = XDocument.Load(stream);
-        var setsContainer = doc.Root?.Element("selectionsets");
+        return ReadExchange(LoadPreservingWhitespace(stream).Root);
+    }
+
+    // Loads the document with every whitespace node kept, marking the ones the reader classified as formatting
+    // whitespace so interpreted fields can ignore them as the default reader would. LINQ to XML's own loader has no
+    // PreserveWhitespace option that keeps that classification, and the reader can classify even an all-whitespace
+    // string as text when it crosses its buffer, so the characters alone cannot recover it.
+    internal static XDocument LoadPreservingWhitespace(Stream stream)
+    {
+        using var reader = XmlReader.Create(stream, LoadSettings);
+        var document = new XDocument();
+        XContainer current = document;
+        var open = new Stack<XElement>();
+        while (reader.Read())
+        {
+            switch (reader.NodeType)
+            {
+                case XmlNodeType.Element:
+                    {
+                        var element = new XElement(XNamespace.Get(reader.NamespaceURI) + reader.LocalName);
+                        if (reader.HasAttributes)
+                        {
+                            reader.MoveToFirstAttribute();
+                            do
+                            {
+                                XName name;
+                                if (reader.Prefix == "xmlns")
+                                    name = XNamespace.Xmlns + reader.LocalName;
+                                else if (reader.Prefix.Length == 0 && reader.LocalName == "xmlns")
+                                    name = "xmlns";
+                                else
+                                    name = XNamespace.Get(reader.NamespaceURI) + reader.LocalName;
+                                element.Add(new XAttribute(name, reader.Value));
+                            } while (reader.MoveToNextAttribute());
+                            reader.MoveToElement();
+                        }
+                        current.Add(element);
+                        if (!reader.IsEmptyElement)
+                        {
+                            open.Push(element);
+                            current = element;
+                        }
+                        break;
+                    }
+                case XmlNodeType.EndElement:
+                    open.Pop();
+                    current = open.Count > 0 ? open.Peek() : document;
+                    break;
+                case XmlNodeType.Text:
+                case XmlNodeType.SignificantWhitespace:
+                    current.Add(new XText(reader.Value));
+                    break;
+                case XmlNodeType.Whitespace:
+                    current.Add(new FormattingWhitespaceText(reader.Value));
+                    break;
+                case XmlNodeType.CDATA:
+                    current.Add(new XCData(reader.Value));
+                    break;
+                case XmlNodeType.Comment:
+                    current.Add(new XComment(reader.Value));
+                    break;
+                case XmlNodeType.ProcessingInstruction:
+                    current.Add(new XProcessingInstruction(reader.Name, reader.Value));
+                    break;
+            }
+        }
+        return document;
+    }
+
+    private sealed class FormattingWhitespaceText(string value) : XText(value);
+
+    internal static IReadOnlyList<NwcSetItem> ReadExchange(XElement? exchange)
+    {
+        var setsContainer = exchange?.Element("selectionsets");
         if (setsContainer is null) return Array.Empty<NwcSetItem>();
 
         // A folder's contents are read with a stack of their own rather than a call per level, each of which put a
@@ -175,7 +279,7 @@ public static class NwcXmlSetSerializer
             var conditions = new XElement("conditions");
             foreach (var c in searchSet.Conditions)
             {
-                string testOp = NwcSearchOperatorFormat.Format(c.Operator);
+                string testOp = c.UnrecognizedTest ?? NwcSearchOperatorFormat.Format(c.Operator);
 
                 var condElem = new XElement("condition", new XAttribute("test", testOp));
                 if (!string.IsNullOrEmpty(c.Flags))
@@ -185,8 +289,18 @@ public static class NwcXmlSetSerializer
 
                 condElem.Add(new XElement("category", NameElement(c.Category, c.InternalCategory)));
                 condElem.Add(new XElement("property", NameElement(c.Property, c.InternalProperty)));
-                condElem.Add(new XElement("value",
-                    new XElement("data", new XAttribute("type", string.IsNullOrEmpty(c.ValueType) ? "wstring" : c.ValueType), c.Value)));
+                if (c.UnrecognizedTest is not null && c.OriginalValueElement is not null
+                    && c.Value == c.OriginalValueText && c.ValueType == c.OriginalValueType)
+                {
+                    condElem.Add(new XElement(c.OriginalValueElement));
+                }
+                else if (c.UnrecognizedTest is null || c.HasValueElement || c.Value.Length > 0)
+                {
+                    var data = new XElement("data", new XAttribute("type", string.IsNullOrEmpty(c.ValueType) ? "wstring" : c.ValueType), c.Value);
+                    if (c.UnrecognizedTest is null)
+                        PreserveWhitespaceOnlyText(data, c.Value);
+                    condElem.Add(new XElement("value", data));
+                }
 
                 conditions.Add(condElem);
             }
@@ -235,7 +349,54 @@ public static class NwcXmlSetSerializer
             element.Add(new XAttribute("internal", internalName));
         }
 
+        PreserveWhitespaceOnlyText(element, name);
         return element;
+    }
+
+    // Interpreted text can inherit xml:space from a scope the writer does not reproduce,
+    // such as the manifest root. Keep whitespace-only text distinct from an empty field.
+    private static void PreserveWhitespaceOnlyText(XElement element, string text)
+    {
+        if (text.Length != 0 && text.AsSpan().IndexOfAnyExcept(" \t\r\n") < 0)
+            element.Add(new XAttribute(XmlSpace, "preserve"));
+    }
+
+    private static XElement CopyValueElement(XElement value)
+    {
+        var copy = new XElement(value);
+        // Keep the nearest binding for each prefix, including prefixes used only in QName values.
+        for (var parent = value.Parent; parent is not null; parent = parent.Parent)
+        {
+            foreach (var attribute in parent.Attributes())
+            {
+                if ((attribute.IsNamespaceDeclaration || attribute.Name == XmlSpace) && copy.Attribute(attribute.Name) is null)
+                    copy.Add(new XAttribute(attribute));
+            }
+        }
+        return copy;
+    }
+
+    // PreserveWhitespace is needed for opaque values. For interpreted fields, keep the former
+    // XML reader behavior: drop the nodes the reader classified as formatting whitespace, without
+    // inferring that classification from the characters.
+    private static string InterpretedText(XElement element)
+    {
+        if (element.FirstNode is XText only && only.NextNode is null)
+        {
+            return IsInterpreted(only) ? only.Value : string.Empty;
+        }
+
+        var text = new StringBuilder();
+        foreach (var node in element.DescendantNodes())
+        {
+            if (node is XText part && IsInterpreted(part))
+            {
+                text.Append(part.Value);
+            }
+        }
+        return text.ToString();
+
+        static bool IsInterpreted(XText part) => part is not FormattingWhitespaceText;
     }
 
     // The trees that hold folders are walked recursively later; past this depth a file is rejected instead of
@@ -253,7 +414,7 @@ public static class NwcXmlSetSerializer
         string? guidStr = elem.Attribute("guid")?.Value;
         _ = Guid.TryParse(guidStr, out var guid);
 
-        string? comment = elem.Element("comments")?.Element("comment")?.Value;
+        string? comment = elem.Element("comments")?.Element("comment") is { } commentElem ? InterpretedText(commentElem) : null;
 
         if (elem.Name.LocalName.Equals("viewfolder", StringComparison.OrdinalIgnoreCase))
         {
@@ -293,19 +454,28 @@ public static class NwcXmlSetSerializer
                     {
                         var categoryElem = cElem.Element("category")?.Element("name");
                         var propertyElem = cElem.Element("property")?.Element("name");
-                        string category = categoryElem?.Value ?? "Item";
-                        string property = propertyElem?.Value ?? "Name";
-                        var valueElem = cElem.Element("value")?.Element("data");
-                        string val = valueElem?.Value ?? string.Empty;
+                        string category = categoryElem is null ? "Item" : InterpretedText(categoryElem);
+                        string property = propertyElem is null ? "Name" : InterpretedText(propertyElem);
+                        var valueNode = cElem.Element("value");
+                        var valueElem = valueNode?.Element("data");
+                        string valueType = valueElem?.Attribute("type")?.Value ?? "wstring";
 
-                        var op = NwcSearchOperatorFormat.Parse(cElem.Attribute("test")?.Value);
+                        string? test = cElem.Attribute("test")?.Value;
+                        bool known = NwcSearchOperatorFormat.TryParse(test, out var op);
+                        string val = valueElem is null ? string.Empty : known ? InterpretedText(valueElem) : valueElem.Value;
 
                         searchSet.Conditions.Add(new NwcSearchCondition(category, property, op, val)
                         {
                             Flags = cElem.Attribute("flags")?.Value,
                             InternalCategory = categoryElem?.Attribute("internal")?.Value,
                             InternalProperty = propertyElem?.Attribute("internal")?.Value,
-                            ValueType = valueElem?.Attribute("type")?.Value ?? "wstring",
+                            ValueType = valueType,
+                            // Kept as read, so that the set keeps its meaning when it is written back
+                            UnrecognizedTest = known ? null : test,
+                            HasValueElement = valueNode is not null,
+                            OriginalValueElement = known || valueNode is null ? null : CopyValueElement(valueNode),
+                            OriginalValueText = known ? null : val,
+                            OriginalValueType = known ? null : valueType,
                         });
                     }
                 }
@@ -325,12 +495,12 @@ public static class NwcXmlSetSerializer
             {
                 foreach (var pElem in pathsElem.Elements("path"))
                 {
-                    string? nodeVal = pElem.Element("node")?.Value;
+                    string? nodeVal = pElem.Element("node") is { } nodeElem ? InterpretedText(nodeElem) : null;
                     if (int.TryParse(nodeVal, out int nodeId))
                     {
                         selectionSet.NodeIds.Add(nodeId);
                     }
-                    string? pathVal = pElem.Element("nodepath")?.Value;
+                    string? pathVal = pElem.Element("nodepath") is { } pathElem ? InterpretedText(pathElem) : null;
                     if (!string.IsNullOrEmpty(pathVal))
                     {
                         selectionSet.NodePaths.Add(pathVal);

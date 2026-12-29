@@ -1,4 +1,6 @@
+using System.Buffers.Binary;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Xml;
 using System.Xml.Linq;
@@ -21,6 +23,14 @@ public static class NwcXmlClashSerializer
         OmitXmlDeclaration = false,
     };
 
+    private const byte StartElementOp = 1;
+    private const byte StartAttributeOp = 2;
+    private const byte EndAttributeOp = 3;
+    private const byte EndElementOp = 4;
+    private const byte FullEndElementOp = 5;
+    private const byte StringOp = 6;
+    private const byte WhitespaceOp = 7;
+
     /// <summary>
     /// Saves a collection of clash tests as a Navisworks Clash Report XML file.
     /// </summary>
@@ -28,15 +38,18 @@ public static class NwcXmlClashSerializer
     {
         ArgumentNullException.ThrowIfNull(path);
         ArgumentNullException.ThrowIfNull(tests);
+        string fullPath = Path.GetFullPath(path);
+        string? dir = Path.GetDirectoryName(fullPath);
+        // If the destination directory is new, don't create it until validation succeeds.
+        using var prepared = Prepare(tests, Directory.Exists(dir) ? dir : null);
 
-        string? dir = Path.GetDirectoryName(Path.GetFullPath(path));
         if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
         {
             Directory.CreateDirectory(dir);
         }
 
-        using var fs = File.Create(path);
-        Write(fs, tests, batchName);
+        using var fs = File.Create(fullPath);
+        WriteDocument(fs, prepared, batchName);
     }
 
     /// <summary>
@@ -46,9 +59,8 @@ public static class NwcXmlClashSerializer
     {
         ArgumentNullException.ThrowIfNull(stream);
         ArgumentNullException.ThrowIfNull(tests);
-
-        using var writer = XmlWriter.Create(stream, Settings);
-        WriteDocument(writer, tests, batchName);
+        using var prepared = Prepare(tests);
+        WriteDocument(stream, prepared, batchName);
     }
 
     /// <summary>
@@ -58,7 +70,18 @@ public static class NwcXmlClashSerializer
     {
         ArgumentNullException.ThrowIfNull(xml);
         ArgumentNullException.ThrowIfNull(tests);
+        using var prepared = Prepare(tests);
+        WriteDocument(xml, prepared, batchName);
+    }
 
+    private static void WriteDocument(Stream stream, PreparedTests tests, string batchName)
+    {
+        using var writer = XmlWriter.Create(stream, Settings);
+        WriteDocument(writer, tests, batchName);
+    }
+
+    private static void WriteDocument(XmlWriter xml, PreparedTests tests, string batchName)
+    {
         xml.WriteStartDocument();
         xml.WriteStartElement("exchange");
         xml.WriteAttributeString("xmlns", "xsi", null, "http://www.w3.org/2001/XMLSchema-instance");
@@ -68,15 +91,312 @@ public static class NwcXmlClashSerializer
         xml.WriteAttributeString("name", batchName);
 
         xml.WriteStartElement("classtests");
-        foreach (var test in tests)
-        {
-            WriteClashTest(xml, test);
-        }
+        tests.WriteTo(xml);
         xml.WriteEndElement(); // classtests
 
         xml.WriteEndElement(); // batchtest
         xml.WriteEndElement(); // exchange
         xml.WriteEndDocument();
+    }
+
+    // Checks every test before any output. The tests are enumerated once and each is serialized before the next one is
+    // asked for, because a lazy source can yield one object again after changing it. Large reports spill to disk
+    // when a spill file can be opened; otherwise the serialized tests stay in memory.
+    private static PreparedTests Prepare(IEnumerable<NwcClashTest> tests, string? spillDirectory = null)
+    {
+        var staging = new StagingStream(spillDirectory);
+        try
+        {
+            using var writer = new RecordingXmlWriter(staging);
+            foreach (var test in tests)
+            {
+                Validate(test);
+                WriteClashTest(writer, test);
+            }
+
+            staging.Position = 0;
+            return new PreparedTests(staging, writer.Names);
+        }
+        catch
+        {
+            staging.Dispose();
+            throw;
+        }
+    }
+
+    private readonly record struct QualifiedName(string? Prefix, string LocalName, string? Namespace);
+
+    private sealed class PreparedTests(StagingStream staging, List<QualifiedName> names) : IDisposable
+    {
+        public void WriteTo(XmlWriter xml)
+        {
+            staging.Position = 0;
+            char[]? textBuffer = null;
+            for (int op = staging.ReadByte(); op >= 0; op = staging.ReadByte())
+            {
+                switch (op)
+                {
+                    case StartElementOp:
+                        var element = names[ReadInt(staging)];
+                        xml.WriteStartElement(element.Prefix, element.LocalName, element.Namespace);
+                        break;
+                    case StartAttributeOp:
+                        var attribute = names[ReadInt(staging)];
+                        xml.WriteStartAttribute(attribute.Prefix, attribute.LocalName, attribute.Namespace);
+                        break;
+                    case EndAttributeOp:
+                        xml.WriteEndAttribute();
+                        break;
+                    case EndElementOp:
+                        xml.WriteEndElement();
+                        break;
+                    case FullEndElementOp:
+                        xml.WriteFullEndElement();
+                        break;
+                    case StringOp:
+                        WriteText(staging, xml, textBuffer ??= new char[1025]);
+                        break;
+                    case WhitespaceOp:
+                        xml.WriteWhitespace(ReadLongString(staging));
+                        break;
+                }
+            }
+        }
+
+        private static void WriteText(Stream stream, XmlWriter xml, char[] buffer)
+        {
+            int remaining = ReadInt(stream);
+            if (remaining <= 0) return;
+
+            int carry = 0;
+            while (remaining > 0)
+            {
+                int take = Math.Min(remaining, buffer.Length - carry);
+                stream.ReadExactly(MemoryMarshal.AsBytes(buffer.AsSpan(carry, take)));
+                remaining -= take;
+                int count = carry + take;
+                // Keep CRLF and UTF-16 surrogate pairs in a single write.
+                char last = buffer[count - 1];
+                carry = last == '\r' || char.IsHighSurrogate(last) ? 1 : 0;
+                if (count > carry) xml.WriteChars(buffer, 0, count - carry);
+                if (carry != 0) buffer[0] = last;
+            }
+            if (carry != 0) xml.WriteChars(buffer, 0, carry);
+        }
+
+        public void Dispose() => staging.Dispose();
+    }
+
+    // Records the writer calls a test is serialized with, so validation can finish before the caller's stream or
+    // writer is touched. Replaying the calls directly keeps the caller's writer settings and lets a large text or
+    // attribute value stream through in bounded chunks instead of making an XML reader buffer a whole start tag.
+    private sealed class RecordingXmlWriter(StagingStream output) : XmlWriter
+    {
+        // Only the fixed names from WriteClashTest and its helpers go into the table, not values.
+        private readonly Dictionary<QualifiedName, int> _nameIds = new();
+        public List<QualifiedName> Names { get; } = new();
+
+        public override WriteState WriteState => WriteState.Element;
+
+        public override void Flush()
+        {
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            base.Dispose(disposing);
+        }
+
+        public override void WriteStartElement(string? prefix, string localName, string? ns) =>
+            WriteName(StartElementOp, new QualifiedName(prefix, localName, ns));
+
+        public override void WriteEndElement() => WriteOp(EndElementOp);
+
+        public override void WriteFullEndElement() => WriteOp(FullEndElementOp);
+
+        public override void WriteStartAttribute(string? prefix, string localName, string? ns) =>
+            WriteName(StartAttributeOp, new QualifiedName(prefix, localName, ns));
+
+        public override void WriteEndAttribute() => WriteOp(EndAttributeOp);
+
+        public override void WriteString(string? text)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            WriteOp(StringOp);
+            WriteChars(text.AsSpan());
+        }
+
+        public override void WriteChars(char[] buffer, int index, int count)
+        {
+            if (count <= 0) return;
+            WriteOp(StringOp);
+            WriteChars(new ReadOnlySpan<char>(buffer, index, count));
+        }
+
+        public override void WriteWhitespace(string? ws)
+        {
+            if (string.IsNullOrEmpty(ws)) return;
+            WriteOp(WhitespaceOp);
+            WriteChars(ws.AsSpan());
+        }
+
+        private void WriteOp(byte op)
+        {
+            Span<byte> value = stackalloc byte[1];
+            value[0] = op;
+            output.Write(value);
+        }
+
+        private void WriteChars(ReadOnlySpan<char> value)
+        {
+            Span<byte> length = stackalloc byte[4];
+            BinaryPrimitives.WriteInt32LittleEndian(length, value.Length);
+            output.Write(length);
+            output.Write(MemoryMarshal.AsBytes(value));
+        }
+
+        private void WriteName(byte op, QualifiedName name)
+        {
+            if (!_nameIds.TryGetValue(name, out int id))
+            {
+                id = Names.Count;
+                _nameIds.Add(name, id);
+                Names.Add(name);
+            }
+            Span<byte> record = stackalloc byte[5];
+            record[0] = op;
+            BinaryPrimitives.WriteInt32LittleEndian(record[1..], id);
+            output.Write(record);
+        }
+
+        public override void WriteStartDocument() => throw new NotSupportedException();
+        public override void WriteStartDocument(bool standalone) => throw new NotSupportedException();
+        public override void WriteEndDocument() => throw new NotSupportedException();
+        public override void WriteDocType(string name, string? pubid, string? sysid, string? subset) => throw new NotSupportedException();
+        public override void WriteCData(string? text) => throw new NotSupportedException();
+        public override void WriteComment(string? text) => throw new NotSupportedException();
+        public override void WriteProcessingInstruction(string name, string? text) => throw new NotSupportedException();
+        public override void WriteEntityRef(string name) => throw new NotSupportedException();
+        public override void WriteCharEntity(char ch) => throw new NotSupportedException();
+        public override void WriteSurrogateCharEntity(char lowChar, char highChar) => throw new NotSupportedException();
+        public override void WriteRaw(char[] buffer, int index, int count) => throw new NotSupportedException();
+        public override void WriteRaw(string data) => throw new NotSupportedException();
+        public override void WriteBase64(byte[] buffer, int index, int count) => throw new NotSupportedException();
+        public override string? LookupPrefix(string ns) => null;
+    }
+
+    private static int ReadInt(Stream stream)
+    {
+        Span<byte> bytes = stackalloc byte[4];
+        stream.ReadExactly(bytes);
+        return BinaryPrimitives.ReadInt32LittleEndian(bytes);
+    }
+
+    private static string ReadLongString(Stream stream)
+    {
+        int length = ReadInt(stream);
+        if (length <= 0) return string.Empty;
+        var chars = new char[length];
+        stream.ReadExactly(MemoryMarshal.AsBytes(chars.AsSpan()));
+        return new string(chars);
+    }
+
+    private sealed class StagingStream(string? spillDirectory) : Stream
+    {
+        private const int MemoryLimit = 64 * 1024;
+        private Stream _inner = new MemoryStream();
+        private bool _spillUnavailable;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => true;
+        public override bool CanWrite => true;
+        public override long Length => _inner.Length;
+        public override long Position
+        {
+            get => _inner.Position;
+            set => _inner.Position = value;
+        }
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            SpillIfNeeded(count);
+            _inner.Write(buffer, offset, count);
+        }
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            SpillIfNeeded(buffer.Length);
+            _inner.Write(buffer);
+        }
+
+        private void SpillIfNeeded(int count)
+        {
+            if (_spillUnavailable || _inner is not MemoryStream memory || memory.Length + count <= MemoryLimit)
+            {
+                return;
+            }
+
+            FileStream file;
+            try
+            {
+                string path = Path.Combine(spillDirectory ?? Path.GetTempPath(), "nwcio-clash-" + Guid.NewGuid().ToString("N") + ".tmp");
+                file = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 8192,
+                    FileOptions.SequentialScan | FileOptions.DeleteOnClose);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _spillUnavailable = true;
+                return;
+            }
+
+            try
+            {
+                memory.Position = 0;
+                memory.CopyTo(file);
+            }
+            catch
+            {
+                file.Dispose();
+                throw;
+            }
+            memory.Dispose();
+            _inner = file;
+        }
+
+        public override void Flush() => _inner.Flush();
+
+        public override int ReadByte() => _inner.ReadByte();
+
+        public override int Read(byte[] buffer, int offset, int count) => _inner.Read(buffer, offset, count);
+
+        public override int Read(Span<byte> buffer) => _inner.Read(buffer);
+
+        public override long Seek(long offset, SeekOrigin origin) => _inner.Seek(offset, origin);
+
+        public override void SetLength(long value) => _inner.SetLength(value);
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _inner.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+    }
+
+    // The XML stores only the operator, so a selection filter condition with an unrecognized test cannot be written
+    // as it matches.
+    private static void Validate(NwcClashTest test)
+    {
+        if (test.SelectionA.FilterCondition is { } a)
+        {
+            NwcSearchOperatorFormat.ThrowIfUnrecognized(a);
+        }
+        if (test.SelectionB.FilterCondition is { } b)
+        {
+            NwcSearchOperatorFormat.ThrowIfUnrecognized(b);
+        }
     }
 
     private static void WriteClashTest(XmlWriter xml, NwcClashTest test)
