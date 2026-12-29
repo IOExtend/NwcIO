@@ -874,6 +874,26 @@ public class HierarchyParserTests
     }
 
     [Fact]
+    public void Read_AnonymousGroupWithMultipleChildren_RequiresUsernameBeforeChildProperties()
+    {
+        var w = Begin(roots: [1]);
+        w.New(53);
+        w.Str(null).Null().Int(0).Int(0).Int(0).Int(2);
+        Leaf(w, 1, leaf => leaf.Null());
+        Leaf(w, 0, _ => { });
+        bool loaded = false;
+
+        var error = Assert.Throws<InvalidDataException>(() => HierarchyParser.Read(End(w), "Model", partitionProps: () =>
+        {
+            loaded = true;
+            return null;
+        }));
+
+        Assert.False(loaded);
+        Assert.EndsWith(": null pointer in class-53 node username", error.Message);
+    }
+
+    [Fact]
     public void Read_AnonymousGroupWithAttribute_StillRequiresUsername()
     {
         var w = Begin();

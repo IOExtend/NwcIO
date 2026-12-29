@@ -686,8 +686,11 @@ internal static class HierarchyParser
         private Node[] ReadNodes(ReadOnlySpan<int> allowedClasses, string slot, bool topLevel = false)
         {
             // A node pointer is never null, so it takes at least [1][id].
-            int count = _reader.ReadCount(8);
+            return ReadNodes(_reader.ReadCount(8), allowedClasses, slot, topLevel);
+        }
 
+        private Node[] ReadNodes(int count, ReadOnlySpan<int> allowedClasses, string slot, bool topLevel)
+        {
             // Grown as items are read: an array sized from the count could take the rest of the stream at every nesting level.
             var nodes = new List<Node>();
             var enclosing = _continuation;
@@ -768,15 +771,20 @@ internal static class HierarchyParser
                 }
             }
 
-            Node[] children = classId switch
+            Node[] children;
+            if (classId == 53)
             {
-                53 => ReadNodes(ChildClasses, "class-53 child"),
-                32 => ReadNodes(PartitionChildClasses, "class-32 child"),
-                _ => [],
-            };
-            if (anonymousWrapper && children.Length != 1)
+                int childCount = _reader.ReadCount(8);
+                if (anonymousWrapper && childCount != 1)
+                {
+                    throw _reader.Fail("null pointer in class-53 node username");
+                }
+
+                children = ReadNodes(childCount, ChildClasses, "class-53 child", topLevel: false);
+            }
+            else
             {
-                throw _reader.Fail("null pointer in class-53 node username");
+                children = classId == 32 ? ReadNodes(PartitionChildClasses, "class-32 child") : [];
             }
 
             if (classId == 32)
