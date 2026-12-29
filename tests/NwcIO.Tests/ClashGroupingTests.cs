@@ -234,6 +234,54 @@ public sealed class ClashGroupingTests
     }
 
     [Theory]
+    [InlineData("rule")]
+    [InlineData("filter")]
+    [InlineData("batch")]
+    public void NwcXmlClashSerializer_WriteDocument_PreservesTheCallersCharacterPolicy(string field)
+    {
+        const string invalid = "A\u0001Z";
+        const string replaced = "A?Z";
+        var test = new NwcClashTest("First");
+        if (field == "rule")
+            test.Rules.Add(new NwcClashRule("Rule", NwcClashRuleType.Custom, true) { PropertyValue = invalid });
+        else if (field == "filter")
+            test.SelectionA = NwcClashSelection.FromCondition("Filtered",
+                new NwcSearchCondition("Item", "Name", NwcSearchOperator.Equals, invalid));
+        string batchName = field == "batch" ? invalid : "BatchTest";
+
+        // A writer with character checking disabled keeps writing the character reference it always wrote.
+        using (var uncheckedStream = new MemoryStream())
+        {
+            using (var xml = XmlWriter.Create(uncheckedStream,
+                new XmlWriterSettings { CheckCharacters = false, CloseOutput = false }))
+            {
+                NwcXmlClashSerializer.WriteDocument(xml, [test], batchName);
+            }
+            Assert.Contains("&#x1;", Encoding.UTF8.GetString(uncheckedStream.ToArray()), StringComparison.Ordinal);
+        }
+
+        // A custom writer handles the invalid character itself.
+        using (var stream = new MemoryStream())
+        {
+            using (var inner = XmlWriter.Create(stream, new XmlWriterSettings { CloseOutput = false }))
+            using (var xml = new ReplacingXmlWriter(inner))
+            {
+                NwcXmlClashSerializer.WriteDocument(xml, [test], batchName);
+            }
+            stream.Position = 0;
+            var document = XDocument.Load(stream);
+            Assert.Equal(field == "batch" ? replaced : "BatchTest",
+                Assert.Single(document.Descendants("batchtest")).Attribute("name")?.Value);
+            stream.Position = 0;
+            var loaded = Assert.Single(NwcXmlClashSerializer.Read(stream));
+            if (field == "rule")
+                Assert.Equal(replaced, Assert.Single(loaded.Rules).PropertyValue);
+            else if (field == "filter")
+                Assert.Equal(replaced, loaded.SelectionA.FilterCondition!.Value);
+        }
+    }
+
+    [Theory]
     [InlineData("Write")]
     [InlineData("WriteDocument")]
     [InlineData("Save")]
@@ -421,6 +469,52 @@ public sealed class ClashGroupingTests
         Assert.Equal(500, loaded.Results.Count);
         Assert.Equal(test.Results[^1].ResultGuid, loaded.Results[^1].ResultGuid);
         Assert.Equal(test.Results[^1].Description, loaded.Results[^1].Description);
+    }
+
+    // A caller writer with its own policy: it reports no settings and replaces the illegal character itself.
+    private sealed class ReplacingXmlWriter(XmlWriter inner) : XmlWriter
+    {
+        private const char Replaced = '\u0001';
+
+        public override WriteState WriteState => inner.WriteState;
+        public override void Flush() => inner.Flush();
+        public override void WriteStartDocument() => inner.WriteStartDocument();
+        public override void WriteStartDocument(bool standalone) => inner.WriteStartDocument(standalone);
+        public override void WriteEndDocument() => inner.WriteEndDocument();
+        public override void WriteDocType(string name, string? pubid, string? sysid, string? subset) => inner.WriteDocType(name, pubid, sysid, subset);
+        public override void WriteStartElement(string? prefix, string localName, string? ns) => inner.WriteStartElement(prefix, localName, ns);
+        public override void WriteEndElement() => inner.WriteEndElement();
+        public override void WriteFullEndElement() => inner.WriteFullEndElement();
+        public override void WriteStartAttribute(string? prefix, string localName, string? ns) => inner.WriteStartAttribute(prefix, localName, ns);
+        public override void WriteEndAttribute() => inner.WriteEndAttribute();
+        public override void WriteCData(string? text) => inner.WriteCData(text);
+        public override void WriteComment(string? text) => inner.WriteComment(text);
+        public override void WriteProcessingInstruction(string name, string? text) => inner.WriteProcessingInstruction(name, text);
+        public override void WriteEntityRef(string name) => inner.WriteEntityRef(name);
+        public override void WriteCharEntity(char ch) => inner.WriteCharEntity(ch);
+        public override void WriteSurrogateCharEntity(char lowChar, char highChar) => inner.WriteSurrogateCharEntity(lowChar, highChar);
+        public override void WriteWhitespace(string? ws) => inner.WriteWhitespace(ws);
+        public override void WriteString(string? text) => inner.WriteString(text?.Replace(Replaced, '?'));
+        public override void WriteRaw(string data) => inner.WriteRaw(data);
+        public override void WriteRaw(char[] buffer, int index, int count) => inner.WriteRaw(buffer, index, count);
+        public override void WriteBase64(byte[] buffer, int index, int count) => inner.WriteBase64(buffer, index, count);
+        public override string? LookupPrefix(string ns) => inner.LookupPrefix(ns);
+
+        public override void WriteChars(char[] buffer, int index, int count)
+        {
+            int hit = Array.IndexOf(buffer, Replaced, index, index + count);
+            if (hit < 0)
+            {
+                inner.WriteChars(buffer, index, count);
+                return;
+            }
+            char[] copy = buffer.AsSpan(index, count).ToArray();
+            for (int i = 0; i < copy.Length; i++)
+            {
+                if (copy[i] == Replaced) copy[i] = '?';
+            }
+            inner.WriteChars(copy, 0, copy.Length);
+        }
     }
 
     private sealed class ChangingCollection(NwcClashTest[] first, NwcClashTest[] later) : ICollection<NwcClashTest>
