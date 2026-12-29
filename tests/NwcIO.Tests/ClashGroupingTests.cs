@@ -477,6 +477,7 @@ public sealed class ClashGroupingTests
         private const char Replaced = '\u0001';
 
         public override WriteState WriteState => inner.WriteState;
+        public override XmlWriterSettings? Settings => inner.Settings;
         public override void Flush() => inner.Flush();
         public override void WriteStartDocument() => inner.WriteStartDocument();
         public override void WriteStartDocument(bool standalone) => inner.WriteStartDocument(standalone);

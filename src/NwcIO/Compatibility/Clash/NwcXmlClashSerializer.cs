@@ -70,10 +70,11 @@ public static class NwcXmlClashSerializer
     {
         ArgumentNullException.ThrowIfNull(xml);
         ArgumentNullException.ThrowIfNull(tests);
-        // A writer with its own character policy decides how values are written; only a checking writer gets the
-        // strict preflight.
+        // Only a standard writer whose settings check characters gets the strict preflight. A custom writer may
+        // replace invalid characters itself even when it reports its inner writer's settings.
         var settings = xml.Settings;
-        bool verifyText = settings is not null && settings.CheckCharacters;
+        bool verifyText = settings is not null && settings.CheckCharacters &&
+            xml.GetType().Assembly == typeof(XmlWriter).Assembly;
         using var prepared = Prepare(tests, batchName, verifyText);
         WriteDocument(xml, prepared, batchName);
     }
