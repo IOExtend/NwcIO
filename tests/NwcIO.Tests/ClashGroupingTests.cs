@@ -228,6 +228,38 @@ public sealed class ClashGroupingTests
         }
     }
 
+    [Theory]
+    [InlineData('A')]
+    [InlineData(' ')]
+    public void NwcXmlClashSerializer_LargeFilterReplayHasBoundedAllocations(char fill)
+    {
+        var small = MakeTests(1 << 20);
+        var large = MakeTests(4 << 20);
+        NwcXmlClashSerializer.Write(Stream.Null, small);
+        NwcXmlClashSerializer.Write(Stream.Null, large);
+
+        long smallBytes = Measure(small);
+        long largeBytes = Measure(large);
+        Assert.True(largeBytes < 768 * 1024 && largeBytes <= smallBytes + 128 * 1024,
+            $"Allocated {smallBytes} bytes for 1 Mi characters and {largeBytes} bytes for 4 Mi characters.");
+
+        NwcClashTest[] MakeTests(int length) =>
+        [
+            new NwcClashTest("Filtered")
+            {
+                SelectionA = NwcClashSelection.FromCondition("Filtered",
+                    new NwcSearchCondition("Item", "Name", NwcSearchOperator.Equals, new string(fill, length))),
+            },
+        ];
+
+        static long Measure(NwcClashTest[] tests)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            NwcXmlClashSerializer.Write(Stream.Null, tests);
+            return GC.GetAllocatedBytesForCurrentThread() - before;
+        }
+    }
+
     [Fact]
     public void NwcXmlClashSerializer_RoundTripsAReportLargerThanTheStagingBuffer()
     {

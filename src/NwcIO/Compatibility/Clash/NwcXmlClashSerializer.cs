@@ -143,6 +143,7 @@ public static class NwcXmlClashSerializer
             {
                 return;
             }
+            char[]? textBuffer = null;
             while (reader.Read() && reader.Depth > 0)
             {
                 // Replay only the node kinds produced by the staging writer. WriteNode chunks text, which can
@@ -158,7 +159,7 @@ public static class NwcXmlClashSerializer
                         xml.WriteFullEndElement();
                         break;
                     case XmlNodeType.Text:
-                        xml.WriteString(reader.Value);
+                        WriteText(reader, xml, textBuffer ??= new char[1025]);
                         break;
                     case XmlNodeType.Whitespace:
                     case XmlNodeType.SignificantWhitespace:
@@ -166,6 +167,21 @@ public static class NwcXmlClashSerializer
                         break;
                 }
             }
+        }
+
+        private static void WriteText(XmlReader reader, XmlWriter xml, char[] buffer)
+        {
+            int carry = 0;
+            int read;
+            while ((read = reader.ReadValueChunk(buffer, carry, buffer.Length - 1)) > 0)
+            {
+                int count = carry + read;
+                // A normalizing writer must see both characters of a CRLF in one call.
+                carry = buffer[count - 1] == '\r' ? 1 : 0;
+                if (count > carry) xml.WriteChars(buffer, 0, count - carry);
+                if (carry != 0) buffer[0] = '\r';
+            }
+            if (carry != 0) xml.WriteChars(buffer, 0, carry);
         }
 
         public void Dispose() => staging.Dispose();
