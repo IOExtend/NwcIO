@@ -173,10 +173,11 @@ public static class NwcXmlClashSerializer
                 stream.ReadExactly(MemoryMarshal.AsBytes(buffer.AsSpan(carry, take)));
                 remaining -= take;
                 int count = carry + take;
-                // A normalizing writer must see both characters of a CRLF in one call.
-                carry = buffer[count - 1] == '\r' ? 1 : 0;
+                // Keep CRLF and UTF-16 surrogate pairs in a single write.
+                char last = buffer[count - 1];
+                carry = last == '\r' || char.IsHighSurrogate(last) ? 1 : 0;
                 if (count > carry) xml.WriteChars(buffer, 0, count - carry);
-                if (carry != 0) buffer[0] = '\r';
+                if (carry != 0) buffer[0] = last;
             }
             if (carry != 0) xml.WriteChars(buffer, 0, carry);
         }
