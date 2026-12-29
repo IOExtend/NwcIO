@@ -221,7 +221,7 @@ region before testing for intersection. Proximity grouping finds nearby clashes 
 | `NwcTimeLinerLinker` | Rule-based automated linking of schedule tasks to geometry. Frozen: bug fixes only. |
 | `NwcSelectionSet`, `NwcSearchSet`, `NwcSelectionSetFolder`, `NwcSetItem` | Manual selection sets, dynamic query search sets, and set folders. Frozen: bug fixes only. |
 | `NwcSearchCondition` & `NwcSearchOperator` | Search criteria over node built-ins and property records (equals, contains, wildcard, comparisons). A condition read with a `test` NwcIO does not know keeps it in `UnrecognizedTest` and matches no node. Set XML, including sets embedded in an XML federation manifest, retains the test and preserves the value subtree, its whitespace and its namespace bindings when the value and its type have not been edited. `NwcDocument.Open` reports an unrecognized test as `selection-set-condition-unrecognized`. |
-| `NwcXmlSetSerializer` | Navisworks selection-set XML exchange. Frozen: bug fixes only. |
+| `NwcXmlSetSerializer` | Navisworks selection-set XML exchange. The reader accepts internal XML entities within an expansion limit and does not resolve external entities. The writer preserves whitespace-only search operands, including ones inherited from `xml:space` in a federation manifest. Frozen: bug fixes only. |
 | `NwcQuickProperties` | Curated quick-properties view over property records. |
 | `NwcAppearanceProfiler`, `NwcAppearanceRule`, `NwcXmlAppearanceProfilerSerializer` | Rule-based colouring by search conditions and its XML exchange format. Writes throw `NotSupportedException` before writing output for a rule condition whose test is unrecognized, since the format stores only the operator. Frozen: bug fixes only. |
 

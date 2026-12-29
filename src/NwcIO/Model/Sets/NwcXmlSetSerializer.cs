@@ -296,8 +296,12 @@ public static class NwcXmlSetSerializer
                 }
                 else if (c.UnrecognizedTest is null || c.HasValueElement || c.Value.Length > 0)
                 {
-                    condElem.Add(new XElement("value",
-                        new XElement("data", new XAttribute("type", string.IsNullOrEmpty(c.ValueType) ? "wstring" : c.ValueType), c.Value)));
+                    var data = new XElement("data", new XAttribute("type", string.IsNullOrEmpty(c.ValueType) ? "wstring" : c.ValueType), c.Value);
+                    // An interpreted operand consisting of XML whitespace may have inherited xml:space from a
+                    // scope the writer does not reproduce (for example, the manifest root).
+                    if (c.UnrecognizedTest is null && c.Value.Length != 0 && c.Value.AsSpan().IndexOfAnyExcept(" \t\r\n") < 0)
+                        data.Add(new XAttribute(XmlSpace, "preserve"));
+                    condElem.Add(new XElement("value", data));
                 }
 
                 conditions.Add(condElem);

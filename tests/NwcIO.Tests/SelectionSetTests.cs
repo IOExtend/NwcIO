@@ -1187,6 +1187,37 @@ public class SelectionSetTests
     }
 
     [Fact]
+    public void WriteManifest_KeepsMatchingForWhitespaceInheritedByKnownConditions()
+    {
+        const string xml = """
+            <NavisworksFederation xml:space="preserve"><Sets><exchange><selectionsets>
+            <selectionset name="S"><findspec><conditions>
+            <condition test="contains"><value><data type="wstring"> </data></value></condition>
+            <condition test="contains"><value><data xml:space="default" type="wstring"> </data></value></condition>
+            <condition test="SpaceTest"><value><data type="wstring"> </data></value></condition>
+            </conditions></findspec></selectionset></selectionsets></exchange></Sets></NavisworksFederation>
+            """;
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(xml));
+        var manifest = Model.Clash.NwcNwfManifest.Read(input);
+        AssertMatching(manifest);
+
+        using var written = new MemoryStream();
+        manifest.Write(written);
+        written.Position = 0;
+        AssertMatching(Model.Clash.NwcNwfManifest.Read(written));
+
+        static void AssertMatching(Model.Clash.NwcNwfManifest manifest)
+        {
+            var conditions = Assert.IsType<NwcSearchSet>(Assert.Single(manifest.Sets)).Conditions;
+            Assert.Equal([" ", string.Empty, " "], conditions.Select(c => c.Value));
+            var wall = new NwcNode { Id = 1, Name = "Wall", Class = "LcOaNode" };
+            Assert.False(conditions[0].Evaluate(wall));
+            Assert.True(conditions[1].Evaluate(wall));
+            Assert.False(conditions[2].Evaluate(wall));
+        }
+    }
+
+    [Fact]
     public void ReadManifest_KeepsCarriageReturnInEmbeddedSetValue()
     {
         const string xml = """
