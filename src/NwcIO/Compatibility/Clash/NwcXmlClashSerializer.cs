@@ -70,12 +70,9 @@ public static class NwcXmlClashSerializer
     {
         ArgumentNullException.ThrowIfNull(xml);
         ArgumentNullException.ThrowIfNull(tests);
-        // Only a standard writer whose settings check characters gets the strict preflight. A custom writer may
-        // replace invalid characters itself even when it reports its inner writer's settings.
-        var settings = xml.Settings;
-        bool verifyText = settings is not null && settings.CheckCharacters &&
-            xml.GetType().Assembly == typeof(XmlWriter).Assembly;
-        using var prepared = Prepare(tests, batchName, verifyText);
+        // No strict preflight here: a framework writer can wrap a custom one that replaces invalid characters,
+        // and neither its type nor its settings tell. The caller's writer applies its own policy.
+        using var prepared = Prepare(tests, batchName, verifyText: false);
         WriteDocument(xml, prepared, batchName);
     }
 

@@ -203,16 +203,11 @@ public sealed class ClashGroupingTests
         Assert.Equal(3, stream.Position);
         Assert.Equal(original, stream.ToArray());
 
-        using var direct = new MemoryStream();
-        direct.Write(original);
-        direct.Position = 3;
-        using (var xml = XmlWriter.Create(direct, new XmlWriterSettings { CloseOutput = false }))
+        // A caller writer is not preflighted; a standard checking one still rejects the text itself.
+        using (var xml = XmlWriter.Create(Stream.Null))
         {
             Assert.Throws<ArgumentException>(() => NwcXmlClashSerializer.WriteDocument(xml, tests, batchName));
-            Assert.Equal(WriteState.Start, xml.WriteState);
         }
-        Assert.Equal(3, direct.Position);
-        Assert.Equal(original, direct.ToArray());
 
         string folder = Path.Join(Path.GetTempPath(), "nwcio-clash-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
@@ -260,13 +255,25 @@ public sealed class ClashGroupingTests
             Assert.Contains("&#x1;", Encoding.UTF8.GetString(uncheckedStream.ToArray()), StringComparison.Ordinal);
         }
 
-        // A custom writer handles the invalid character itself.
-        using (var stream = new MemoryStream())
+        // A custom writer handles the invalid character itself, also behind a framework writer that adds newline
+        // handling or document conformance on top of it.
+        (XmlWriterSettings Inner, XmlWriterSettings? Wrapper)[] writers =
+        [
+            (new() { CloseOutput = false }, null),
+            (new() { CloseOutput = false, NewLineHandling = NewLineHandling.None },
+                new() { NewLineHandling = NewLineHandling.Replace }),
+            (new() { CloseOutput = false, ConformanceLevel = ConformanceLevel.Auto },
+                new() { ConformanceLevel = ConformanceLevel.Document }),
+        ];
+        foreach (var (innerSettings, wrapperSettings) in writers)
         {
-            using (var inner = XmlWriter.Create(stream, new XmlWriterSettings { CloseOutput = false }))
-            using (var xml = new ReplacingXmlWriter(inner))
+            using var stream = new MemoryStream();
+            using (var inner = XmlWriter.Create(stream, innerSettings))
+            using (var custom = new ReplacingXmlWriter(inner))
+            using (var wrapper = wrapperSettings is null ? null : XmlWriter.Create(custom, wrapperSettings))
             {
-                NwcXmlClashSerializer.WriteDocument(xml, [test], batchName);
+                Assert.NotSame(custom, wrapper);
+                NwcXmlClashSerializer.WriteDocument(wrapper ?? custom, [test], batchName);
             }
             stream.Position = 0;
             var document = XDocument.Load(stream);
@@ -471,7 +478,8 @@ public sealed class ClashGroupingTests
         Assert.Equal(test.Results[^1].Description, loaded.Results[^1].Description);
     }
 
-    // A caller writer with its own policy: it reports no settings and replaces the illegal character itself.
+    // A caller writer with its own policy: it reports its inner writer's settings but replaces the illegal
+    // character itself.
     private sealed class ReplacingXmlWriter(XmlWriter inner) : XmlWriter
     {
         private const char Replaced = '\u0001';
