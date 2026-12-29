@@ -1217,6 +1217,41 @@ public class SelectionSetTests
         }
     }
 
+    [Theory]
+    [InlineData(" ", "Code", "Wall", false)]
+    [InlineData("", "Code", "Wall", true)]
+    [InlineData("Details", "Code", "Wall", true)]
+    [InlineData("Details", " ", "Door", true)]
+    [InlineData("Details", "", "Door", false)]
+    public void WriteManifest_KeepsMatchingForWhitespaceInConditionNames(string category, string property, string value, bool expectedMatch)
+    {
+        string xml = $"""
+            <NavisworksFederation xml:space="preserve"><Sets><exchange><selectionsets>
+            <selectionset name="S"><findspec><conditions><condition test="equals">
+            <category><name>{category}</name></category><property><name>{property}</name></property>
+            <value><data type="wstring">{value}</data></value>
+            </condition></conditions></findspec></selectionset></selectionsets></exchange></Sets></NavisworksFederation>
+            """;
+        var node = new NwcNode { Id = 1, Name = "Wall", Class = "LcOaNode" };
+        node.Properties.Add(new NwcPropertyRecord { FirstInt = 1, Tag = 52, Class = "Details", Name = "Code", Value = "Wall" });
+        node.Properties.Add(new NwcPropertyRecord { FirstInt = 2, Tag = 52, Class = "Details", Name = " ", Value = "Door" });
+
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(xml));
+        var manifest = Model.Clash.NwcNwfManifest.Read(input);
+        AssertMatching(manifest);
+
+        using var written = new MemoryStream();
+        manifest.Write(written);
+        written.Position = 0;
+        AssertMatching(Model.Clash.NwcNwfManifest.Read(written));
+
+        void AssertMatching(Model.Clash.NwcNwfManifest source)
+        {
+            var condition = Assert.Single(Assert.IsType<NwcSearchSet>(Assert.Single(source.Sets)).Conditions);
+            Assert.Equal(expectedMatch, condition.Evaluate(node));
+        }
+    }
+
     [Fact]
     public void ReadManifest_KeepsCarriageReturnInEmbeddedSetValue()
     {
