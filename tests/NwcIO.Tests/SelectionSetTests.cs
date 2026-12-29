@@ -1198,6 +1198,44 @@ public class SelectionSetTests
         Assert.Equal(expected, ReadSearchSet(written, embedded).Conditions.Select(c => c.Value));
     }
 
+    [Theory]
+    [InlineData(4095, false, false, false)]
+    [InlineData(4096, false, false, true)]
+    [InlineData(4096, false, true, true)]
+    [InlineData(4095, true, false, true)]
+    [InlineData(4096, true, false, true)]
+    public void SearchSetXml_InterpretedValueKeepsTheReaderWhitespaceClassification(int length, bool preserve, bool embedded, bool retained)
+    {
+        string spaces = new string(' ', length);
+        string spaceAttribute = preserve ? " xml:space=\"preserve\"" : string.Empty;
+        string exchange = $"<exchange><selectionsets><selectionset name=\"S\"><findspec mode=\"all\"><conditions>" +
+            $"<condition test=\"contains\"><category><name>Item</name></category><property><name>Name</name></property>" +
+            $"<value><data type=\"wstring\"{spaceAttribute}>{spaces}</data></value></condition></conditions></findspec></selectionset></selectionsets></exchange>";
+        string xml = embedded ? $"<NavisworksFederation><Sets>{exchange}</Sets></NavisworksFederation>" : exchange;
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(xml));
+        IReadOnlyList<NwcSetItem> items = embedded ? Model.Clash.NwcNwfManifest.Read(input).Sets : NwcXmlSetSerializer.Read(input);
+        var condition = Assert.Single(Assert.IsType<NwcSearchSet>(Assert.Single(items)).Conditions);
+        Assert.Equal(NwcSearchOperator.Contains, condition.Operator);
+        Assert.Equal(retained ? spaces : string.Empty, condition.Value);
+        Assert.Equal(!retained, condition.Evaluate(new NwcNode { Id = 1, Name = "Wall", Class = "LcOaNode" }));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UnrecognizedValueXml_RetainsLongWhitespaceOperand(bool embedded)
+    {
+        string spaces = new string(' ', 4096);
+        string exchange = "<exchange><selectionsets><selectionset><findspec><conditions>" +
+            "<condition test=\"FutureTest\"><value><data type=\"wstring\">" + spaces + "</data></value></condition>" +
+            "</conditions></findspec></selectionset></selectionsets></exchange>";
+        using var written = RoundTripSetXml(exchange, embedded);
+        written.Position = 0;
+        var condition = Assert.Single(ReadSearchSet(written, embedded).Conditions);
+        Assert.Equal("FutureTest", condition.UnrecognizedTest);
+        Assert.Equal(spaces, condition.Value);
+    }
+
     private static MemoryStream RoundTripSetXml(string exchange, bool embedded)
     {
         string xml = embedded ? $"<NavisworksFederation><Sets>{exchange}</Sets></NavisworksFederation>" : exchange;

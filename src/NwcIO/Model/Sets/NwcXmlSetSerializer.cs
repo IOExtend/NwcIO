@@ -14,6 +14,11 @@ public static class NwcXmlSetSerializer
 {
     private const string SchemaLocation = "http://download.autodesk.com/us/navisworks/schemas/nw-exchange-12.0.xsd";
     private static readonly XName XmlSpace = XNamespace.Xml + "space";
+    private static readonly XmlReaderSettings LoadSettings = new()
+    {
+        DtdProcessing = DtdProcessing.Prohibit,
+        IgnoreWhitespace = false,
+    };
 
     /// <summary>
     /// Serializes a collection of selection set items (including folders and search sets) to a Navisworks XML file.
@@ -126,8 +131,76 @@ public static class NwcXmlSetSerializer
     public static IReadOnlyList<NwcSetItem> Read(Stream stream)
     {
         ArgumentNullException.ThrowIfNull(stream);
-        return ReadExchange(XDocument.Load(stream, LoadOptions.PreserveWhitespace).Root);
+        return ReadExchange(LoadPreservingWhitespace(stream).Root);
     }
+
+    // Loads the document with every whitespace node kept, marking the ones the reader classified as formatting
+    // whitespace so interpreted fields can ignore them as the default reader would. LINQ to XML's own loader has no
+    // PreserveWhitespace option that keeps that classification, and the reader can classify even an all-whitespace
+    // string as text when it crosses its buffer, so the characters alone cannot recover it.
+    internal static XDocument LoadPreservingWhitespace(Stream stream)
+    {
+        using var reader = XmlReader.Create(stream, LoadSettings);
+        var document = new XDocument();
+        XContainer current = document;
+        var open = new Stack<XElement>();
+        while (reader.Read())
+        {
+            switch (reader.NodeType)
+            {
+                case XmlNodeType.Element:
+                    {
+                        var element = new XElement(XNamespace.Get(reader.NamespaceURI) + reader.LocalName);
+                        if (reader.HasAttributes)
+                        {
+                            reader.MoveToFirstAttribute();
+                            do
+                            {
+                                XName name;
+                                if (reader.Prefix == "xmlns")
+                                    name = XNamespace.Xmlns + reader.LocalName;
+                                else if (reader.Prefix.Length == 0 && reader.LocalName == "xmlns")
+                                    name = "xmlns";
+                                else
+                                    name = XNamespace.Get(reader.NamespaceURI) + reader.LocalName;
+                                element.Add(new XAttribute(name, reader.Value));
+                            } while (reader.MoveToNextAttribute());
+                            reader.MoveToElement();
+                        }
+                        current.Add(element);
+                        if (!reader.IsEmptyElement)
+                        {
+                            open.Push(element);
+                            current = element;
+                        }
+                        break;
+                    }
+                case XmlNodeType.EndElement:
+                    open.Pop();
+                    current = open.Count > 0 ? open.Peek() : document;
+                    break;
+                case XmlNodeType.Text:
+                case XmlNodeType.SignificantWhitespace:
+                    current.Add(new XText(reader.Value));
+                    break;
+                case XmlNodeType.Whitespace:
+                    current.Add(new FormattingWhitespaceText(reader.Value));
+                    break;
+                case XmlNodeType.CDATA:
+                    current.Add(new XCData(reader.Value));
+                    break;
+                case XmlNodeType.Comment:
+                    current.Add(new XComment(reader.Value));
+                    break;
+                case XmlNodeType.ProcessingInstruction:
+                    current.Add(new XProcessingInstruction(reader.Name, reader.Value));
+                    break;
+            }
+        }
+        return document;
+    }
+
+    private sealed class FormattingWhitespaceText(string value) : XText(value);
 
     internal static IReadOnlyList<NwcSetItem> ReadExchange(XElement? exchange)
     {
@@ -290,7 +363,8 @@ public static class NwcXmlSetSerializer
     }
 
     // PreserveWhitespace is needed for opaque values. For interpreted fields, keep the former
-    // XML reader behavior: drop formatting whitespace unless xml:space is in effect.
+    // XML reader behavior: drop the nodes the reader classified as formatting whitespace, without
+    // inferring that classification from the characters.
     private static string InterpretedText(XElement element)
     {
         if (element.FirstNode is XText only && only.NextNode is null)
@@ -308,15 +382,7 @@ public static class NwcXmlSetSerializer
         }
         return text.ToString();
 
-        static bool IsInterpreted(XText part)
-        {
-            if (part is XCData || part.Value.AsSpan().IndexOfAnyExcept(" \t\r\n") >= 0) return true;
-            for (var parent = part.Parent; parent is not null; parent = parent.Parent)
-            {
-                if (parent.Attribute(XmlSpace) is { } space) return space.Value == "preserve";
-            }
-            return false;
-        }
+        static bool IsInterpreted(XText part) => part is not FormattingWhitespaceText;
     }
 
     // The trees that hold folders are walked recursively later; past this depth a file is rejected instead of

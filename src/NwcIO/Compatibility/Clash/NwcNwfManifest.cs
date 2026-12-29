@@ -189,7 +189,7 @@ public sealed class NwcNwfManifest
     public static NwcNwfManifest Read(Stream stream)
     {
         ArgumentNullException.ThrowIfNull(stream);
-        var doc = XDocument.Load(stream, LoadOptions.PreserveWhitespace);
+        var doc = NwcXmlSetSerializer.LoadPreservingWhitespace(stream);
         var root = doc.Root ?? throw new InvalidDataException("Invalid XML manifest: root element missing.");
 
         var manifest = new NwcNwfManifest((string?)root.Attribute("project") ?? "Navisworks Coordination Project");
