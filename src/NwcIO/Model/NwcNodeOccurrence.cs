@@ -65,7 +65,7 @@ public readonly ref struct NwcNodeOccurrence
     public string? IfcGlobalId { get; }
 
     /// <inheritdoc cref="NwcNode.SourceIfcGlobalId"/>
-    public string? SourceIfcGlobalId => _tabs is null ? null : HierarchyParser.FindSourceIfcGlobalId(_tabs);
+    public string? SourceIfcGlobalId => _tabs is null ? null : Stored.SourceIfcGlobalIdOf(_tabs);
 
     /// <inheritdoc cref="NwcNode.Transform"/>
     public NwcTransform? Transform => Stored.Transform;

@@ -345,8 +345,9 @@ internal static class HierarchyParser
     internal static string?[] ReadLeafMaterials(byte[] data, int guidCount, Func<IReadOnlyList<byte[]>?> partitionProps,
         int maxExpandedPropertyReferences, SharedNodeTable? sharedNodes, CancellationToken cancellationToken)
     {
+        // No occurrence replays the tabs here, so the checked tabs keep no stream positions.
         var (top, total) = ReadStored(data, guidCount, partitionProps, maxExpandedPropertyReferences, sharedNodes,
-            materializeProperties: false);
+            materializeProperties: false, keepStoredTabs: false);
         var leaves = new string?[total];
         int id = 0;
         Visit(top, "");
@@ -369,7 +370,7 @@ internal static class HierarchyParser
     }
 
     private static (Node[] Top, long Total) ReadStored(byte[] data, int guidCount, Func<IReadOnlyList<byte[]>?>? partitionProps,
-        int maxExpandedPropertyReferences, SharedNodeTable? sharedNodes, bool materializeProperties = true)
+        int maxExpandedPropertyReferences, SharedNodeTable? sharedNodes, bool materializeProperties = true, bool keepStoredTabs = true)
     {
         bool withoutPropertyCounts = false;
         if (data.Length >= 4 * sizeof(int)
@@ -386,7 +387,7 @@ internal static class HierarchyParser
         }
 
         return new Parser(CreateReader(data, Segment, materializeProperties), guidCount, partitionProps ?? (() => null),
-            maxExpandedPropertyReferences, sharedNodes, materializeProperties).ReadStream(withoutPropertyCounts);
+            maxExpandedPropertyReferences, sharedNodes, materializeProperties, keepStoredTabs).ReadStream(withoutPropertyCounts);
     }
 
     // Without properties, names and tabs keep only their positions until something refers back to them.
@@ -650,6 +651,21 @@ internal static class HierarchyParser
 
         // A slot refers back to this node; Walk passes it on to the nodes below.
         public bool IsRepeated { get; set; }
+
+        private bool _sourceIfcGlobalIdKnown;
+        private string? _sourceIfcGlobalId;
+
+        // The tabs of a stored node are the same for every occurrence, so the source id is found once, a null result included.
+        public string? SourceIfcGlobalIdOf(List<NwcPropertyTab> tabs)
+        {
+            if (!_sourceIfcGlobalIdKnown)
+            {
+                _sourceIfcGlobalId = FindSourceIfcGlobalId(tabs);
+                _sourceIfcGlobalIdKnown = true;
+            }
+
+            return _sourceIfcGlobalId;
+        }
     }
 
     // A class-52 object: display name and internal name.
@@ -672,6 +688,9 @@ internal static class HierarchyParser
         private readonly SharedNodeTable? _sharedNodes;
         private bool _materializeProperties;
 
+        // False when no occurrence will replay the checked tabs, so their stream positions are not kept.
+        private readonly bool _keepStoredTabs;
+
         // Null in a parser of one LcOaPartitionProps stream, which holds roots and no nodes.
         private readonly Func<IReadOnlyList<byte[]>?>? _partitionProps;
         private readonly Func<int, object> _readBody;
@@ -683,13 +702,14 @@ internal static class HierarchyParser
 
         public Parser(LcObjectReader reader, int guidCount, Func<IReadOnlyList<byte[]>?>? partitionProps,
             int maxExpandedPropertyReferences = DefaultMaxExpandedPropertyReferences, SharedNodeTable? sharedNodes = null,
-            bool materializeProperties = true)
+            bool materializeProperties = true, bool keepStoredTabs = true)
         {
             _reader = reader;
             _guidCount = guidCount;
             _maxExpandedPropertyReferences = maxExpandedPropertyReferences;
             _sharedNodes = sharedNodes;
             _materializeProperties = materializeProperties;
+            _keepStoredTabs = keepStoredTabs;
             _partitionProps = partitionProps;
             _readBody = ReadBody;
         }
@@ -827,7 +847,11 @@ internal static class HierarchyParser
                 switch (_reader.ReadPointer(AttributeClasses, _readBody) ?? _roots!.Take())
                 {
                     case CheckedTab { Tab: var stored, Records: var count }:
-                        (storedTabs ??= []).Add(stored);
+                        if (_keepStoredTabs)
+                        {
+                            (storedTabs ??= []).Add(stored);
+                        }
+
                         ownProperties = checked(ownProperties + count + 1);
                         break;
                     case NwcPropertyTab tab:
