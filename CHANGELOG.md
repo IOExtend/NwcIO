@@ -8,6 +8,10 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 
 - `NwcReaderOptions.OnNodeOccurrence` streams the expanded scene tree of a DbCache model in preorder, with node ids, element identity and property tabs, instead of building `NwcDocument.RootNode`. It runs after the placement callbacks and uses the same leaf ids. Stored meshes need the tree, so set a placement callback too or turn `ReadMeshes` off (#399).
 
+### Fixed
+
+- Read anonymous single-child NWC/NWD hierarchy groups whose name and username are omitted, preserving their position and child geometry. Other missing required usernames remain invalid.
+
 ## [0.23.0] - 2026-12-29
 
 ### Added
@@ -28,6 +32,7 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 
 ### Fixed
 
+- Clash report XML `Save` and `Write` reject illegal XML characters in test values and the batch name before creating or replacing the output or writing to a caller-provided stream; `WriteDocument` leaves them to the caller's `XmlWriter`, which keeps its own character policy.
 - A search set condition whose `test` NwcIO does not know no longer makes `NwcDocument.Open` and `NwcXmlSetSerializer.Read` throw `FormatException`, which `Open` does not document. Navisworks offers conditions NwcIO has no operator for, such as Defined and Undefined, so one such set made the whole file fail to open. The condition is kept with its `test` in the new `NwcSearchCondition.UnrecognizedTest`, matches no node, and is written back with the same `test` (and without a value when it had none); setting `Operator` replaces it. `Open` reports it as a `selection-set-condition-unrecognized` warning naming the set and the test, so a strict open still opens the file. The appearance profiler and clash report XML writers reject such a condition with `NotSupportedException` before writing output, because those formats store only the operator and the condition would then match nodes it did not match in memory.
 - BCF archives give `DetailedVersion` in `bcf.version` as a child element, as the BCF 2.1 `version.xsd` declares it, instead of as an attribute the schema does not allow. The tests now validate `bcf.version` too.
 - Type an exported IFC4 stair with `IFCSTAIRTYPE` instead of `IFCSTAIRFLIGHTTYPE`, which types a stair flight; IFC4 requires an `IfcStair` to be typed by an `IfcStairType`, and IfcOpenShell's validator rejected the file for it. IFC2x3 has no stair type, so a stair there gets a building element proxy type, as roofs and footings do.

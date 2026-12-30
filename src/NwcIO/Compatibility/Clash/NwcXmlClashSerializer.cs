@@ -41,7 +41,7 @@ public static class NwcXmlClashSerializer
         string fullPath = Path.GetFullPath(path);
         string? dir = Path.GetDirectoryName(fullPath);
         // If the destination directory is new, don't create it until validation succeeds.
-        using var prepared = Prepare(tests, Directory.Exists(dir) ? dir : null);
+        using var prepared = Prepare(tests, batchName, verifyText: true, Directory.Exists(dir) ? dir : null);
 
         if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
         {
@@ -59,7 +59,7 @@ public static class NwcXmlClashSerializer
     {
         ArgumentNullException.ThrowIfNull(stream);
         ArgumentNullException.ThrowIfNull(tests);
-        using var prepared = Prepare(tests);
+        using var prepared = Prepare(tests, batchName, verifyText: true);
         WriteDocument(stream, prepared, batchName);
     }
 
@@ -70,7 +70,9 @@ public static class NwcXmlClashSerializer
     {
         ArgumentNullException.ThrowIfNull(xml);
         ArgumentNullException.ThrowIfNull(tests);
-        using var prepared = Prepare(tests);
+        // No strict preflight here: a framework writer can wrap a custom one that replaces invalid characters,
+        // and neither its type nor its settings tell. The caller's writer applies its own policy.
+        using var prepared = Prepare(tests, batchName, verifyText: false);
         WriteDocument(xml, prepared, batchName);
     }
 
@@ -102,12 +104,13 @@ public static class NwcXmlClashSerializer
     // Checks every test before any output. The tests are enumerated once and each is serialized before the next one is
     // asked for, because a lazy source can yield one object again after changing it. Large reports spill to disk
     // when a spill file can be opened; otherwise the serialized tests stay in memory.
-    private static PreparedTests Prepare(IEnumerable<NwcClashTest> tests, string? spillDirectory = null)
+    private static PreparedTests Prepare(IEnumerable<NwcClashTest> tests, string batchName, bool verifyText, string? spillDirectory = null)
     {
+        if (verifyText) VerifyText(batchName);
         var staging = new StagingStream(spillDirectory);
         try
         {
-            using var writer = new RecordingXmlWriter(staging);
+            using var writer = new RecordingXmlWriter(staging, verifyText);
             foreach (var test in tests)
             {
                 Validate(test);
@@ -121,6 +124,20 @@ public static class NwcXmlClashSerializer
         {
             staging.Dispose();
             throw;
+        }
+    }
+
+    private static void VerifyText(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return;
+        try
+        {
+            XmlConvert.VerifyXmlChars(text);
+        }
+        catch (XmlException error)
+        {
+            // Match the argument error raised by the UTF-8 writer, but before touching the destination.
+            throw new ArgumentException(error.Message, error);
         }
     }
 
@@ -190,7 +207,7 @@ public static class NwcXmlClashSerializer
     // Records the writer calls a test is serialized with, so validation can finish before the caller's stream or
     // writer is touched. Replaying the calls directly keeps the caller's writer settings and lets a large text or
     // attribute value stream through in bounded chunks instead of making an XML reader buffer a whole start tag.
-    private sealed class RecordingXmlWriter(StagingStream output) : XmlWriter
+    private sealed class RecordingXmlWriter(StagingStream output, bool verifyText) : XmlWriter
     {
         // Only the fixed names from WriteClashTest and its helpers go into the table, not values.
         private readonly Dictionary<QualifiedName, int> _nameIds = new();
@@ -222,6 +239,7 @@ public static class NwcXmlClashSerializer
         public override void WriteString(string? text)
         {
             if (string.IsNullOrEmpty(text)) return;
+            if (verifyText) VerifyText(text);
             WriteOp(StringOp);
             WriteChars(text.AsSpan());
         }

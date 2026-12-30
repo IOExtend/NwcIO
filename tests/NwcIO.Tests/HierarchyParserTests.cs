@@ -836,6 +836,146 @@ public class HierarchyParserTests
     }
 
     [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void Read_AnonymousGroupWithChild_PreservesTopologyAndMaterial(int flags)
+    {
+        var w = Begin();
+        Group(w, 2);
+        w.New(53);
+        w.Str(null).Null().Int(flags).Int(0).Int(0).Int(1);
+        Leaf(w, 1, leaf =>
+        {
+            leaf.New(31);
+            leaf.Str("Blue");
+            Doubles(leaf, 15);
+        });
+        Leaf(w, 0, _ => { });
+
+        var nodes = HierarchyParser.Read(End(w), "Model");
+
+        Assert.Equal(["Model", "G", "", "L", "L"], nodes.Select(n => n.Name));
+        Assert.Equal("", nodes[2].Class);
+        Assert.Equal(53, nodes[2].Tag);
+        Assert.Same(nodes[1], nodes[2].Parent);
+        Assert.Same(nodes[2], nodes[3].Parent);
+        Assert.Same(nodes[1], nodes[4].Parent);
+        Assert.Equal("LcTestLeaf", nodes[3].Class);
+        Assert.Equal("Blue", nodes[3].MaterialName);
+    }
+
+    [Fact]
+    public void Read_AnonymousGroupWithMultipleChildren_StillRequiresUsername()
+    {
+        var w = Begin();
+        w.New(53);
+        w.Str(null).Null().Int(0).Int(0).Int(0).Int(2);
+        Leaf(w, 0, _ => { });
+        Leaf(w, 0, _ => { });
+        AssertRule("null pointer in class-53 node username", End(w));
+    }
+
+    [Fact]
+    public void Read_AnonymousGroupWithMultipleChildren_RequiresUsernameBeforeChildProperties()
+    {
+        var w = Begin(roots: [1]);
+        w.New(53);
+        w.Str(null).Null().Int(0).Int(0).Int(0).Int(2);
+        Leaf(w, 1, leaf => leaf.Null());
+        Leaf(w, 0, _ => { });
+        bool loaded = false;
+
+        var error = Assert.Throws<InvalidDataException>(() => HierarchyParser.Read(End(w), "Model", partitionProps: () =>
+        {
+            loaded = true;
+            return null;
+        }));
+
+        Assert.False(loaded);
+        Assert.EndsWith(": null pointer in class-53 node username", error.Message);
+    }
+
+    [Fact]
+    public void Read_AnonymousGroupWithAttribute_StillRequiresUsername()
+    {
+        var w = Begin();
+        w.New(53);
+        w.Str(null).Null().Int(0).Int(0).Int(1);
+        w.New(31);
+        w.Str("Blue");
+        Doubles(w, 15);
+        w.Int(1);
+        Leaf(w, 0, _ => { });
+        AssertRule("null pointer in class-53 node username", End(w));
+    }
+
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(1, true)]
+    [InlineData(-1, false)]
+    public void Read_AnonymousGroupWithElementIndex_StillRequiresUsername(int x, bool hasGuid)
+    {
+        var w = Begin();
+        w.New(53);
+        w.Str(null).Null().Int(0).Int(x).Int(0).Int(1);
+        Leaf(w, 0, _ => { });
+        IReadOnlyList<Guid>? guids = hasGuid ? [Guid.NewGuid()] : null;
+        AssertRule("null pointer in class-53 node username", End(w), guids);
+    }
+
+    [Fact]
+    public void Read_AnonymousGroupWithNegativeAttributeCount_StillRequiresUsername()
+    {
+        var w = Begin();
+        w.New(53);
+        w.Str(null).Null().Int(0).Int(0).Int(-1);
+        AssertRule("null pointer in class-53 node username", End(w));
+    }
+
+    [Fact]
+    public void Read_AnonymousGroupWithExcessiveChildCount_StillRequiresUsername()
+    {
+        var w = Begin();
+        w.New(53);
+        w.Str(null).Null().Int(0).Int(0).Int(0).Int(int.MaxValue);
+        AssertRule("null pointer in class-53 node username", End(w));
+    }
+
+    // Flags, X, Y and child count: the stream ends inside them, or they declare two children.
+    [Theory]
+    [InlineData(new int[0])]
+    [InlineData(new[] { 0 })]
+    [InlineData(new[] { 0, 0 })]
+    [InlineData(new[] { 0, 0, 0 })]
+    [InlineData(new[] { 0, 0, 0, 2 })]
+    public void Read_IneligibleAnonymousGroup_ReportsUsernameSlotAndOffset(int[] header)
+    {
+        var w = Begin();
+        w.New(53);
+        w.Str(null).Null();
+        foreach (int word in header)
+        {
+            w.Int(word);
+        }
+
+        var error = Assert.Throws<InvalidDataException>(() => HierarchyParser.Read(w.ToArray(padTo8: false), "Model"));
+
+        Assert.Equal(
+            "LcOpNwdLogicalHierarchy at byte 32, in class 53 object 101 (body from byte 24): null pointer in class-53 node username",
+            error.Message);
+    }
+
+    [Fact]
+    public void Read_EligibleAnonymousGroupWithMissingChildPointer_ReportsCountBounds()
+    {
+        var w = Begin();
+        w.New(53);
+        w.Str(null).Null().Int(0).Int(0).Int(0).Int(1);
+        w.Int(1);
+        AssertRule("count 1 is negative or exceeds the remaining bytes", w.ToArray(padTo8: false));
+    }
+
+    [Theory]
     [InlineData(53, null)]
     [InlineData(53, "")]
     [InlineData(22, "L")]
@@ -1601,9 +1741,9 @@ public class HierarchyParserTests
     // The tail [1] and the zero pad to a multiple of 8.
     internal static byte[] End(LcGraphWriter w) => w.Int(1).ToArray();
 
-    private static void AssertRule(string rule, byte[] bytes)
+    private static void AssertRule(string rule, byte[] bytes, IReadOnlyList<Guid>? guids = null)
     {
-        var ex = Assert.Throws<InvalidDataException>(() => HierarchyParser.Read(bytes, "Model"));
+        var ex = Assert.Throws<InvalidDataException>(() => HierarchyParser.Read(bytes, "Model", guids: guids));
         Assert.StartsWith("LcOpNwdLogicalHierarchy at byte ", ex.Message);
         Assert.EndsWith(": " + rule, ex.Message);
     }
