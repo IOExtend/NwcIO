@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.Intrinsics;
 using NwcIO.Internal.Parsing;
 
 namespace NwcIO.Model;
@@ -162,6 +163,11 @@ public sealed class NwcMesh
             return BoundingBox3d.Empty;
         }
 
+        if (Vector256.IsHardwareAccelerated && matrix is not null && vertices is Vector3d[] points)
+        {
+            return TransformedBounds(points, matrix, cancellationToken);
+        }
+
         double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
         double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity, maxZ = double.NegativeInfinity;
 
@@ -184,6 +190,34 @@ public sealed class NwcMesh
         }
 
         return new BoundingBox3d(new(minX, minY, minZ), new(maxX, maxY, maxZ));
+    }
+
+    private static BoundingBox3d TransformedBounds(Vector3d[] vertices, double[] matrix, CancellationToken cancellationToken)
+    {
+        // Transform XYZ together in the same order as TryTransform. The fourth lane is unused.
+        var x = Vector256.Create(matrix, 0);
+        var y = Vector256.Create(matrix, 4);
+        var z = Vector256.Create(matrix, 8);
+        var translation = Vector256.Create(matrix, 12);
+        var min = Vector256.Create(double.PositiveInfinity);
+        var max = Vector256.Create(double.NegativeInfinity);
+
+        for (int i = 0; i < vertices.Length; i++)
+        {
+            if ((i & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
+            var v = vertices[i];
+            var point = x * v.X + y * v.Y + z * v.Z + translation;
+            if (!double.IsFinite(point[0]) || !double.IsFinite(point[1]) || !double.IsFinite(point[2]))
+            {
+                return BoundsOf(vertices, null, cancellationToken);
+            }
+
+            // Strict comparisons keep the first signed zero on ties, like the scalar loop.
+            min = Vector256.ConditionalSelect(Vector256.LessThan(point, min), point, min);
+            max = Vector256.ConditionalSelect(Vector256.GreaterThan(point, max), point, max);
+        }
+
+        return new BoundingBox3d(new(min[0], min[1], min[2]), new(max[0], max[1], max[2]));
     }
 
     /// <summary>
