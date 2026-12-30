@@ -20,7 +20,7 @@ internal sealed class LcObjectReader
     private readonly int _firstId;
 
     // Index = id - _firstId; Body stays null until the object's body is finished.
-    private readonly ObjectTable<(int ClassId, object? Body)> _objects = new();
+    private ObjectTable<(int ClassId, object? Body)> _objects;
     private int _depth;
 
     // The new objects whose bodies are being read, outermost first; _depth entries are live.
@@ -275,16 +275,24 @@ internal sealed class LcObjectReader
     }
 
     // Growing a single array copies millions of live pointers and needs both arrays at once.
-    // Grow only the first page for small streams, then append fixed-size pages.
-    private sealed class ObjectTable<T>
+    // Keep the first page directly in the reader. Only larger streams need a list of additional pages.
+    private struct ObjectTable<T>
     {
         private const int PageSize = 4096;
-        private readonly List<T[]> _pages = [];
+        private T[]? _first;
+        private List<T[]>? _additional;
         private int _capacity;
 
         public int Count { get; private set; }
 
-        public ref T this[int index] => ref _pages[index / PageSize][index % PageSize];
+        public readonly ref T this[int index]
+        {
+            get
+            {
+                var page = index < PageSize ? _first! : _additional![index / PageSize - 1];
+                return ref page[index % PageSize];
+            }
+        }
 
         public void Add(T value)
         {
@@ -294,18 +302,15 @@ internal sealed class LcObjectReader
 
         private void Grow()
         {
-            if (_capacity is > 0 and < PageSize)
+            if (_capacity < PageSize)
             {
-                var first = _pages[0];
-                Array.Resize(ref first, _capacity * 2);
-                _pages[0] = first;
-                _capacity = first.Length;
+                Array.Resize(ref _first, _capacity == 0 ? 4 : _capacity * 2);
+                _capacity = _first.Length;
                 return;
             }
 
-            int size = _capacity == 0 ? 16 : PageSize;
-            _pages.Add(new T[size]);
-            _capacity += size;
+            (_additional ??= []).Add(new T[PageSize]);
+            _capacity += PageSize;
         }
 
         public void RemoveFrom(int index)
@@ -318,7 +323,7 @@ internal sealed class LcObjectReader
     // One int per object: 0 while its body is unfinished, the position of a body to read again, or ~index of a kept body.
     private sealed class CompactObjects(byte[] data, int[] rereadableClasses)
     {
-        private readonly ObjectTable<int> _slots = new();
+        private ObjectTable<int> _slots;
         private readonly List<(int ClassId, object Body)> _kept = [];
         private readonly Dictionary<(int, object), int> _keptIndex = [];
 
