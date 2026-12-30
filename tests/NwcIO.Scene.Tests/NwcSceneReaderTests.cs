@@ -892,6 +892,48 @@ public sealed class NwcSceneReaderTests
         }
     }
 
+    [Theory]
+    [InlineData(NwcLengthUnit.Meters, false, null, 100.0)]
+    [InlineData(NwcLengthUnit.Meters, true, null, 100.0)]
+    [InlineData(NwcLengthUnit.Meters, true, NwcLengthUnit.Millimeters, 0.1)]
+    [InlineData(NwcLengthUnit.Unknown, false, null, 30.48)]
+    [InlineData(NwcLengthUnit.Unknown, true, null, null)]
+    public void Read_Assembly_ScalesFederationCameraInShellUnits(
+        NwcLengthUnit shellUnit, bool mixedComponents, NwcLengthUnit? overrideUnit, double? expectedZ)
+    {
+        var shell = NwcDocument.Create(
+            fileInfo: new NwcFileInfo { SourcePath = "federation.nwf", LengthUnit = shellUnit },
+            savedViewpoints: [new NwcSavedViewpoint
+            {
+                Name = "Saved federation view",
+                Camera = new NwcCamera { Position = new(0, 0, 100), Rotation = Quaterniond.Identity, FieldOfView = 60 },
+            }]);
+        var feet = Component("feet.nwc", NwcLengthUnit.Feet);
+        var metres = Component("metres.nwc", NwcLengthUnit.Meters);
+        var assembly = NwcAssembly.Create("Federation", mixedComponents ? [shell, feet, metres] : [shell, feet]);
+
+        var result = NwcSceneReader.Read(assembly, new NwcSceneOptions { LengthUnit = overrideUnit });
+
+        Assert.Equal(mixedComponents ? 2 : 1, result.Document.Models.Count);
+        if (expectedZ is double z)
+        {
+            var view = Assert.Single(result.Document.Viewpoints);
+            Assert.Equal("Saved federation view", view.Name);
+            Assert.Equal(z, view.Camera.Position.Z, 10);
+            Assert.Empty(result.ViewpointReviews);
+            Assert.DoesNotContain(result.Diagnostics, d => d.Code == "viewpoints-skipped");
+        }
+        else
+        {
+            Assert.Empty(result.Document.Viewpoints);
+            Assert.Contains(result.Diagnostics, d => d.Code == "viewpoints-skipped");
+        }
+
+        static NwcDocument Component(string path, NwcLengthUnit unit) => NwcDocument.Create(
+            fileInfo: new NwcFileInfo { SourcePath = path, LengthUnit = unit },
+            rootNode: new NwcNode { Id = 0, Name = path, Class = "Model" });
+    }
+
     [Fact]
     public void Read_LinkedPlacement_BecomesItsOwnSceneModel()
     {

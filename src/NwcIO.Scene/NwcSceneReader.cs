@@ -148,9 +148,9 @@ public static partial class NwcSceneReader
             }
         }
 
-        double? viewScale = mixedUnits ? null
+        double? fallbackViewScale = mixedUnits ? null
             : (commonUnit ?? NwcLengthUnit.Unknown).GetMetresPerUnit() ?? (options?.PreserveGeometry == true ? 1.0 : null);
-        AddFederationViewpoints(scene, shells, viewScale, diagnostics);
+        AddFederationViewpoints(scene, shells, options?.LengthUnit, fallbackViewScale, diagnostics);
 
         // References OpenNwf could not load: the scene holds nothing of them (the .nwf shell's own xrefs-skipped is not reported).
         if (assembly.UnresolvedXRefs.Count > 0)
@@ -189,21 +189,26 @@ public static partial class NwcSceneReader
     private static void AddFederationViewpoints(
         SceneDocument scene,
         IReadOnlyList<NwcDocument> shells,
-        double? metresPerUnit,
+        NwcLengthUnit? lengthUnitOverride,
+        double? fallbackViewScale,
         List<SceneDiagnostic> diagnostics)
     {
         int kept = 0;
         int skipped = 0;
-        foreach (var saved in shells.SelectMany(shell => shell.SavedViewpoints))
+        foreach (var shell in shells)
         {
-            if (metresPerUnit is double metres && TryMapViewpoint(saved, metres, out var viewpoint))
+            var metresPerUnit = (lengthUnitOverride ?? shell.LengthUnit).GetMetresPerUnit() ?? fallbackViewScale;
+            foreach (var saved in shell.SavedViewpoints)
             {
-                scene.Viewpoints.Add(viewpoint);
-                kept++;
-            }
-            else
-            {
-                skipped++;
+                if (metresPerUnit is double metres && TryMapViewpoint(saved, metres, out var viewpoint))
+                {
+                    scene.Viewpoints.Add(viewpoint);
+                    kept++;
+                }
+                else
+                {
+                    skipped++;
+                }
             }
         }
 

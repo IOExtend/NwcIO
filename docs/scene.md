@@ -28,6 +28,8 @@ SceneJson.Save(result.Document, "Tower.scene.json");
 
 `NwcSceneReader.Read(NwcAssembly, NwcSceneOptions)` converts an assembly loaded by NwcIO (a folder or a `.nwf`) into one scene with one model per component document. Model keys come from the source file name and are made unique with `#2`, `#3`; the `.nwf` document itself is skipped when component models exist. Each document keeps its own source unit. If the units differ, `NwcSceneResult.LengthUnit` is `Unknown` and `MetresPerUnit` is null.
 
+Saved cameras from a skipped `.nwf` use the explicit length-unit override or the `.nwf`'s own unit. If the unit is unknown, a common component unit can supply the scale. The `.nwf`'s visibility, section and appearance state is not applied to the components.
+
 ## What the scene holds
 
 The scene has one model per input document. Geometry and instance positions are in metres.
