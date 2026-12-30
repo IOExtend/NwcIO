@@ -19,7 +19,7 @@ internal sealed class LcObjectReader
     private readonly int _firstId;
 
     // Index = id - _firstId; Body stays null until the object's body is finished.
-    private readonly List<(int ClassId, object? Body)> _objects = [];
+    private readonly ObjectTable<(int ClassId, object? Body)> _objects = new();
     private int _depth;
 
     // The new objects whose bodies are being read, outermost first; _depth entries are live.
@@ -67,7 +67,7 @@ internal sealed class LcObjectReader
             return;
         }
 
-        _objects.RemoveRange(start.ObjectCount, _objects.Count - start.ObjectCount);
+        _objects.RemoveFrom(start.ObjectCount);
     }
 
     public bool NextIsPointer(int classId)
@@ -259,7 +259,7 @@ internal sealed class LcObjectReader
         }
     }
 
-    private void Finish(int index, int classId, object body, int position)
+    private void Finish<T>(int index, int classId, in T body, int position)
     {
         if (_compact is not null)
         {
@@ -271,10 +271,51 @@ internal sealed class LcObjectReader
         }
     }
 
+    // Growing a single array copies millions of live pointers and needs both arrays at once.
+    // Grow only the first page for small streams, then append fixed-size pages.
+    private sealed class ObjectTable<T>
+    {
+        private const int PageSize = 4096;
+        private readonly List<T[]> _pages = [];
+        private int _capacity;
+
+        public int Count { get; private set; }
+
+        public ref T this[int index] => ref _pages[index / PageSize][index % PageSize];
+
+        public void Add(T value)
+        {
+            if (Count == _capacity) Grow();
+            this[Count++] = value;
+        }
+
+        private void Grow()
+        {
+            if (_capacity is > 0 and < PageSize)
+            {
+                var first = _pages[0];
+                Array.Resize(ref first, _capacity * 2);
+                _pages[0] = first;
+                _capacity = first.Length;
+                return;
+            }
+
+            int size = _capacity == 0 ? 16 : PageSize;
+            _pages.Add(new T[size]);
+            _capacity += size;
+        }
+
+        public void RemoveFrom(int index)
+        {
+            while (Count > index)
+                this[--Count] = default!;
+        }
+    }
+
     // One int per object: 0 while its body is unfinished, the position of a body to read again, or ~index of a kept body.
     private sealed class CompactObjects(byte[] data, int[] rereadableClasses)
     {
-        private readonly List<int> _slots = [];
+        private readonly ObjectTable<int> _slots = new();
         private readonly List<(int ClassId, object Body)> _kept = [];
         private readonly Dictionary<(int, object), int> _keptIndex = [];
 
@@ -282,21 +323,23 @@ internal sealed class LcObjectReader
 
         public void Add() => _slots.Add(0);
 
-        public void RemoveFrom(int index) => _slots.RemoveRange(index, _slots.Count - index);
+        public void RemoveFrom(int index) => _slots.RemoveFrom(index);
 
-        public void Finish(int index, int classId, object body, int position)
+        public void Finish<T>(int index, int classId, in T body, int position)
         {
-            if (rereadableClasses.Contains(classId))
+            if (rereadableClasses.AsSpan().Contains(classId))
             {
                 _slots[index] = position;
                 return;
             }
 
-            if (!_keptIndex.TryGetValue((classId, body), out int kept))
+            // Only retained bodies need an object. Replayable value types stay unboxed.
+            object stored = body!;
+            if (!_keptIndex.TryGetValue((classId, stored), out int kept))
             {
                 kept = _kept.Count;
-                _kept.Add((classId, body));
-                _keptIndex.Add((classId, body), kept);
+                _kept.Add((classId, stored));
+                _keptIndex.Add((classId, stored), kept);
             }
 
             _slots[index] = ~kept;
@@ -315,9 +358,9 @@ internal sealed class LcObjectReader
     /// Reads a pointer slot (docs/format-notes.md §2.2): <c>0</c> null, <c>[1][id]</c> a finished object, <c>[Next][class]</c> a new object
     /// whose body <paramref name="readBody"/> reads from its class id. Only <paramref name="allowedClasses"/> may fill the slot.
     /// </summary>
-    public object? ReadPointer(
+    public T? ReadPointer<T>(
         ReadOnlySpan<int> allowedClasses,
-        Func<int, object> readBody,
+        Func<int, T> readBody,
         bool allowNull = true,
         bool allowBackReference = true,
         string? slot = null)
@@ -325,7 +368,7 @@ internal sealed class LcObjectReader
         int lead = ReadInt32();
         if (lead == 0)
         {
-            return allowNull ? null : throw Fail(slot is null
+            return allowNull ? default : throw Fail(slot is null
                 ? "null pointer in a slot that needs an object"
                 : $"null pointer in {slot}");
         }
@@ -356,12 +399,12 @@ internal sealed class LcObjectReader
 
             if (reference.Body is not null)
             {
-                return reference.Body;
+                return (T)reference.Body;
             }
 
             int resume = Position;
             Position = reference.Position;
-            object again = readBody(reference.ClassId);
+            T again = readBody(reference.ClassId);
             Position = resume;
             return again;
         }
@@ -382,17 +425,17 @@ internal sealed class LcObjectReader
             throw Fail($"nesting deeper than {MaxNestingDepth}");
         }
 
-        int index = ObjectCount;
+        int index = lead - _firstId;
         int bodyPosition = Position;
         if (_depth == _open.Length)
         {
             Array.Resize(ref _open, Math.Min(MaxNestingDepth, Math.Max(4, _open.Length * 2)));
         }
 
-        _open[_depth] = (newClass, Next, bodyPosition);
+        _open[_depth] = (newClass, lead, bodyPosition);
         Add(newClass);
         _depth++;
-        object read = readBody(newClass);
+        T read = readBody(newClass);
         _depth--;
         Finish(index, newClass, read, bodyPosition);
         return read;
