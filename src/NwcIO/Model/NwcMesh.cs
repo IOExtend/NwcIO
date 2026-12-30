@@ -1,4 +1,6 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
 using NwcIO.Internal.Parsing;
 
 namespace NwcIO.Model;
@@ -150,22 +152,26 @@ public sealed class NwcMesh
             transform = null; // The caller already supplied world vertices.
         }
 
-        var bounds = BoundsOf(vertices, transform?.ToMatrix4x4(), cancellationToken);
+        // Keep array dispatch outside the scalar loop so array warm-up doesn't skew its JIT profile.
+        var matrix = transform?.ToMatrix4x4();
+        var bounds = vertices switch
+        {
+            Vector3d[] points when matrix is null => LocalBounds(points, cancellationToken),
+            Vector3d[] points when Vector256.IsHardwareAccelerated && matrix is not null =>
+                TransformedBounds(points, matrix, cancellationToken),
+            _ => BoundsOf(vertices, matrix, cancellationToken),
+        };
         _cachedWorldBounds = bounds;
         return bounds;
     }
 
     private static BoundingBox3d BoundsOf(IReadOnlyList<Vector3d> vertices, double[]? matrix, CancellationToken cancellationToken)
     {
-        if (vertices.Count == 0)
-        {
-            return BoundingBox3d.Empty;
-        }
-
+        int count = vertices.Count;
         double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
         double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity, maxZ = double.NegativeInfinity;
 
-        for (int i = 0; i < vertices.Count; i++)
+        for (int i = 0; i < count; i++)
         {
             if ((i & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
             var v = vertices[i];
@@ -184,6 +190,57 @@ public sealed class NwcMesh
         }
 
         return new BoundingBox3d(new(minX, minY, minZ), new(maxX, maxY, maxZ));
+    }
+
+    // A long first scan can otherwise spend most of its time in the unoptimized tier.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static BoundingBox3d LocalBounds(Vector3d[] vertices, CancellationToken cancellationToken)
+    {
+        double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
+        double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity, maxZ = double.NegativeInfinity;
+
+        for (int i = 0; i < vertices.Length; i++)
+        {
+            if ((i & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
+            var v = vertices[i];
+            if (v.X < minX) minX = v.X;
+            if (v.Y < minY) minY = v.Y;
+            if (v.Z < minZ) minZ = v.Z;
+            if (v.X > maxX) maxX = v.X;
+            if (v.Y > maxY) maxY = v.Y;
+            if (v.Z > maxZ) maxZ = v.Z;
+        }
+
+        return new BoundingBox3d(new(minX, minY, minZ), new(maxX, maxY, maxZ));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static BoundingBox3d TransformedBounds(Vector3d[] vertices, double[] matrix, CancellationToken cancellationToken)
+    {
+        // Transform XYZ together in the same order as TryTransform. The fourth lane is unused.
+        var x = Vector256.Create(matrix, 0);
+        var y = Vector256.Create(matrix, 4);
+        var z = Vector256.Create(matrix, 8);
+        var translation = Vector256.Create(matrix, 12);
+        var min = Vector256.Create(double.PositiveInfinity);
+        var max = Vector256.Create(double.NegativeInfinity);
+
+        for (int i = 0; i < vertices.Length; i++)
+        {
+            if ((i & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
+            var v = vertices[i];
+            var point = x * v.X + y * v.Y + z * v.Z + translation;
+            if (!double.IsFinite(point[0]) || !double.IsFinite(point[1]) || !double.IsFinite(point[2]))
+            {
+                return LocalBounds(vertices, cancellationToken);
+            }
+
+            // Strict comparisons keep the first signed zero on ties, like the scalar loop.
+            min = Vector256.ConditionalSelect(Vector256.LessThan(point, min), point, min);
+            max = Vector256.ConditionalSelect(Vector256.GreaterThan(point, max), point, max);
+        }
+
+        return new BoundingBox3d(new(min[0], min[1], min[2]), new(max[0], max[1], max[2]));
     }
 
     /// <summary>

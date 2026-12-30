@@ -681,11 +681,34 @@ public class HierarchyParserTests
 
         long before = GC.GetAllocatedBytesForCurrentThread();
         var reader = new LcObjectReader(bytes, "Test");
-        object body = reader.ReadPointer([53], _ => reader.ReadInt32())!;
+        bool hasBody = reader.TryReadPointer([53], _ => reader.ReadInt32(), out int body);
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
+        Assert.True(hasBody);
         Assert.Equal(7, body);
         Assert.InRange(allocated, 0, 2048);
+    }
+
+    [Fact]
+    public void Read_ValuePointer_DistinguishesNullFromStoredZeroAndBackReference()
+    {
+        var w = new LcGraphWriter();
+        w.Null();
+        int id = w.New(53);
+        w.Int(0);
+        w.Ref(id);
+        var reader = new LcObjectReader(w.ToArray(), "Test");
+
+        bool hasNullValue = reader.TryReadPointer([53], _ => reader.ReadInt32(), out int nullValue);
+        bool hasStoredZero = reader.TryReadPointer([53], _ => reader.ReadInt32(), out int storedZero);
+        bool hasBackReference = reader.TryReadPointer([53], _ => reader.ReadInt32(), out int backReference);
+
+        Assert.False(hasNullValue);
+        Assert.Equal(0, nullValue);
+        Assert.True(hasStoredZero);
+        Assert.Equal(0, storedZero);
+        Assert.True(hasBackReference);
+        Assert.Equal(0, backReference);
     }
 
     [Fact]

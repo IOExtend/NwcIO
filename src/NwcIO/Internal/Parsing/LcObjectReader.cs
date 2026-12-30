@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Unicode;
 
@@ -19,7 +20,7 @@ internal sealed class LcObjectReader
     private readonly int _firstId;
 
     // Index = id - _firstId; Body stays null until the object's body is finished.
-    private readonly List<(int ClassId, object? Body)> _objects = [];
+    private ObjectTable<(int ClassId, object? Body)> _objects;
     private int _depth;
 
     // The new objects whose bodies are being read, outermost first; _depth entries are live.
@@ -73,7 +74,7 @@ internal sealed class LcObjectReader
             return;
         }
 
-        _objects.RemoveRange(start.ObjectCount, _objects.Count - start.ObjectCount);
+        _objects.RemoveFrom(start.ObjectCount);
     }
 
     public bool NextIsPointer(int classId)
@@ -131,8 +132,10 @@ internal sealed class LcObjectReader
             && remaining[sizeof(int)..].IndexOfAnyExcept((byte)0) < 0;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int ReadInt32() => BinaryPrimitives.ReadInt32LittleEndian(Take(4, "i32"));
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public float ReadSingle() => BinaryPrimitives.ReadSingleLittleEndian(Take(4, "f32"));
 
     public double ReadDouble()
@@ -265,7 +268,7 @@ internal sealed class LcObjectReader
         }
     }
 
-    private void Finish(int index, int classId, object body, int position)
+    private void Finish<T>(int index, int classId, in T body, int position)
     {
         if (_compact is not null)
         {
@@ -277,10 +280,56 @@ internal sealed class LcObjectReader
         }
     }
 
+    // Growing a single array copies millions of live pointers and needs both arrays at once.
+    // Keep the first page directly in the reader. Only larger streams need a list of additional pages.
+    private struct ObjectTable<T>
+    {
+        private const int PageSize = 4096;
+        private T[]? _first;
+        private List<T[]>? _additional;
+        private int _capacity;
+
+        public int Count { get; private set; }
+
+        public readonly ref T this[int index]
+        {
+            get
+            {
+                var page = index < PageSize ? _first! : _additional![index / PageSize - 1];
+                return ref page[index % PageSize];
+            }
+        }
+
+        public void Add(T value)
+        {
+            if (Count == _capacity) Grow();
+            this[Count++] = value;
+        }
+
+        private void Grow()
+        {
+            if (_capacity < PageSize)
+            {
+                Array.Resize(ref _first, _capacity == 0 ? 4 : _capacity * 2);
+                _capacity = _first.Length;
+                return;
+            }
+
+            (_additional ??= []).Add(new T[PageSize]);
+            _capacity += PageSize;
+        }
+
+        public void RemoveFrom(int index)
+        {
+            while (Count > index)
+                this[--Count] = default!;
+        }
+    }
+
     // One int per object: 0 while its body is unfinished, the position of a body to read again, or ~index of a kept body.
     private sealed class CompactObjects(byte[] data, int[] rereadableClasses, bool keepReferenced)
     {
-        private readonly List<int> _slots = [];
+        private ObjectTable<int> _slots;
         private readonly List<(int ClassId, object Body)> _kept = [];
         private readonly Dictionary<(int, object), int> _keptIndex = [];
 
@@ -303,38 +352,40 @@ internal sealed class LcObjectReader
                 }
             }
 
-            _slots.RemoveRange(index, _slots.Count - index);
+            _slots.RemoveFrom(index);
         }
 
-        public void Finish(int index, int classId, object body, int position)
+        public void Finish<T>(int index, int classId, in T body, int position)
         {
-            if (rereadableClasses.Contains(classId))
+            if (rereadableClasses.AsSpan().Contains(classId))
             {
                 _slots[index] = position;
                 return;
             }
 
+            // Only retained bodies need an object. Replayable value types stay unboxed.
+            object stored = body!;
             if (keepReferenced)
             {
-                Keep(index, classId, body);
+                Keep(index, classId, stored);
                 return;
             }
 
-            if (!_keptIndex.TryGetValue((classId, body), out int kept))
+            if (!_keptIndex.TryGetValue((classId, stored), out int kept))
             {
                 kept = _kept.Count;
-                _kept.Add((classId, body));
-                _keptIndex.Add((classId, body), kept);
+                _kept.Add((classId, stored));
+                _keptIndex.Add((classId, stored), kept);
             }
 
             _slots[index] = ~kept;
         }
 
-        public void Referenced(int index, int classId, object body)
+        public void Referenced<T>(int index, int classId, in T body)
         {
             if (keepReferenced)
             {
-                Keep(index, classId, body);
+                Keep(index, classId, body!);
             }
         }
 
@@ -375,9 +426,23 @@ internal sealed class LcObjectReader
     /// Reads a pointer slot (docs/format-notes.md §2.2): <c>0</c> null, <c>[1][id]</c> a finished object, <c>[Next][class]</c> a new object
     /// whose body <paramref name="readBody"/> reads from its class id. Only <paramref name="allowedClasses"/> may fill the slot.
     /// </summary>
-    public object? ReadPointer(
+    public T? ReadPointer<T>(
         ReadOnlySpan<int> allowedClasses,
-        Func<int, object> readBody,
+        Func<int, T> readBody,
+        bool allowNull = true,
+        bool allowBackReference = true,
+        string? slot = null)
+        where T : class
+    {
+        TryReadPointer(allowedClasses, readBody, out var body, allowNull, allowBackReference, slot);
+        return body;
+    }
+
+    // Write large values into the caller's slot. A null pointer has no body, even when T is a struct.
+    public bool TryReadPointer<T>(
+        ReadOnlySpan<int> allowedClasses,
+        Func<int, T> readBody,
+        out T? body,
         bool allowNull = true,
         bool allowBackReference = true,
         string? slot = null)
@@ -385,9 +450,11 @@ internal sealed class LcObjectReader
         int lead = ReadInt32();
         if (lead == 0)
         {
-            return allowNull ? null : throw Fail(slot is null
-                ? "null pointer in a slot that needs an object"
-                : $"null pointer in {slot}");
+            if (!allowNull)
+                throw Fail(slot is null ? "null pointer in a slot that needs an object" : $"null pointer in {slot}");
+
+            body = default;
+            return false;
         }
 
         if (lead == 1)
@@ -416,12 +483,13 @@ internal sealed class LcObjectReader
 
             if (reference.Body is not null)
             {
-                return reference.Body;
+                body = (T)reference.Body;
+                return true;
             }
 
-            object again = ReadAgain(id, reference.Position, readBody);
-            _compact!.Referenced(id - _firstId, reference.ClassId, again);
-            return again;
+            body = ReadAgain(id, reference.Position, readBody);
+            _compact!.Referenced(id - _firstId, reference.ClassId, body);
+            return true;
         }
 
         if (lead != Next)
@@ -439,7 +507,8 @@ internal sealed class LcObjectReader
         {
             // The first read numbered, added and checked this object.
             _againNext++;
-            return readBody(newClass);
+            body = readBody(newClass);
+            return true;
         }
 
         if (_depth == MaxNestingDepth)
@@ -447,28 +516,28 @@ internal sealed class LcObjectReader
             throw Fail($"nesting deeper than {MaxNestingDepth}");
         }
 
-        int index = ObjectCount;
+        int index = lead - _firstId;
         int bodyPosition = Position;
         if (_depth == _open.Length)
         {
             Array.Resize(ref _open, Math.Min(MaxNestingDepth, Math.Max(4, _open.Length * 2)));
         }
 
-        _open[_depth] = (newClass, Next, bodyPosition);
+        _open[_depth] = (newClass, lead, bodyPosition);
         Add(newClass);
         _depth++;
-        object read = readBody(newClass);
+        body = readBody(newClass);
         _depth--;
-        Finish(index, newClass, read, bodyPosition);
-        return read;
+        Finish(index, newClass, body, bodyPosition);
+        return true;
     }
 
     /// <summary>Reads the finished body at <paramref name="position"/> of the object <paramref name="id"/> again; objects in it keep their ids.</summary>
-    public object ReadAgain(int id, int position, Func<int, object> readBody)
+    public T ReadAgain<T>(int id, int position, Func<int, T> readBody)
     {
         var resume = (Position, _againNext);
         (Position, _againNext) = (position, id + 1);
-        object body = readBody(BinaryPrimitives.ReadInt32LittleEndian(_data.AsSpan(position - sizeof(int))));
+        T body = readBody(BinaryPrimitives.ReadInt32LittleEndian(_data.AsSpan(position - sizeof(int))));
         (Position, _againNext) = resume;
         return body;
     }

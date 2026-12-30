@@ -108,6 +108,7 @@ public static partial class NwcSceneReader
         var diagnostics = new List<SceneDiagnostic>();
         var reviews = new Dictionary<SceneViewpoint, NwcSceneViewpointReview>();
         var initiallyHidden = new List<long>();
+        int remainingReviewEntries = options?.MaxViewpointReviewEntries ?? NwcSceneOptions.DefaultMaxViewpointReviewEntries;
         int elementCount = 0;
         int elementsWithGeometry = 0;
         NwcLengthUnit? commonUnit = null;
@@ -126,7 +127,7 @@ public static partial class NwcSceneReader
                     nameof(assembly));
             }
 
-            var result = ConvertInto(scene, document, key, document.GetLoadedPath(), options, modelId: scene.Models.Count + 1, usedKeys, nextSuffix);
+            var result = ConvertInto(scene, document, key, document.GetLoadedPath(), options, modelId: scene.Models.Count + 1, usedKeys, nextSuffix, ref remainingReviewEntries);
             foreach (var (view, review) in result.ViewpointReviews) reviews.Add(view, review);
             initiallyHidden.AddRange(result.InitiallyHiddenElementIds);
             diagnostics.AddRange(result.Diagnostics.Select(d => new SceneDiagnostic(
@@ -271,8 +272,9 @@ public static partial class NwcSceneReader
     private static NwcSceneResult Convert(NwcDocument document, string key, string? path, NwcSceneOptions? options)
     {
         var scene = new SceneDocument { Title = key };
+        int remainingReviewEntries = options?.MaxViewpointReviewEntries ?? NwcSceneOptions.DefaultMaxViewpointReviewEntries;
         return ConvertInto(scene, document, key, path, options, modelId: 1,
-            new HashSet<string>(StringComparer.Ordinal), new Dictionary<string, int>(StringComparer.Ordinal));
+            new HashSet<string>(StringComparer.Ordinal), new Dictionary<string, int>(StringComparer.Ordinal), ref remainingReviewEntries);
     }
 
     private static NwcSceneResult ConvertInto(
@@ -283,7 +285,8 @@ public static partial class NwcSceneReader
         NwcSceneOptions? options,
         int modelId,
         HashSet<string> usedKeys,
-        Dictionary<string, int> nextSuffix)
+        Dictionary<string, int> nextSuffix,
+        ref int remainingReviewEntries)
     {
         var unit = options?.LengthUnit ?? document.LengthUnit;
         string? loader = document.FileInfo.LoaderPlugin;
@@ -528,8 +531,9 @@ public static partial class NwcSceneReader
         int skippedViewpoints = 0;
         int approximatedViewpoints = 0;
         int viewpointContentSkipped = 0;
+        int overridesSkipped = 0;
         var reviews = new Dictionary<SceneViewpoint, NwcSceneViewpointReview>();
-        var initiallyHidden = HiddenElements(document.RootNode, ids, null);
+        var initiallyHidden = HiddenElements(document.RootNode, ids, null, int.MaxValue)!;
         if (scale is double viewpointMetres)
         {
             foreach (var saved in document.SavedViewpoints)
@@ -541,9 +545,21 @@ public static partial class NwcSceneReader
                         saved.HiddenNodeIds is not null || saved.AppearanceOverrides is not null)
                     {
                         var hidden = saved.HiddenNodeIds is { } hiddenNodes
-                            ? HiddenElements(document.RootNode, ids, hiddenNodes.ToHashSet()) : null;
+                            ? HiddenElements(document.RootNode, ids, hiddenNodes.ToHashSet(), remainingReviewEntries) : null;
                         var appearance = saved.AppearanceOverrides is { } look
                             ? ids.Where(pair => look.ContainsKey(pair.Key.Id)).ToDictionary(pair => pair.Value, pair => look[pair.Key.Id]) : null;
+                        int entries = (hidden?.Count ?? 0) + (appearance?.Count ?? 0);
+                        if ((hidden is null && saved.HiddenNodeIds is not null) || entries > remainingReviewEntries)
+                        {
+                            // Half of the overrides would show a state the file does not have.
+                            (hidden, appearance) = (null, null);
+                            overridesSkipped++;
+                        }
+                        else
+                        {
+                            remainingReviewEntries -= entries;
+                        }
+
                         reviews.Add(viewpoint, new(saved, viewpointMetres, hidden, appearance)
                         {
                             SourceModelId = modelId,
@@ -592,6 +608,12 @@ public static partial class NwcSceneReader
                 FormattableString.Invariant($"{viewpointContentSkipped} saved viewpoints carry redlines or comments that are not converted.")));
         }
 
+        if (overridesSkipped > 0)
+        {
+            diagnostics.Add(new SceneDiagnostic(SceneSeverity.Warning, "viewpoint-overrides-skipped",
+                FormattableString.Invariant($"{overridesSkipped} saved viewpoints are without their visibility and appearance overrides: the scene would exceed NwcSceneOptions.MaxViewpointReviewEntries.")));
+        }
+
         foreach (var reviewDiagnostic in document.Diagnostics.Where(d => d.Code is "document-visibility-unreadable" or "saved-view-overrides-unreadable" or "saved-view-section-unreadable"))
         {
             diagnostics.Add(new SceneDiagnostic(SceneSeverity.Warning, reviewDiagnostic.Code, reviewDiagnostic.Message));
@@ -638,7 +660,8 @@ public static partial class NwcSceneReader
 
     static partial void ReportLegacyClashTests(NwcDocument document, List<SceneDiagnostic> diagnostics);
 
-    private static List<long> HiddenElements(NwcNode? root, Dictionary<NwcNode, long> ids, HashSet<int>? saved)
+    // Null when more than limit elements are hidden.
+    private static List<long>? HiddenElements(NwcNode? root, Dictionary<NwcNode, long> ids, HashSet<int>? saved, int limit)
     {
         var hidden = new List<long>();
         if (root is null || saved is { Count: 0 }) return hidden;
@@ -647,7 +670,12 @@ public static partial class NwcSceneReader
         {
             var (node, ancestorHidden) = entry;
             bool isHidden = ancestorHidden || (saved?.Contains(node.Id) ?? node.IsHidden);
-            if (isHidden && ids.TryGetValue(node, out long id)) hidden.Add(id);
+            if (isHidden && ids.TryGetValue(node, out long id))
+            {
+                if (hidden.Count == limit) return null;
+                hidden.Add(id);
+            }
+
             foreach (var child in node.Children) pending.Push((child, isHidden));
         }
         return hidden;
