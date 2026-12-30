@@ -367,6 +367,7 @@ internal sealed class LcObjectReader
         bool allowNull = true,
         bool allowBackReference = true,
         string? slot = null)
+        where T : class
     {
         TryReadPointer(allowedClasses, readBody, out var body, allowNull, allowBackReference, slot);
         return body;
