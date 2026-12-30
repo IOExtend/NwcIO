@@ -195,6 +195,135 @@ public sealed class PackedHtmlViewerReviewTests
         }
     }
 
+    [Fact]
+    public void Cli_NoMeshesHtmlViewer_ReadsEmptyBinaryPayload()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "nwcio-nomesh-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string model = Path.Combine(dir, "model.nwc");
+            string path = Path.Combine(dir, "viewer.html");
+            NwcDocument.Create(
+                savedViewpoints:
+                [
+                    new NwcSavedViewpoint
+                    {
+                        Name = "Front view",
+                        Camera = new NwcCamera
+                        {
+                            Position = new NwcIO.Model.Vector3d(0, 0, 20),
+                            Rotation = Quaterniond.Identity,
+                            FieldOfView = 60,
+                        },
+                    },
+                ],
+                rootNode: new NwcNode { Id = 0, Name = "Model", Class = "Model" })
+                .Save(model);
+
+            using var stdout = new StringWriter();
+            using var stderr = new StringWriter();
+            int exit = NwcIO.Cli.Program.Run([model, "--no-meshes", "--html-viewer", path], stdoutStream: null, outWriter: stdout, errorWriter: stderr);
+            Assert.Equal(0, exit);
+
+            string html = File.ReadAllText(path);
+            // Without a binary packet (the net10 output) the page must read an empty payload instead of dereferencing it.
+            // The net8 output still carries one, which the same guard reads.
+            Assert.DoesNotContain("unpack(\"bin\", true).arrayBuffer()", html, StringComparison.Ordinal);
+            Assert.Contains("binaryPacket ? new Uint8Array(await binaryPacket.arrayBuffer()) : new Uint8Array(0)", html, StringComparison.Ordinal);
+            using var optics = ReadPackedMetadata(html, "view-optics");
+            Assert.Single(optics.RootElement.EnumerateArray());
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void PackedHtmlViewer_SavedCameraClip_IsClearedByGeneralFit()
+    {
+        string path = TemporaryHtml();
+        try
+        {
+            var scene = new SceneDocument();
+            scene.AddMesh("Clipped", [new(0, 0, 5), new(1, 0, 5), new(0, 1, 5)], [0, 1, 2]);
+            scene.Viewpoints.Add(new SceneViewpoint
+            {
+                Name = "Clipped",
+                Camera = new SceneCamera
+                {
+                    Position = new(0, 0, 0),
+                    Target = new(0, 0, 1),
+                    Up = new(0, 1, 0),
+                    NearDistance = 25,
+                    FarDistance = 150,
+                },
+            });
+
+            NwcIO.Cli.PackedHtmlViewer.Save(path, scene, automaticDetail: false);
+            string html = File.ReadAllText(path);
+            // Fit All and zoom-to-box call fitBox, which must drop the saved interval before the general fit.
+            Assert.Contains("fitBox(e,t=!0){if(e.isEmpty())return;this.nwcClip=null;", html, StringComparison.Ordinal);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void PackedHtmlViewer_OrthographicZeroNear_KeepsSavedClip()
+    {
+        string path = TemporaryHtml();
+        try
+        {
+            var scene = new SceneDocument();
+            scene.AddMesh("Triangle", [new(0, 0, 5), new(1, 0, 5), new(0, 1, 5)], [0, 1, 2]);
+            scene.Viewpoints.Add(new SceneViewpoint
+            {
+                Name = "Orthographic",
+                Camera = new SceneCamera
+                {
+                    Position = new(0, 0, 0),
+                    Target = new(0, 0, 1),
+                    Up = new(0, 1, 0),
+                    Projection = SceneProjection.Orthographic,
+                    FieldOfView = 0.5,
+                    NearDistance = 0,
+                    FarDistance = 150,
+                },
+            });
+            scene.Viewpoints.Add(new SceneViewpoint
+            {
+                Name = "Perspective",
+                Camera = new SceneCamera
+                {
+                    Position = new(0, 0, 0),
+                    Target = new(0, 0, 1),
+                    Up = new(0, 1, 0),
+                    FieldOfView = 1,
+                    NearDistance = 0,
+                    FarDistance = 150,
+                },
+            });
+
+            NwcIO.Cli.PackedHtmlViewer.Save(path, scene, automaticDetail: false);
+            string html = File.ReadAllText(path);
+            using var optics = ReadPackedMetadata(html, "view-optics");
+            var views = optics.RootElement.EnumerateArray().ToArray();
+            Assert.Equal(0, views[0].GetProperty("near").GetDouble());
+            Assert.Equal(150, views[0].GetProperty("far").GetDouble());
+            // A perspective camera with a zero near plane keeps the range-derived projection.
+            Assert.False(views[1].TryGetProperty("near", out _));
+            Assert.Contains("ns>0||ns===0&&this.camera.isOrthographicCamera", html, StringComparison.Ordinal);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     private static SceneDocument TwoModelScene()
     {
         var scene = new SceneDocument();

@@ -177,8 +177,12 @@ internal static class PackedHtmlViewer
             "resetCameraStyle(){this._perspective.fov=this._defaultFov,this.camera.up.set(0,0,1)}",
             "resetCameraStyle(){this.nwcClip=null,this._perspective.fov=this._defaultFov,this.camera.up.set(0,0,1)}");
         viewer = ReplaceEntry(viewer,
+            "fitBox(e,t=!0){if(e.isEmpty())return;",
+            "fitBox(e,t=!0){if(e.isEmpty())return;this.nwcClip=null;");
+        viewer = ReplaceEntry(viewer,
             "restoreViewCamera({position:e,target:t,up:n,fov:s,orthographicHeight:r}){let o=new P(...e),a=new P(...t);if(this.resetCameraStyle(),!n){",
-            "restoreViewCamera({position:e,target:t,up:n,fov:s,orthographicHeight:r,near:ns,far:fs}){let o=new P(...e),a=new P(...t);if(this.resetCameraStyle(),this.nwcClip=Number.isFinite(ns)&&Number.isFinite(fs)&&ns>0&&fs>ns?{near:ns,far:fs}:null,!n){");
+            // A zero near plane is valid only for the orthographic projection, which restoreViewCamera has already set.
+            "restoreViewCamera({position:e,target:t,up:n,fov:s,orthographicHeight:r,near:ns,far:fs}){let o=new P(...e),a=new P(...t);if(this.resetCameraStyle(),this.nwcClip=Number.isFinite(ns)&&Number.isFinite(fs)&&(ns>0||ns===0&&this.camera.isOrthographicCamera)&&fs>ns?{near:ns,far:fs}:null,!n){");
         return ReplaceEntry(viewer,
             "let s=this._rangeSphere();if(s){let r=s.center.clone().sub(e.position),o=new P(0,0,-1).applyQuaternion(e.quaternion);e.far=Math.max(1e-6,(r.length()+s.radius)*mp);let a=r.dot(o)-s.radius;e.near=Math.max(a*.95,Math.min(Hh,e.far/2))}e.updateProjectionMatrix()",
             "let s=this._rangeSphere();if(this.nwcClip)e.near=this.nwcClip.near,e.far=this.nwcClip.far;else if(s){let r=s.center.clone().sub(e.position),o=new P(0,0,-1).applyQuaternion(e.quaternion);e.far=Math.max(1e-6,(r.length()+s.radius)*mp);let a=r.dot(o)-s.radius;e.near=Math.max(a*.95,Math.min(Hh,e.far/2))}e.updateProjectionMatrix()");
@@ -271,9 +275,11 @@ internal static class PackedHtmlViewer
             json.WriteEndArray();
         });
 
+    // A perspective camera needs a positive near plane; an orthographic one may start at zero.
     private static bool HasClip(SceneCamera camera) =>
         double.IsFinite(camera.NearDistance) && double.IsFinite(camera.FarDistance) &&
-        camera.NearDistance > 0 && camera.FarDistance > camera.NearDistance;
+        (camera.NearDistance > 0 || camera.NearDistance == 0 && camera.Projection == SceneProjection.Orthographic) &&
+        camera.FarDistance > camera.NearDistance;
 
     private static void WriteViewReview(Utf8JsonWriter json, NwcSceneViewpointReview review, SceneDocument scene)
     {

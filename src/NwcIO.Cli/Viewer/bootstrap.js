@@ -163,7 +163,9 @@
     const binary = document.createElement("script");
     binary.type = "application/octet-stream";
     binary.id = "ioviewer-bin";
-    binary.nwcioBytes = new Uint8Array(await unpack("bin", true).arrayBuffer());
+    // A model without geometry writes no binary packet; the viewer then reads an empty payload.
+    const binaryPacket = unpack("bin", true);
+    binary.nwcioBytes = binaryPacket ? new Uint8Array(await binaryPacket.arrayBuffer()) : new Uint8Array(0);
     document.body.append(binary);
     const meta = await readMetadata(unpack("meta", true));
     const viewOptics = unpack("view-optics", true);
