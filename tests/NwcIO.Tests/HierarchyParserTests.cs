@@ -354,6 +354,33 @@ public class HierarchyParserTests
         Assert.Single(leaf.Properties);
     }
 
+    [Theory]
+    [InlineData("json")]
+    [InlineData("extra")]
+    [InlineData("item")]
+    [InlineData("path")]
+    [InlineData("embedded.png")]
+    public void ReadMaterialJson_IgnoredStringsStillRequireValidUtf8(string ignoredString)
+    {
+        byte[] bytes = new LcGraphWriter()
+            .Str("json").Str("extra").Int(1)
+            .Str("item").Int(1).Str("path").Str("embedded.png")
+            .Long(3).Int(0x00332211)
+            .ToArray(padTo8: false);
+        var reader = new LcObjectReader(bytes, "material");
+        HierarchyParser.ReadMaterialJson(reader, readTexture: false);
+        Assert.Equal(bytes.Length, reader.Position);
+
+        int offset = bytes.AsSpan().IndexOf(System.Text.Encoding.UTF8.GetBytes(ignoredString));
+        Assert.True(offset >= 0);
+        bytes[offset] = 0xFF;
+
+        var error = Assert.Throws<InvalidDataException>(() =>
+            HierarchyParser.ReadMaterialJson(new LcObjectReader(bytes, "material"), readTexture: false));
+
+        Assert.EndsWith(": string is not valid UTF-8", error.Message);
+    }
+
     [Fact]
     public void Read_ExtraWithSharedMaterial_KeepsFollowingProperty()
     {
