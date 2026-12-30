@@ -221,8 +221,12 @@ otherwise opening throws an `ArgumentException`. Operations that need the tree, 
 saving and the `NwcIO.Scene` conversion, require an ordinary open.
 
 The reader validates the hierarchy and the expansion limits before the first call, and the fragment links too when
-`ReadMeshes` or `ReadTransforms` is enabled. Each distinct stored node and property tab stays in memory until the last
-call, so the saving is largest for models with many repeated subtrees and small for models with mostly unique properties. Treat the data as read-only and copy what you need to keep. Cancellation is checked before each node. A callback
+`ReadMeshes` or `ReadTransforms` is enabled. This check does not keep the properties: they are read again just before
+the call that delivers them. The inflated hierarchy and property streams and the stored nodes stay in memory until the
+last call, and so do shared tabs and the properties of repeated subtrees, each of which is delivered as one instance.
+All other properties can be collected as soon as you release them.
+
+Treat the data as read-only and copy what you need to keep. Cancellation is checked before each node. A callback
 exception aborts the open and propagates to the caller. Discard partial results if opening fails or is cancelled.
 Open each model separately, as for placements: ids are local to one document and the handler does not identify the file.
 

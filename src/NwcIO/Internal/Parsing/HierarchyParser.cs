@@ -330,12 +330,13 @@ internal static class HierarchyParser
         return Expand(top, rootName, total, includeProperties, guids);
     }
 
-    /// <summary>Like <see cref="Read"/>, but gives each node to <paramref name="handler"/> after all checks instead of building the tree.</summary>
+    /// <summary>Like <see cref="Read"/>, but gives each node to <paramref name="handler"/> after all checks instead of building the tree.
+    /// The checks keep only where each tab starts. Its properties are read again for the callback, and kept only if they come up again.</summary>
     public static void Visit(byte[] data, string rootName, bool includeProperties, IReadOnlyList<Guid> guids,
         Func<IReadOnlyList<byte[]>?> partitionProps, int maxExpandedPropertyReferences, SharedNodeTable? sharedNodes,
         NwcNodeOccurrenceHandler handler, CancellationToken cancellationToken)
     {
-        var (top, _) = ReadStored(data, guids.Count, partitionProps, maxExpandedPropertyReferences, sharedNodes);
+        var (top, _) = ReadStored(data, guids.Count, partitionProps, maxExpandedPropertyReferences, sharedNodes, materializeProperties: false);
         Walk(top, rootName, includeProperties, guids, handler, cancellationToken);
     }
 
@@ -384,9 +385,14 @@ internal static class HierarchyParser
             partitionProps = () => roots;
         }
 
-        return new Parser(new LcObjectReader(data, Segment), guidCount, partitionProps ?? (() => null),
+        return new Parser(CreateReader(data, Segment, materializeProperties), guidCount, partitionProps ?? (() => null),
             maxExpandedPropertyReferences, sharedNodes, materializeProperties).ReadStream(withoutPropertyCounts);
     }
+
+    // Without properties, names and tabs keep only their positions until something refers back to them.
+    private static LcObjectReader CreateReader(byte[] data, string segment, bool materializeProperties) => materializeProperties
+        ? new(data, segment)
+        : new(data, segment, rereadableClasses: [52, 86, 66, 70, 76, 98], keepReferenced: true);
 
     /// <summary>Reads a class-185 body (material JSON with embedded files, docs/format-notes.md §2.2), which the fragments stream holds too.</summary>
     internal static object ReadMaterialJson(LcObjectReader reader, bool readTexture = false)
@@ -434,7 +440,7 @@ internal static class HierarchyParser
     private static bool IsIfcGlobalId(string? text) =>
         text is { Length: 22 } && text[0] is >= '0' and <= '3' && text.All(c => c is (>= '0' and <= '9') or (>= 'A' and <= 'Z') or (>= 'a' and <= 'z') or '_' or '$');
 
-    private static string? FindSourceIfcGlobalId(List<NwcPropertyTab> tabs)
+    internal static string? FindSourceIfcGlobalId(List<NwcPropertyTab> tabs)
     {
         string? id = null;
         foreach (var tab in tabs)
@@ -497,7 +503,7 @@ internal static class HierarchyParser
                 Parent = parent,
                 MaterialName = node.MaterialName ?? parent?.MaterialName,
                 Transform = node.Transform,
-                SourceIfcGlobalId = node.SourceIfcGlobalId,
+                SourceIfcGlobalId = item.SourceIfcGlobalId,
                 IsElement = item.IsElement,
                 IsLinkPlacement = item.IsLinkPlacement,
                 ElementGuid = item.ElementGuid,
@@ -566,6 +572,7 @@ internal static class HierarchyParser
         {
             cancellationToken.ThrowIfCancellationRequested();
             var (node, parentId, elementId) = item;
+            var tabs = node.Tabs ?? (node.StoredTabs is { } stored ? ReadTabs(node, stored) : null);
             bool isLinkPlacement = false;
             Guid? elementGuid = null;
             string? ifcGlobalId = null;
@@ -584,22 +591,41 @@ internal static class HierarchyParser
                 {
                     elementId = id;
                     elementGuid = guids[node.X - 1];
-                    ifcGlobalId = (node.Tabs is null ? null : IfcParameter(node.Tabs)) ?? IfcGuid.ToIfcGuid(elementGuid.Value);
+                    ifcGlobalId = (tabs is null ? null : IfcParameter(tabs)) ?? IfcGuid.ToIfcGuid(elementGuid.Value);
                     firstByX.Add(node.X, (id, parentId));
                 }
             }
 
-            handler(new NwcNodeOccurrence(id, parentId < 0 ? null : parentId, elementId < 0 ? null : elementId, node, includeProperties,
+            handler(new NwcNodeOccurrence(id, parentId < 0 ? null : parentId, elementId < 0 ? null : elementId, node, tabs, includeProperties,
                 isLinkPlacement, elementGuid, ifcGlobalId));
             for (int i = node.Children.Length - 1; i >= 0; i--)
             {
+                node.Children[i].IsRepeated |= node.IsRepeated;
                 pending.Push((node.Children[i], id, elementId));
             }
+        }
+
+        // Only what comes up again is kept, so every tab is read once here.
+        static List<NwcPropertyTab> ReadTabs(Node node, StoredTab[] stored)
+        {
+            var tabs = new List<NwcPropertyTab>(stored.Length);
+            foreach (var tab in stored)
+            {
+                tabs.Add(tab.Owner.ReadTab(tab));
+            }
+
+            if (node.IsRepeated)
+            {
+                node.Tabs = tabs;
+            }
+
+            return tabs;
         }
     }
 
     // A stored node object; a back-referenced one is shared, so it can expand to several NwcNodes. Tabs holds one reference per
     // property tab slot, a back-referenced tab being the same object, so tabs and records are copied only by Expand, after the caps passed.
+    // StoredTabs replaces Tabs when the properties were only checked: Walk reads them for each occurrence.
     // OwnProperties counts the records plus one per tab slot, the references each occurrence copies. MaterialName is the name of the
     // node's first class-31 slot ("" for a null name), null without one.
     internal sealed record Node(
@@ -610,14 +636,21 @@ internal static class HierarchyParser
         bool IsHidden,
         string? MaterialName,
         NwcTransform? Transform,
-        string? SourceIfcGlobalId,
         List<NwcPropertyTab>? Tabs,
+        StoredTab[]? StoredTabs,
         List<NwcHyperlink>? Hyperlinks,
         long OwnProperties,
         Node[] Children,
         long Size,
         long PropertyReferences,
-        int Height);
+        int Height)
+    {
+        // Walk sets it on a repeated node.
+        public List<NwcPropertyTab>? Tabs { get; set; } = Tabs;
+
+        // A slot refers back to this node; Walk passes it on to the nodes below.
+        public bool IsRepeated { get; set; }
+    }
 
     // A class-52 object: display name and internal name.
     private sealed record Username(int Id, string? Display, string? Internal);
@@ -625,17 +658,19 @@ internal static class HierarchyParser
     // A class-31 object: its material name.
     private sealed record Material(string? Name);
 
-    // Keep a tab's record count on its pointer, including for later references to the same tab.
-    private readonly record struct PropertyTabCount(int Records);
-    private static readonly object SinglePropertyCount = new PropertyTabCount(1);
+    // Where a tab is stored: the parser of its stream, its object id and the position of its body there.
+    internal readonly record struct StoredTab(Parser Owner, int Id, int Position);
 
-    private sealed class Parser
+    // A tab that was only checked, and its record count.
+    private sealed record CheckedTab(StoredTab Tab, int Records);
+
+    internal sealed class Parser
     {
         private readonly LcObjectReader _reader;
         private readonly int _guidCount;
         private readonly int _maxExpandedPropertyReferences;
         private readonly SharedNodeTable? _sharedNodes;
-        private readonly bool _materializeProperties;
+        private bool _materializeProperties;
 
         // Null in a parser of one LcOaPartitionProps stream, which holds roots and no nodes.
         private readonly Func<IReadOnlyList<byte[]>?>? _partitionProps;
@@ -688,6 +723,23 @@ internal static class HierarchyParser
 
         public void ReadEnd() => _reader.ReadEnd();
 
+        /// <summary>The properties of a <see cref="StoredTab"/>, once the whole hierarchy is checked.</summary>
+        public NwcPropertyTab ReadTab(StoredTab tab)
+        {
+            if (_reader.FindKept(tab.Id) is NwcPropertyTab shared)
+            {
+                return shared;
+            }
+
+            _materializeProperties = true;
+            var read = (NwcPropertyTab)_reader.ReadAgain(tab.Id, tab.Position, _readBody);
+            _reader.ReplaceKept(tab.Id, read);
+            return read;
+        }
+
+        // In a tab body, before its first pointer.
+        private StoredTab Here => new(this, _reader.Next - 1, _reader.Position);
+
         private object ReadBody(int classId) => classId switch
         {
             53 or 22 or 32 => ReadNode(classId),
@@ -725,7 +777,10 @@ internal static class HierarchyParser
                 _continuation = topLevel
                     ? (i + 1 < count ? Continuation.TopLevelNode : Continuation.HierarchyTail)
                     : (i + 1 < count ? Continuation.PartitionChild : Continuation.ParentTrailer);
-                nodes.Add((Node)_reader.ReadPointer(allowedClasses, _readBody, allowNull: false, slot: slot)!);
+                bool backReference = _reader.PeekInt32() == 1;
+                var node = (Node)_reader.ReadPointer(allowedClasses, _readBody, allowNull: false, slot: slot)!;
+                node.IsRepeated |= backReference;
+                nodes.Add(node);
             }
 
             _continuation = enclosing;
@@ -761,6 +816,7 @@ internal static class HierarchyParser
 
             int attributeCount = _reader.ReadCount(4);
             List<NwcPropertyTab>? tabs = null;
+            List<StoredTab>? storedTabs = null;
             List<NwcHyperlink>? hyperlinks = null;
             long ownProperties = 0;
             string? materialName = null;
@@ -770,8 +826,9 @@ internal static class HierarchyParser
                 // A null slot takes the next LcOaPartitionProps root (docs/format-notes.md §2.2.1); a stored node is read once, so a shared one takes its roots once.
                 switch (_reader.ReadPointer(AttributeClasses, _readBody) ?? _roots!.Take())
                 {
-                    case PropertyTabCount count:
-                        ownProperties = checked(ownProperties + count.Records + 1);
+                    case CheckedTab { Tab: var stored, Records: var count }:
+                        (storedTabs ??= []).Add(stored);
+                        ownProperties = checked(ownProperties + count + 1);
                         break;
                     case NwcPropertyTab tab:
                         (tabs ??= []).Add(tab);
@@ -803,8 +860,7 @@ internal static class HierarchyParser
             }
 
             var (size, propertyReferences, height) = Measure(children, ownProperties);
-            var sourceIfcGlobalId = tabs is null ? null : FindSourceIfcGlobalId(tabs);
-            return new Node(classId, name ?? username?.Display ?? "", username?.Internal ?? "", x, hidden, materialName, transform, sourceIfcGlobalId, tabs, hyperlinks, ownProperties, children, size, propertyReferences, height);
+            return new Node(classId, name ?? username?.Display ?? "", username?.Internal ?? "", x, hidden, materialName, transform, tabs, storedTabs?.ToArray(), hyperlinks, ownProperties, children, size, propertyReferences, height);
         }
 
         // Looks past a null username without consuming it: any flags, then X = 0, Y = 0 and one child.
@@ -1094,6 +1150,7 @@ internal static class HierarchyParser
         // Class 86 (docs/format-notes.md §2.2): [str name][ptr username][i32 flags][i32 n] n x ([ptr key][i32 type][value]); one record per item.
         private object ReadPropertyTab()
         {
+            var here = Here;
             string? name = ReadPropertyString();
             var username = ReadUsername("class-86 tab username");
             _reader.ReadInt32();
@@ -1121,7 +1178,7 @@ internal static class HierarchyParser
                 });
             }
 
-            if (records is null) return new PropertyTabCount(count);
+            if (records is null) return new CheckedTab(here, count);
             return new NwcPropertyTab { Name = tab, InternalName = username.Internal, Properties = records };
         }
 
@@ -1176,6 +1233,7 @@ internal static class HierarchyParser
         // a one-property tab named by its key.
         private object ReadElementId()
         {
+            var here = Here;
             if (_reader.ReadString() is not null)
             {
                 throw _reader.Fail("class-66 name is not null");
@@ -1199,7 +1257,7 @@ internal static class HierarchyParser
                 throw _reader.Fail($"class-66 value {value} is outside 1..{int.MaxValue}");
             }
 
-            if (!_materializeProperties) return SinglePropertyCount;
+            if (!_materializeProperties) return new CheckedTab(here, 1);
             bool wide = !(legacyFlags && fitsLegacyRange);
             return SingleProperty(key, wide ? 15 : 2, value.ToString(CultureInfo.InvariantCulture), wide ? value : null);
         }
@@ -1207,20 +1265,22 @@ internal static class HierarchyParser
         // Class 70 stores a string value in the name field, followed by its key and flags.
         private object ReadStringProperty()
         {
+            var here = Here;
             string? value = ReadPropertyString();
             var key = ReadUsername();
             _reader.ReadInt32();
-            return _materializeProperties ? SingleProperty(key, 4, value) : SinglePropertyCount;
+            return _materializeProperties ? SingleProperty(key, 4, value) : new CheckedTab(here, 1);
         }
 
         // Class 76 keeps its optional label and its text value in separate strings.
         private object ReadTextProperty()
         {
+            var here = Here;
             string? label = ReadPropertyString();
             var key = ReadUsername();
             _reader.ReadInt32();
             string? value = ReadPropertyString();
-            return _materializeProperties ? SingleProperty(key, 4, value, label: label) : SinglePropertyCount;
+            return _materializeProperties ? SingleProperty(key, 4, value, label: label) : new CheckedTab(here, 1);
         }
 
         // Class 92 publish metadata has four strings on each side of the aligned timestamps.
@@ -1257,7 +1317,7 @@ internal static class HierarchyParser
         // Legacy class 98: an unnamed attribute with one named group of vectors (8) and points (9).
         private object ReadPlaneProperty()
         {
-            int id = _reader.Next - 1;
+            var here = Here;
             if (_reader.ReadString() is not null || !_reader.NextWordsAre([0, 0, 1]))
             {
                 throw _reader.Fail("unsupported class-98 plane header");
@@ -1285,7 +1345,7 @@ internal static class HierarchyParser
 
                 records?.Add(new NwcPropertyRecord
                 {
-                    FirstInt = id,
+                    FirstInt = here.Id,
                     Tag = 98,
                     Name = name,
                     Class = tab,
@@ -1294,7 +1354,7 @@ internal static class HierarchyParser
                 });
             }
 
-            if (records is null) return new PropertyTabCount(count);
+            if (records is null) return new CheckedTab(here, count);
             return new NwcPropertyTab { Name = tab, Properties = records };
         }
 
@@ -1677,7 +1737,7 @@ internal static class HierarchyParser
             }
         }
 
-        private Parser Current() => _current ??= new Parser(new LcObjectReader(_streams[_stream], $"{PropsSegment} stream {_stream}"),
+        private Parser Current() => _current ??= new Parser(CreateReader(_streams[_stream], $"{PropsSegment} stream {_stream}", _materializeProperties),
             0, null, materializeProperties: _materializeProperties);
     }
 }

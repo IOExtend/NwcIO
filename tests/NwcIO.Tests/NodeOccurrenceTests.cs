@@ -106,10 +106,99 @@ public class NodeOccurrenceTests
             Assert.Equal((node.IsElement, node.IsLinkPlacement), (copy.IsElement, copy.IsLinkPlacement));
             Assert.Equal((node.ElementGuid, node.IfcGlobalId, node.SourceIfcGlobalId), (copy.Guid, copy.Ifc, copy.SourceIfc));
             Assert.Equal(node.PropertyTabs.Select(t => (t.Name, t.InternalName)), copy.Tabs.Select(t => (t.Name, t.InternalName)));
-            Assert.Equal(node.Properties.Select(p => (p.Name, p.InternalName, p.Class, p.TabInternalName, p.ValueType, p.Value, p.IntValue)),
-                copy.Tabs.SelectMany(t => t.Properties).Select(p => (p.Name, p.InternalName, p.Class, p.TabInternalName, p.ValueType, p.Value, p.IntValue)));
+            AssertSameProperties(node, copy.Tabs);
             Assert.Equal(node.Hyperlinks.Select(h => h.ToString()), copy.Links.Select(h => h.ToString()));
         }
+    }
+
+    private static void AssertSameProperties(NwcNode node, NwcPropertyTab[] tabs) => Assert.Equal(
+        node.Properties.Select(p => (p.FirstInt, p.Tag, p.Name, p.InternalName, p.Class, p.TabInternalName, (p.ValueType, p.Value, p.IntValue))),
+        tabs.SelectMany(t => t.Properties).Select(p => (p.FirstInt, p.Tag, p.Name, p.InternalName, p.Class, p.TabInternalName, (p.ValueType, p.Value, p.IntValue))));
+
+    // Every attribute class that gives a tab, with new and back-referenced names, and a tab of the hierarchy placed by reference.
+    [Fact]
+    public void Open_DeliversTabsOfEveryClassWithSharedNames()
+    {
+        var hierarchy = HierarchyParserTests.Begin(roots: [6]);
+        HierarchyParserTests.Group(hierarchy, 2);
+        int tab = 0;
+        HierarchyParserTests.Leaf(hierarchy, 2, w =>
+        {
+            tab = w.New(86);
+            w.Str(null);
+            int name = HierarchyParserTests.Username(w, "Tab", "lcTab");
+            w.Int(0).Int(3);
+            int key = HierarchyParserTests.Username(w, "Key", "lcKey");
+            w.Int(4).Str("text");
+            w.Ref(key).Int(8);
+            HierarchyParserTests.Username(w, "Value", null);
+            w.Ref(name).Int(8).Ref(key);
+            w.Null();
+        });
+        HierarchyParserTests.Leaf(hierarchy, 6, w => w.Ref(tab).Null().Null().Null().Null().Null());
+
+        var props = new LcGraphWriter();
+        props.New(86);
+        props.Str("First");
+        int shared = HierarchyParserTests.Username(props, "Shared", "lcShared");
+        props.Int(0).Int(2);
+        props.Ref(shared).Int(15).Long(-5);
+        HierarchyParserTests.Username(props, "Other", "lcOther");
+        props.Int(5).Long(1_700_000_000);
+        props.New(66);
+        props.Str(null).Ref(shared).Int(0x01000000).Long(42);
+        props.New(70);
+        props.Str("string value").Ref(shared).Int(0);
+        props.New(76);
+        props.Str("Label").Ref(shared).Int(0).Str("text value");
+        props.New(98);
+        props.Str(null).Int(0).Int(0).Int(1).Str("Plane").Int(1).Str("Normal").Int(8).Double(0).Double(0).Double(1);
+        props.New(86);
+        props.Str("Last").Ref(shared).Int(0).Int(0);
+
+        byte[] bytes = SyntheticNwcFile.Build(HierarchyParserTests.End(hierarchy), null, [], [], partitionProps: [props.ToArray()]);
+        var expected = Preorder(Open(bytes, TreeOnly).RootNode!);
+        var copies = new List<Copy>();
+        Open(bytes, new() { ReadMeshes = false, OnNodeOccurrence = o => copies.Add(CopyOf(o)) });
+
+        Assert.Equal([0, 0, 2, 6], expected.Select(n => n.PropertyTabs.Count));
+        Assert.Equal(["string value", "text value"], expected[3].Properties.Where(p => p.ValueType == 4 && p.Value != "text").Select(p => p.Value));
+        Assert.Equal(expected.Count, copies.Count);
+        for (int i = 0; i < copies.Count; i++)
+        {
+            Assert.Equal(expected[i].PropertyTabs.Select(t => (t.Name, t.InternalName, t.Properties.Count)),
+                copies[i].Tabs.Select(t => (t.Name, t.InternalName, t.Properties.Count)));
+            AssertSameProperties(expected[i], copies[i].Tabs);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Open_ReleasesTheTabsOfDeliveredNodes(bool partition)
+    {
+        const int Count = 20_000;
+        var (hierarchy, props) = SyntheticTree.Write(1, new TreeNode("Group", "Group", Children: [.. Enumerable.Range(0, Count).Select(i =>
+        {
+            var tab = new Tab("T", "T", "t", new Prop("P", "p", 2, i));
+            return new TreeNode("Leaf", "Solid", Slots: [partition ? new PTab(tab) : new HTab(tab)]);
+        })]));
+        var delivered = new List<WeakReference>(Count);
+        int alive = -1;
+        Open(SyntheticNwcFile.Build(hierarchy, null, [], [], partitionProps: partition ? props : null), new()
+        {
+            ReadMeshes = false,
+            OnNodeOccurrence = o =>
+            {
+                if (o.Tag != 22) return;
+                delivered.Add(new WeakReference(o.PropertyTabs[0]));
+                if (delivered.Count < Count) return;
+                GC.Collect();
+                alive = delivered.Count(t => t.IsAlive);
+            },
+        });
+
+        Assert.InRange(alive, 0, Count / 10);
     }
 
     [Fact]
@@ -195,6 +284,68 @@ public class NodeOccurrenceTests
 
         Assert.Equal((Count, readProperties ? 24 * Count : 0), (calls, properties));
         Assert.True(last - first < Count, $"{last - first} bytes allocated between the first and last leaf");
+    }
+
+    [Fact]
+    public void Open_RepeatedSubtreesReadTheirPropertiesOnce()
+    {
+        const int Leaves = 1_000;
+        var subtree = new TreeNode("Model", "Group", Children: [.. Enumerable.Range(0, Leaves).Select(i =>
+            new TreeNode("Leaf", "Solid", Slots: [new HTab(new Tab("T", "T", "t", [.. Enumerable.Repeat(new Prop("P", "p", 2, i), 4)]))]))]);
+        var (hierarchy, _) = SyntheticTree.Write(1, new TreeNode("Host", "Group", Children: [subtree, subtree, subtree]));
+        var delivered = new List<NwcPropertyTab>();
+        Open(SyntheticNwcFile.Build(hierarchy, null, [], []), new()
+        {
+            ReadMeshes = false,
+            OnNodeOccurrence = o => delivered.AddRange(o.PropertyTabs),
+        });
+
+        Assert.Equal(3 * Leaves, delivered.Count);
+        Assert.Equal(Leaves, delivered.Distinct(ReferenceEqualityComparer.Instance).Count());
+    }
+
+    // One tab in many slots is read once and delivered as one instance, in the hierarchy and below a repeated group.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void Open_ATabSharedByNodesIsOneInstance(int placements)
+    {
+        var tab = new HTab(new Tab("T", "T", "t", new Prop("P", "p", 4, "value")));
+        var group = new TreeNode("Model", "Group", Children: [.. Enumerable.Range(0, 100).Select(_ => new TreeNode("Leaf", "Solid", Slots: [tab, tab]))]);
+        var (hierarchy, _) = SyntheticTree.Write(1, new TreeNode("Host", "Group", Children: [.. Enumerable.Repeat(group, placements)]));
+        var delivered = new List<NwcPropertyTab>();
+        Open(SyntheticNwcFile.Build(hierarchy, null, [], []), new()
+        {
+            ReadMeshes = false,
+            OnNodeOccurrence = o => delivered.AddRange(o.PropertyTabs),
+        });
+
+        Assert.Equal(200 * placements, delivered.Count);
+        Assert.Equal("value", Assert.Single(delivered.Distinct(ReferenceEqualityComparer.Instance).Cast<NwcPropertyTab>()).Properties[0].Value);
+    }
+
+    // A hyperlink category can be any known object, so a node can be read while its owner's slots are still being read.
+    [Fact]
+    public void Open_ANodeInsideAHyperlinkLeavesTheTabsOfItsOwner()
+    {
+        var hierarchy = HierarchyParserTests.Begin();
+        HierarchyParserTests.Group(hierarchy, 1);
+        HierarchyParserTests.Leaf(hierarchy, 3, w =>
+        {
+            HierarchyParserTests.PropertyTab(w, 2);
+            w.New(79);
+            w.Str(null).Int(0).Int(0).Int(1).Str("a").Str("b");
+            HierarchyParserTests.Leaf(w, 1, inner => HierarchyParserTests.PropertyTab(inner, 1));
+            w.Int(0);
+            HierarchyParserTests.PropertyTab(w, 3);
+        });
+        byte[] bytes = SyntheticNwcFile.Build(HierarchyParserTests.End(hierarchy), null, [], []);
+        var expected = Preorder(Open(bytes, TreeOnly).RootNode!);
+        var counts = new List<int[]>();
+        Open(bytes, new() { ReadMeshes = false, OnNodeOccurrence = o => counts.Add([.. o.PropertyTabs.Select(t => t.Properties.Count)]) });
+
+        Assert.Equal([2, 3], expected[2].PropertyTabs.Select(t => t.Properties.Count));
+        Assert.Equal(expected.Select(n => n.PropertyTabs.Select(t => t.Properties.Count).ToArray()), counts);
     }
 
     [Theory]

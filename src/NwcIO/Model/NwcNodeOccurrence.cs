@@ -12,15 +12,17 @@ public readonly ref struct NwcNodeOccurrence
 {
     private static readonly IReadOnlyList<NwcPropertyTab> NoTabs = [];
     private static readonly IReadOnlyList<NwcHyperlink> NoHyperlinks = [];
+    private readonly List<NwcPropertyTab>? _tabs;
     private readonly bool _includeProperties;
 
-    internal NwcNodeOccurrence(int id, int? parentId, int? elementId, HierarchyParser.Node stored, bool includeProperties,
-        bool isLinkPlacement, Guid? elementGuid, string? ifcGlobalId)
+    internal NwcNodeOccurrence(int id, int? parentId, int? elementId, HierarchyParser.Node stored,
+        List<NwcPropertyTab>? tabs, bool includeProperties, bool isLinkPlacement, Guid? elementGuid, string? ifcGlobalId)
     {
         Id = id;
         ParentId = parentId;
         ElementId = elementId;
         Stored = stored;
+        _tabs = tabs;
         _includeProperties = includeProperties;
         IsLinkPlacement = isLinkPlacement;
         ElementGuid = elementGuid;
@@ -63,7 +65,7 @@ public readonly ref struct NwcNodeOccurrence
     public string? IfcGlobalId { get; }
 
     /// <inheritdoc cref="NwcNode.SourceIfcGlobalId"/>
-    public string? SourceIfcGlobalId => Stored.SourceIfcGlobalId;
+    public string? SourceIfcGlobalId => _tabs is null ? null : HierarchyParser.FindSourceIfcGlobalId(_tabs);
 
     /// <inheritdoc cref="NwcNode.Transform"/>
     public NwcTransform? Transform => Stored.Transform;
@@ -72,7 +74,7 @@ public readonly ref struct NwcNodeOccurrence
     /// The property tabs in slot order; empty when <see cref="NwcReaderOptions.ReadPropertyRecords"/> is false. Their records in
     /// order are <see cref="NwcNode.Properties"/>. Occurrences that share a tab get the same instance.
     /// </summary>
-    public IReadOnlyList<NwcPropertyTab> PropertyTabs => (_includeProperties ? Stored.Tabs : null) ?? NoTabs;
+    public IReadOnlyList<NwcPropertyTab> PropertyTabs => (_includeProperties ? _tabs : null) ?? NoTabs;
 
     /// <summary>The hyperlinks of the node; empty when <see cref="NwcReaderOptions.ReadPropertyRecords"/> is false.</summary>
     public IReadOnlyList<NwcHyperlink> Hyperlinks => (_includeProperties ? Stored.Hyperlinks : null) ?? NoHyperlinks;

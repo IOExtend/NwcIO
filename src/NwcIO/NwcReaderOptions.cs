@@ -64,7 +64,8 @@ public sealed class NwcReaderOptions
     /// <remarks>
     /// Stored meshes refer to tree nodes, so set a placement callback too or turn <see cref="ReadMeshes"/> off; opening throws
     /// <see cref="ArgumentException"/> otherwise. The reader validates the hierarchy and checks the expansion limits before the
-    /// first call. Each distinct stored node and property tab stays in memory until the last call.
+    /// first call. Stored nodes stay in memory until the last call, properties only when they are shared
+    /// or belong to a repeated subtree.
     /// <see cref="Model.NwcNode.IsLinkRoot"/> is not available, because a later occurrence can set it on an earlier one.
     /// Open one document at a time and do not pass this handler to assembly loaders: IDs are local to each document.
     /// Treat the borrowed data as read-only and copy what you need to keep. Callback exceptions abort the open; discard partial
