@@ -155,6 +155,46 @@ public sealed class PackedHtmlViewerReviewTests
         Assert.Equal(2, review.LastSourceModelId);
     }
 
+    [Fact]
+    public void CliHtmlViewer_FederationSavedCamera_IsKeptWithResolvedComponent()
+    {
+        string path = TemporaryHtml();
+        try
+        {
+            // The .nwf shell is not a drawable model, but its saved camera still belongs in the page.
+            var shell = NwcDocument.Create(
+                fileInfo: new NwcFileInfo { SourcePath = Path.Combine(Path.GetTempPath(), "federation.nwf") },
+                savedViewpoints:
+                [
+                    new NwcSavedViewpoint
+                    {
+                        Name = "Federation view",
+                        Camera = new NwcCamera
+                        {
+                            Position = new NwcIO.Model.Vector3d(0, 0, 20),
+                            Rotation = Quaterniond.Identity,
+                            FieldOfView = 60,
+                        },
+                    },
+                ],
+                rootNode: new NwcNode { Id = 0, Name = "Federation", Class = "Model" });
+            var component = NwcDocument.Create(
+                fileInfo: new NwcFileInfo { SourcePath = Path.Combine(Path.GetTempPath(), "component.nwc") },
+                rootNode: new NwcNode { Id = 0, Name = "Component", Class = "Model" });
+
+            NwcIO.Cli.CliHtmlViewer.Save(path, NwcAssembly.Create("Federation", shell, component), NwcLengthUnit.Meters, TextWriter.Null);
+            string html = File.ReadAllText(path);
+            using var meta = ReadPackedMetadata(html, "meta");
+            Assert.Equal(1, meta.RootElement.GetProperty("viewpoints").GetArrayLength());
+            using var optics = ReadPackedMetadata(html, "view-optics");
+            Assert.Single(optics.RootElement.EnumerateArray());
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     private static SceneDocument TwoModelScene()
     {
         var scene = new SceneDocument();

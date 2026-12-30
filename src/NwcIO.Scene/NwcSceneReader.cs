@@ -75,7 +75,8 @@ public static partial class NwcSceneReader
     /// <summary>
     /// Converts every model file of an assembly into one scene, with one <see cref="SceneModel"/> per document.
     /// Keys come from the source file name and are de-duplicated with a numeric suffix. The .nwf document itself
-    /// is skipped when the assembly has component models.
+    /// is skipped when the assembly has component models; its saved cameras are kept in the scene, without its
+    /// visibility, section or appearance state.
     /// </summary>
     /// <param name="assembly">The federated assembly or opened .nwf file.</param>
     /// <param name="options">Conversion options; <see cref="NwcSceneOptions.ModelKey"/> names the first converted model.</param>
@@ -99,6 +100,9 @@ public static partial class NwcSceneReader
         {
             documents = assembly.Models.ToList();
         }
+
+        // Shells left out of the drawable models: they keep their saved cameras, but no other state.
+        var shells = assembly.Models.Except(documents).ToList();
 
         var scene = new SceneDocument { Title = assembly.Name };
         var diagnostics = new List<SceneDiagnostic>();
@@ -144,6 +148,10 @@ public static partial class NwcSceneReader
             }
         }
 
+        double? viewScale = mixedUnits ? null
+            : (commonUnit ?? NwcLengthUnit.Unknown).GetMetresPerUnit() ?? (options?.PreserveGeometry == true ? 1.0 : null);
+        AddFederationViewpoints(scene, shells, viewScale, diagnostics);
+
         // References OpenNwf could not load: the scene holds nothing of them (the .nwf shell's own xrefs-skipped is not reported).
         if (assembly.UnresolvedXRefs.Count > 0)
         {
@@ -175,6 +183,42 @@ public static partial class NwcSceneReader
     // The first five effective paths, then the count of the rest.
     private static string XRefNames(IReadOnlyList<NwcXRef> references) =>
         string.Join(", ", references.Take(5).Select(r => r.EffectivePath)) + (references.Count > 5 ? $" and {references.Count - 5} more" : "");
+
+    // A federation's .nwf shell draws nothing, but its saved cameras belong to the federation. Its visibility, section and
+    // appearance state is not applied to the component models, so those views carry no review state.
+    private static void AddFederationViewpoints(
+        SceneDocument scene,
+        IReadOnlyList<NwcDocument> shells,
+        double? metresPerUnit,
+        List<SceneDiagnostic> diagnostics)
+    {
+        int kept = 0;
+        int skipped = 0;
+        foreach (var saved in shells.SelectMany(shell => shell.SavedViewpoints))
+        {
+            if (metresPerUnit is double metres && TryMapViewpoint(saved, metres, out var viewpoint))
+            {
+                scene.Viewpoints.Add(viewpoint);
+                kept++;
+            }
+            else
+            {
+                skipped++;
+            }
+        }
+
+        if (skipped > 0)
+        {
+            diagnostics.Add(new SceneDiagnostic(SceneSeverity.Warning, "viewpoints-skipped",
+                FormattableString.Invariant($"{skipped} saved viewpoints of the federation document could not be converted.")));
+        }
+
+        if (kept > 0)
+        {
+            diagnostics.Add(new SceneDiagnostic(SceneSeverity.Info, "federation-viewpoints-cameras-only",
+                FormattableString.Invariant($"{kept} saved viewpoints of the federation document keep their cameras only; its visibility, section and appearance state is not applied.")));
+        }
+    }
 
     private static string? DocumentPath(NwcDocument document) =>
         document.GetLoadedPath() ?? document.FileInfo.SourcePath;
