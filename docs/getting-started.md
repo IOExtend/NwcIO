@@ -131,7 +131,7 @@ doc.SaveHtmlViewer("interactive_site.html", new NwcHtmlViewerOptions
 });
 ```
 
-`NwcHtmlViewerOptions.MaxMeshVertices` (default 500,000) bounds the geometry written to the viewer. Geometry is stored as base64-encoded `Float32` positions and 16-bit indices, so the file stays compact and meshes above 65,535 vertices are split into safe chunks. Meshes that would exceed the remaining vertex budget are skipped instead of silently truncating the model: the HUD shows `Showing N of M meshes`, `NwcHtmlViewerExporter.SaveWithResult` returns the exported and skipped counts, and the CLI prints a warning to stderr. Set the budget to `0` to export a viewer without geometry.
+`NwcHtmlViewerOptions.MaxMeshVertices` (default 500,000) bounds the geometry written by this library API. `NwcHtmlViewerExporter.SaveWithResult` reports meshes that exceed that budget. Set the budget to `0` to export a viewer without geometry. The CLI command below uses a separate compressed viewer export.
 
 ---
 
@@ -155,7 +155,7 @@ Each stream is also bounded by the maximum .NET array length.
 nwcio model.nwd model.json --max-decompressed-stream-bytes 1073741824 --max-total-decompressed-bytes 4294967296
 ```
 
-Run standard coordination and export tasks from your terminal or CI/CD pipelines. Except `--report`, the commands below use frozen features (bug fixes only):
+Run coordination and export tasks from your terminal or CI/CD pipelines. The legacy coordination and interchange exporters are frozen (bug fixes only).
 
 ```bash
 # Inspect scene graph and metadata (diagnostic report goes to stderr)
@@ -171,6 +171,22 @@ nwcio ./site --clash-matrix matrix.json --clash-matrix-md matrix.md --clash-matr
 # 4D TimeLiner: import schedule.xml (when it exists), link it and simulate a date
 nwcio model.nwc --timeliner-xml schedule.xml --link-timeliner --timeliner-simulate 2026-06-01 --timeliner-csv sim.csv
 
-# Standalone 3D HTML WebGL viewer
-nwcio model.nwc --html-viewer viewer.html
+# Compressed standalone 3D HTML WebGL viewer
+nwcio model.nwd --html-viewer viewer.html
 ```
+
+`--html-viewer` embeds compressed shared geometry, placements and element properties inside one HTML that runs
+offline in a browser with WebGL 2 and gzip decompression support. It writes only the viewer unless you also pass a
+primary output path. If a script previously relied on the implicit primary export alongside the viewer, pass
+that path explicitly, for example `nwcio model.nwd model.glb --html-viewer viewer.html`. A positional `.html`
+path still exports an HTML clash report. There is no 500,000-vertex
+export budget. Large models open with automatic rendering detail and let you switch to full detail. Automatic detail
+changes what is drawn in a frame, while the file retains the drawable geometry.
+
+Viewer input defaults to a 4 GiB total decompression limit and the ordinary per-stream limit. The CLI decompression options above can override both limits.
+If the reader cannot determine
+the model length unit, you can supply `--scene-length-unit ft|m|cm|mm` for correct viewer measurements. This
+override does not change the source units in a primary JSON export. Named NWD
+saved views are available in the Views panel with their stored projection, framing and sectioning. The viewer applies
+stored hidden items and supported diffuse color and transparency overrides when present. It starts with the source's
+document visibility. The CLI reports unsupported view records and other source data it cannot convert.

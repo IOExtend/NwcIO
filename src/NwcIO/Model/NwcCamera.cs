@@ -22,7 +22,7 @@ public sealed record NwcCamera
     /// <summary>Distance from the camera eye to the focal/target point.</summary>
     public double FocalDistance { get; init; } = 1.0;
 
-    /// <summary>Vertical field of view in degrees (for perspective projection).</summary>
+    /// <summary>Vertical field of view in degrees. For orthographic cameras the view height is twice the focal distance times the tangent of half this angle.</summary>
     public double FieldOfView { get; init; } = 60.0;
 
     /// <summary>Aspect ratio (width / height) of the camera viewport.</summary>
