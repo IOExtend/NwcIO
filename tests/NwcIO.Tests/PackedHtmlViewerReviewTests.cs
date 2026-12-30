@@ -119,7 +119,10 @@ public sealed class PackedHtmlViewerReviewTests
                     };
                     scene.Viewpoints.Add(viewpoint);
                     reviews.Add(viewpoint, new(new NwcSavedViewpoint { Name = viewpoint.Name, Camera = new NwcCamera() }, 1,
-                        appearance ? null : ids, appearance ? colors : null) { SourceModelId = 1 });
+                        appearance ? null : ids, appearance ? colors : null)
+                    {
+                        SourceModelId = 1,
+                    });
                 }
                 var result = new NwcSceneResult { Document = scene, ViewpointReviews = reviews };
 
