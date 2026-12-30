@@ -35,7 +35,7 @@ public class NodeOccurrenceTests
 
     // A shared subtree, inline and partition properties, a repeated tab, hyperlinks, a sibling pair of one element, an element
     // placed again under another parent, and both sources of IFC ids.
-    private static byte[] Model()
+    private static byte[] Model(byte[]? visibility = null)
     {
         var common = new Tab("Common", "Common", "common", new Prop("Mark", "mark", 4, "M"), new Prop("Count", "count", 2, 7));
         var ifc = new Tab("Element", "Element", "LcRevitData_Element",
@@ -56,7 +56,54 @@ public class NodeOccurrenceTests
         guids[4] = 2;
         Guid.Parse("11111111-2222-3333-4444-555555555555").TryWriteBytes(guids.AsSpan(8));
         Guid.Parse("66666666-7777-8888-9999-aaaaaaaaaaaa").TryWriteBytes(guids.AsSpan(24));
-        return SyntheticNwcFile.Build(hierarchy, null, [], [], partitionProps: props, extraStreams: [("LcOpGuidStore", guids)]);
+        return SyntheticNwcFile.Build(hierarchy, null, [], [], partitionProps: props,
+            extraStreams: visibility is null ? [("LcOpGuidStore", guids)] : [("LcOpGuidStore", guids), ("LcOpShadOverridesElement", visibility)]);
+    }
+
+    // An ordinary read applies the document's visibility overrides to the tree it builds.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Open_AppliesDocumentVisibilityLikeAnOrdinaryRead(bool asynchronous)
+    {
+        var plain = Preorder(Open(Model(), TreeOnly).RootNode!);
+        var host = plain.Single(n => n.Name == "Host");
+        var door = plain.Last(n => n.Name == "Door");
+        Assert.True(host.IsHidden);
+        Assert.False(door.IsHidden);
+        Assert.True(plain.Count(n => n.Name == "Door") > 1);
+
+        // Show the hidden group and hide one occurrence of a repeated node.
+        byte[] bytes = Model(new LcGraphWriter().Int(2).Int(host.Id).Int(0x001).Int(door.Id).Int(0x101).Int(0).ToArray());
+        var expected = Preorder(Open(bytes, TreeOnly).RootNode!).Select(n => n.IsHidden).ToList();
+        Assert.False(expected[host.Id]);
+        Assert.True(expected[door.Id]);
+
+        var hidden = new List<bool>();
+        var options = new NwcReaderOptions { ReadMeshes = false, OnNodeOccurrence = o => hidden.Add(o.IsHidden) };
+        using var input = new MemoryStream(bytes);
+        var document = asynchronous ? await NwcDocument.OpenAsync(input, options) : NwcDocument.Open(input, options);
+
+        Assert.Equal(expected, hidden);
+        Assert.DoesNotContain(document.Diagnostics, d => d.Code == "document-visibility-unreadable");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Open_UnreadableDocumentVisibilityWarnsLikeAnOrdinaryRead(bool missingNode)
+    {
+        // Either the first id past the tree, or a trailer that is not 0. Neither applies the readable override of node 1.
+        int node = missingNode ? Preorder(Open(Model(), TreeOnly).RootNode!).Count : 2;
+        byte[] bytes = Model(new LcGraphWriter().Int(2).Int(1).Int(0x101).Int(node).Int(0x101).Int(missingNode ? 0 : 1).ToArray());
+        var ordinary = Open(bytes, TreeOnly);
+        var hidden = new List<bool>();
+        var document = Open(bytes, new() { ReadMeshes = false, OnNodeOccurrence = o => hidden.Add(o.IsHidden) });
+
+        var expected = Assert.Single(ordinary.Diagnostics, d => d.Code == "document-visibility-unreadable");
+        var warning = Assert.Single(document.Diagnostics, d => d.Code == "document-visibility-unreadable");
+        Assert.Equal((expected.Severity, expected.Message), (warning.Severity, warning.Message));
+        Assert.Equal(Preorder(ordinary.RootNode!).Select(n => n.IsHidden), hidden);
     }
 
     // The flags word of the "Host" group: it follows the class name of its username, a unique "Host" + "Group" pair.

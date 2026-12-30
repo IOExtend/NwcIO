@@ -377,6 +377,11 @@ public sealed partial class NwcDocument
             {
                 guids.AddRange(graph.Guids);
             }
+
+            if (graph.VisibilityError is { } visibilityError)
+            {
+                diagnostics.Add(new NwcDiagnostic(NwcDiagnosticSeverity.Warning, "document-visibility-unreadable", visibilityError));
+            }
         }
         else
         {
@@ -431,7 +436,7 @@ public sealed partial class NwcDocument
         {
             try
             {
-                var visibility = ModelGraphReader.FindNamedStream(container, dbCache, "LcOpShadOverridesElement");
+                var visibility = segments.DocumentVisibility();
                 if (visibility is not null)
                 {
                     NativeViewReview.ApplyDocumentVisibility(await visibility.GetDataAsync().ConfigureAwait(false), rootNode);

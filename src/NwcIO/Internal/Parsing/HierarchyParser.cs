@@ -332,12 +332,14 @@ internal static class HierarchyParser
 
     /// <summary>Like <see cref="Read"/>, but gives each node to <paramref name="handler"/> after all checks instead of building the tree.
     /// The checks keep only where each tab starts. Its properties are read again for the callback, and kept only if they come up again.</summary>
+    /// <param name="visibility">Called with the node count before the first node; gives the hidden flags to deliver by node id.</param>
     public static void Visit(byte[] data, string rootName, bool includeProperties, IReadOnlyList<Guid> guids,
         Func<IReadOnlyList<byte[]>?> partitionProps, int maxExpandedPropertyReferences, SharedNodeTable? sharedNodes,
-        NwcNodeOccurrenceHandler handler, CancellationToken cancellationToken)
+        NwcNodeOccurrenceHandler handler, CancellationToken cancellationToken,
+        Func<long, IReadOnlyDictionary<int, bool>?>? visibility = null)
     {
-        var (top, _) = ReadStored(data, guids.Count, partitionProps, maxExpandedPropertyReferences, sharedNodes, materializeProperties: false);
-        Walk(top, rootName, includeProperties, guids, handler, cancellationToken);
+        var (top, total) = ReadStored(data, guids.Count, partitionProps, maxExpandedPropertyReferences, sharedNodes, materializeProperties: false);
+        Walk(top, rootName, includeProperties, guids, handler, cancellationToken, visibility?.Invoke(total));
     }
 
     // Streaming needs only the expanded leaf ids and inherited names. Validate property bodies without materializing their values.
@@ -571,7 +573,7 @@ internal static class HierarchyParser
 
     // Preorder with an explicit stack: the synthetic root, then children in stored order, a back-referenced subtree walked again in full.
     private static void Walk(Node[] top, string rootName, bool includeProperties, IReadOnlyList<Guid> guids,
-        NwcNodeOccurrenceHandler handler, CancellationToken cancellationToken)
+        NwcNodeOccurrenceHandler handler, CancellationToken cancellationToken, IReadOnlyDictionary<int, bool>? visibility = null)
     {
         var root = new Node(0, rootName, "Model", 0, false, null, null, null, null, null, 0, top, 0, 0, 0);
         // -1 is no node: nullable ids would grow every pending entry by half.
@@ -606,8 +608,9 @@ internal static class HierarchyParser
                 }
             }
 
+            bool isHidden = visibility is not null && visibility.TryGetValue(id, out bool shown) ? shown : node.IsHidden;
             handler(new NwcNodeOccurrence(id, parentId < 0 ? null : parentId, elementId < 0 ? null : elementId, node, tabs, includeProperties,
-                isLinkPlacement, elementGuid, ifcGlobalId));
+                isHidden, isLinkPlacement, elementGuid, ifcGlobalId));
             for (int i = node.Children.Length - 1; i >= 0; i--)
             {
                 node.Children[i].IsRepeated |= node.IsRepeated;

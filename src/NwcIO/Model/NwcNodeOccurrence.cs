@@ -16,7 +16,7 @@ public readonly ref struct NwcNodeOccurrence
     private readonly bool _includeProperties;
 
     internal NwcNodeOccurrence(int id, int? parentId, int? elementId, HierarchyParser.Node stored,
-        List<NwcPropertyTab>? tabs, bool includeProperties, bool isLinkPlacement, Guid? elementGuid, string? ifcGlobalId)
+        List<NwcPropertyTab>? tabs, bool includeProperties, bool isHidden, bool isLinkPlacement, Guid? elementGuid, string? ifcGlobalId)
     {
         Id = id;
         ParentId = parentId;
@@ -24,6 +24,7 @@ public readonly ref struct NwcNodeOccurrence
         Stored = stored;
         _tabs = tabs;
         _includeProperties = includeProperties;
+        IsHidden = isHidden;
         IsLinkPlacement = isLinkPlacement;
         ElementGuid = elementGuid;
         IfcGlobalId = ifcGlobalId;
@@ -50,7 +51,7 @@ public readonly ref struct NwcNodeOccurrence
     public int Tag => Stored.Tag;
 
     /// <inheritdoc cref="NwcNode.IsHidden"/>
-    public bool IsHidden => Stored.IsHidden;
+    public bool IsHidden { get; }
 
     /// <inheritdoc cref="NwcNode.IsElement"/>
     public bool IsElement => ElementId == Id;

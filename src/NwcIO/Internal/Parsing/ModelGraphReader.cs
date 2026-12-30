@@ -9,6 +9,7 @@ namespace NwcIO.Internal.Parsing;
 /// <summary>
 /// The model segments a DbCache directory locates (docs/format-notes.md §2.7); an absent segment is null or empty. PartitionProps
 /// locates and checks the <c>LcOaPartitionProps</c> segment only when called, and returns null when the directory names none.
+/// DocumentVisibility locates the document's <c>LcOpShadOverridesElement</c> the same way.
 /// FormatVersion is the version a section header declares (docs/format-notes.md §1.1), or null.
 /// </summary>
 internal sealed record ModelSegments(
@@ -20,13 +21,15 @@ internal sealed record ModelSegments(
     LcRawStream? GuidStore,
     LcRawStream? SharedNodes,
     Func<ValueTask<IReadOnlyList<byte[]>?>> PartitionProps,
+    Func<LcRawStream?> DocumentVisibility,
     int? FormatVersion = null);
 
 /// <summary>
 /// The strictly read model: the tree root (null without a scene tree), one mesh and transform per fragment, the GUID table (empty when
 /// not read), and the materials of the meshes in order of first use (empty without meshes, the tree or <c>ReadMaterials</c>).
 /// PointCloudReferences counts the fragments left out because their geometry record has class 181; the Id of each other mesh and
-/// transform is still its fragment's index in the file.
+/// transform is still its fragment's index in the file. VisibilityError says why the occurrence visitor got no document visibility
+/// overrides; with a tree the caller applies them.
 /// </summary>
 internal sealed record ModelGraph(
     NwcNode? Root,
@@ -34,7 +37,8 @@ internal sealed record ModelGraph(
     IReadOnlyList<NwcTransform> Transforms,
     IReadOnlyList<Guid> Guids,
     IReadOnlyList<NwcMaterial> Materials,
-    int PointCloudReferences = 0);
+    int PointCloudReferences = 0,
+    string? VisibilityError = null);
 
 /// <summary>
 /// Reads a Navisworks model file through its DbCache directory (docs/format-notes.md §2.7): the hierarchy, geometry and fragments
@@ -125,6 +129,7 @@ internal static class ModelGraphReader
 
         return new ModelSegments(directory, hierarchyStream, fragmentsStream, chunks, toc, guidStoreStream,
             sharedNodesStream, () => PartitionRootStreams(streams, props),
+            () => FindNamedStream(container, directory, "LcOpShadOverridesElement"),
             container.Sections.Select(s => s.InternalVersion).FirstOrDefault(v => v is not null));
     }
 
@@ -210,6 +215,7 @@ internal static class ModelGraphReader
 
         bool deferTree = streaming || visit is not null;
         IReadOnlyList<NwcNode>? preorder = null;
+        string? visibilityError = null;
         if (options.BuildSceneTree && !deferTree)
         {
             preorder = segments.Hierarchy is null
@@ -232,19 +238,47 @@ internal static class ModelGraphReader
             preorder = visit is null ? await ReadTree().ConfigureAwait(false) : await VisitTree().ConfigureAwait(false);
         }
 
-        return new ModelGraph(preorder?[0], meshes, transforms, guids, materials, pointCloudReferences);
+        return new ModelGraph(preorder?[0], meshes, transforms, guids, materials, pointCloudReferences, visibilityError);
 
         ValueTask<IReadOnlyList<NwcNode>> ReadTree() => ReadHierarchy(segments.Hierarchy!, segments.PartitionProps,
             (data, props) => HierarchyParser.Read(data, rootName, options.ReadPropertyRecords, guids, props,
                 options.MaxExpandedPropertyReferences, sharedNodes));
 
-        ValueTask<IReadOnlyList<NwcNode>?> VisitTree() => ReadHierarchy<IReadOnlyList<NwcNode>?>(segments.Hierarchy!, segments.PartitionProps,
-            (data, props) =>
+        // The visitor builds no tree to apply the document's visibility overrides to afterwards, so it delivers them.
+        async ValueTask<IReadOnlyList<NwcNode>?> VisitTree()
+        {
+            byte[]? visibility = null;
+            try
             {
-                HierarchyParser.Visit(data, rootName, options.ReadPropertyRecords, guids, props,
-                    options.MaxExpandedPropertyReferences, sharedNodes, visit!, cancellationToken);
-                return null;
-            });
+                var stream = segments.DocumentVisibility();
+                visibility = stream is null ? null : await stream.GetDataAsync().ConfigureAwait(false);
+            }
+            catch (InvalidDataException ex)
+            {
+                visibilityError = ex.Message;
+            }
+
+            return await ReadHierarchy<IReadOnlyList<NwcNode>?>(segments.Hierarchy!, segments.PartitionProps,
+                (data, props) =>
+                {
+                    HierarchyParser.Visit(data, rootName, options.ReadPropertyRecords, guids, props,
+                        options.MaxExpandedPropertyReferences, sharedNodes, visit!, cancellationToken, Visibility);
+                    return null;
+                }).ConfigureAwait(false);
+
+            IReadOnlyDictionary<int, bool>? Visibility(long nodeCount)
+            {
+                try
+                {
+                    return visibility is null ? null : NativeViewReview.ReadDocumentVisibility(visibility, nodeCount);
+                }
+                catch (InvalidDataException ex)
+                {
+                    visibilityError = ex.Message;
+                    return null;
+                }
+            }
+        }
 
         // A separate frame, so data that was inflated only for this call (KeepStreamCatalog = false) is released before the geometry is read.
         async ValueTask<bool> CheckFragments() => FragmentParser.Check(await segments.Fragments!.GetDataAsync().ConfigureAwait(false),
