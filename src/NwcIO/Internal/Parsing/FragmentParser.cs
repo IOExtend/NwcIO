@@ -62,7 +62,7 @@ internal static class FragmentParser
         => ReadWithFallback(data, RereadableClasses, sharedNodes, readTextures, formatVersion, (parser, legacyTrailers) =>
         {
             int count = parser.ReadCount(HasPaddedCount(data));
-            for (int i = 0; i < count; i++) parser.ReadNext();
+            for (int i = 0; i < count; i++) parser.ReadNext(out _);
             parser.ReadEnd();
             return legacyTrailers;
         });
@@ -75,7 +75,8 @@ internal static class FragmentParser
         int count = parser.ReadCount(HasPaddedCount(data));
         for (int i = 0; i < count; i++)
         {
-            yield return parser.ReadNext();
+            parser.ReadNext(out var fragment);
+            yield return fragment;
         }
 
         parser.ReadEnd();
@@ -120,7 +121,7 @@ internal static class FragmentParser
         private readonly LcObjectReader _reader;
         private readonly Func<int, object> _readBody;
         private readonly Func<int, Fragment> _readFragment;
-        private readonly Func<int, Pose?> _readPose;
+        private readonly Func<int, Pose> _readPose;
         private readonly Func<int, GeometryReference> _readGeometry;
         private readonly SharedNodeTable? _sharedNodes;
         private readonly bool _readTextures;
@@ -146,7 +147,7 @@ internal static class FragmentParser
             var fragments = new Fragment[ReadCount(paddedCount)];
             for (int i = 0; i < fragments.Length; i++)
             {
-                fragments[i] = ReadNext();
+                ReadNext(out fragments[i]);
             }
 
             _reader.ReadEnd(compact ? 4 : 8);
@@ -160,11 +161,12 @@ internal static class FragmentParser
             return count;
         }
 
-        public Fragment ReadNext() => _reader.ReadPointer(FragmentClasses, _readFragment, allowNull: false, allowBackReference: false);
+        public void ReadNext(out Fragment fragment) =>
+            _reader.TryReadPointer(FragmentClasses, _readFragment, out fragment, allowNull: false, allowBackReference: false);
 
         public void ReadEnd() => _reader.ReadEnd();
 
-        private Pose? ReadPoseBody(int classId) => classId switch
+        private Pose ReadPoseBody(int classId) => classId switch
         {
             14 => new Pose(ReadTranslation(), Quaterniond.Identity, 1.0),
             15 => ReadPose(scaled: false),
@@ -192,12 +194,12 @@ internal static class FragmentParser
             _reader.ReadInt32();
             int seq = _reader.ReadInt32();
 
-            var pose = _reader.ReadPointer(PoseClasses, _readPose);
+            bool hasPose = _reader.TryReadPointer(PoseClasses, _readPose, out var pose);
             var look = (FragmentLook)_reader.ReadPointer(AppearanceClasses, _readBody, allowNull: false)!;
-            var geometry = _reader.ReadPointer(GeometryClasses, _readGeometry, allowNull: false);
-            var placement = pose ?? new Pose(geometry.Centre, Quaterniond.Identity, 1.0);
-            return new Fragment(seq, geometry.Record, primitiveCount, placement.Translation, placement.Rotation, placement.Scale,
-                geometry.Bounds, look, placement.Matrix);
+            _reader.TryReadPointer(GeometryClasses, _readGeometry, out var geometry, allowNull: false);
+            if (!hasPose) pose = new Pose(geometry.Centre, Quaterniond.Identity, 1.0);
+            return new Fragment(seq, geometry.Record, primitiveCount, pose.Translation, pose.Rotation, pose.Scale,
+                geometry.Bounds, look, pose.Matrix);
         }
 
         // Class 14: [3 f64 t], a translation.

@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Unicode;
 
@@ -125,8 +126,10 @@ internal sealed class LcObjectReader
             && remaining[sizeof(int)..].IndexOfAnyExcept((byte)0) < 0;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int ReadInt32() => BinaryPrimitives.ReadInt32LittleEndian(Take(4, "i32"));
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public float ReadSingle() => BinaryPrimitives.ReadSingleLittleEndian(Take(4, "f32"));
 
     public double ReadDouble()
@@ -365,12 +368,27 @@ internal sealed class LcObjectReader
         bool allowBackReference = true,
         string? slot = null)
     {
+        TryReadPointer(allowedClasses, readBody, out var body, allowNull, allowBackReference, slot);
+        return body;
+    }
+
+    // Write large values into the caller's slot. A null pointer has no body, even when T is a struct.
+    public bool TryReadPointer<T>(
+        ReadOnlySpan<int> allowedClasses,
+        Func<int, T> readBody,
+        out T? body,
+        bool allowNull = true,
+        bool allowBackReference = true,
+        string? slot = null)
+    {
         int lead = ReadInt32();
         if (lead == 0)
         {
-            return allowNull ? default : throw Fail(slot is null
-                ? "null pointer in a slot that needs an object"
-                : $"null pointer in {slot}");
+            if (!allowNull)
+                throw Fail(slot is null ? "null pointer in a slot that needs an object" : $"null pointer in {slot}");
+
+            body = default;
+            return false;
         }
 
         if (lead == 1)
@@ -399,14 +417,15 @@ internal sealed class LcObjectReader
 
             if (reference.Body is not null)
             {
-                return (T)reference.Body;
+                body = (T)reference.Body;
+                return true;
             }
 
             int resume = Position;
             Position = reference.Position;
-            T again = readBody(reference.ClassId);
+            body = readBody(reference.ClassId);
             Position = resume;
-            return again;
+            return true;
         }
 
         if (lead != Next)
@@ -435,10 +454,10 @@ internal sealed class LcObjectReader
         _open[_depth] = (newClass, lead, bodyPosition);
         Add(newClass);
         _depth++;
-        T read = readBody(newClass);
+        body = readBody(newClass);
         _depth--;
-        Finish(index, newClass, read, bodyPosition);
-        return read;
+        Finish(index, newClass, body, bodyPosition);
+        return true;
     }
 
     /// <summary>Zero bytes up to the stream's alignment, then the end of the data.</summary>
