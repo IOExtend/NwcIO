@@ -92,11 +92,6 @@ public sealed class NwcReaderOptions
         {
             throw new ArgumentException("Only one mesh placement callback can be set.");
         }
-
-        if (OnNodeOccurrence is not null && ReadMeshes && OnMeshPlacement is null && OnBorrowedMeshPlacement is null)
-        {
-            throw new ArgumentException("OnNodeOccurrence builds no tree for stored meshes to refer to: set a mesh placement callback or ReadMeshes = false.");
-        }
     }
 
     /// <summary>Keep vertex normals in streamed placements (default: true).

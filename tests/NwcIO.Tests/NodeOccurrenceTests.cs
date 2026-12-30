@@ -405,10 +405,12 @@ public class NodeOccurrenceTests
     [Fact]
     public async Task Open_StoredMeshesWithoutATreeAreRejected()
     {
-        using var input = new MemoryStream(SyntheticNwcFile.Build(FormatVectors.H1, FormatVectors.F1, [FormatVectors.R1], [120]));
+        byte[] bytes = SyntheticNwcFile.Build(FormatVectors.H1, FormatVectors.F1, [FormatVectors.R1], [120]);
         var options = new NwcReaderOptions { OnNodeOccurrence = _ => Assert.Fail("Unexpected callback") };
+        using var input = new MemoryStream(bytes);
         Assert.Contains("ReadMeshes", Assert.Throws<ArgumentException>(() => NwcDocument.Open(input, options)).Message);
-        await Assert.ThrowsAsync<ArgumentException>(() => NwcDocument.OpenAsync(input, options));
+        using var asyncInput = new MemoryStream(bytes);
+        await Assert.ThrowsAsync<ArgumentException>(() => NwcDocument.OpenAsync(asyncInput, options));
     }
 
     [Theory]
@@ -426,5 +428,27 @@ public class NodeOccurrenceTests
             OnNodeOccurrence = _ => Assert.Fail("No indexed tree is available"),
         });
         Assert.Equal(writerFile, document.RootNode is not null);
+    }
+
+    // The mesh rule applies only where the visitor runs: an ordinary read keeps its tree and meshes with the handler set.
+    [Fact]
+    public void Open_OccurrenceHandlerWithMeshesDoesNotRejectAWriterFile()
+    {
+        byte[] bytes = NwcDocument.Create(rootNode: new NwcNode { Id = 0, Name = "Root", Class = "Model" }).ToByteArray();
+        var document = Open(bytes, new() { OnNodeOccurrence = _ => Assert.Fail("No indexed tree is available") });
+        Assert.NotNull(document.RootNode);
+    }
+
+    [Fact]
+    public void Open_OccurrenceHandlerWithoutATreeKeepsStoredMeshes()
+    {
+        byte[] bytes = SyntheticNwcFile.Build(FormatVectors.H1, FormatVectors.F1, [FormatVectors.R1], [120]);
+        var document = Open(bytes, new()
+        {
+            BuildSceneTree = false,
+            OnNodeOccurrence = _ => Assert.Fail("No tree is built without BuildSceneTree"),
+        });
+        Assert.Null(document.RootNode);
+        Assert.NotEmpty(document.Meshes);
     }
 }
