@@ -715,9 +715,9 @@ internal static class HierarchyParser
             }
 
             string? name = _reader.ReadString();
-            // A named group can omit its class-52 label. Preserve the explicit name and leave the class empty.
+            // Groups may omit the class-52 label; an omitted name also occurs on anonymous single-child wrappers.
             var username = (Username?)_reader.ReadPointer(UsernameClasses, _readBody,
-                allowNull: classId == 53 && !string.IsNullOrEmpty(name), slot: classId switch
+                allowNull: classId == 53 && (name is null ? IsAnonymousWrapperAhead() : name.Length > 0), slot: classId switch
                 {
                     32 => "class-32 node username",
                     53 => "class-53 node username",
@@ -776,6 +776,15 @@ internal static class HierarchyParser
             var (size, propertyReferences, height) = Measure(children, ownProperties);
             var sourceIfcGlobalId = tabs is null ? null : FindSourceIfcGlobalId(tabs);
             return new Node(classId, name ?? username?.Display ?? "", username?.Internal ?? "", x, hidden, materialName, transform, sourceIfcGlobalId, tabs, hyperlinks, ownProperties, children, size, propertyReferences, height);
+        }
+
+        // Looks past a null username without consuming it: any flags, then X = 0, Y = 0 and one child.
+        private bool IsAnonymousWrapperAhead()
+        {
+            var words = _reader.Remaining;
+            return words.Length >= 20
+                && words[8..16].IndexOfAnyExcept((byte)0) < 0
+                && BinaryPrimitives.ReadInt32LittleEndian(words[16..]) == 1;
         }
 
         // The NODE32 trailer starts with its light objects, then holds the source file metadata (docs/format-notes.md §2.2).

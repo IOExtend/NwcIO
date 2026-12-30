@@ -4,6 +4,10 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 
 ## [Unreleased]
 
+### Fixed
+
+- Read anonymous single-child NWC/NWD hierarchy groups whose name and username are omitted, preserving their position and child geometry. Other missing required usernames remain invalid.
+
 ## [0.23.0] - 2026-12-29
 
 ### Added
