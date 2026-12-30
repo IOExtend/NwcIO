@@ -195,6 +195,7 @@ var marks = new Dictionary<int, string?>();
 var doc = NwcDocument.Open("model.nwd", new NwcReaderOptions
 {
     KeepStreamCatalog = false,
+    ReadFlatPropertyRecords = false,
     OnMeshPlacement = (leafId, mesh, unit) => { /* store the geometry by leafId */ },
     OnNodeOccurrence = node =>
     {
@@ -225,7 +226,12 @@ The reader validates the hierarchy and the expansion limits before the first cal
 `ReadMeshes` or `ReadTransforms` is enabled. This check does not keep the properties: they are read again just before
 the call that delivers them. The inflated hierarchy and property streams and the stored nodes stay in memory until the
 last call, and so do shared tabs and the properties of repeated subtrees, each of which is delivered as one instance.
-All other properties can be collected as soon as you release them.
+Other callback properties can be collected after the callback returns if you don't keep them.
+
+By default the reader also scans the property streams separately and retains the flat results in `doc.PropertyRecords`.
+Set `ReadFlatPropertyRecords = false` to skip that scan and leave `doc.PropertyRecords` empty on DbCache reads while
+still receiving `PropertyTabs` and `Hyperlinks` in the callback. This option does not affect non-DbCache reads, which
+use the flat records to build their tree. `ReadPropertyRecords = false` turns off both kinds of property output.
 
 Treat the data as read-only and copy what you need to keep. Cancellation is checked before each node. A callback
 exception aborts the open and propagates to the caller. Discard partial results if opening fails or is cancelled.

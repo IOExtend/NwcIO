@@ -9,8 +9,15 @@ public sealed class NwcReaderOptions
 
     public static NwcReaderOptions Default { get; } = new();
 
-    /// <summary>Parse the scene-tree/property streams (default: true).</summary>
+    /// <summary>Read properties into node property tabs and scan flat records (default: true). See also <see cref="ReadFlatPropertyRecords"/>.</summary>
     public bool ReadPropertyRecords { get; set; } = true;
+
+    /// <summary>
+    /// Scan flat <see cref="NwcDocument.PropertyRecords"/> on DbCache reads (default: true). Set to false to skip the scan
+    /// without affecting node properties or hyperlinks, including those delivered by <see cref="OnNodeOccurrence"/>.
+    /// On files read without a DbCache directory, <see cref="ReadPropertyRecords"/> still controls the scan used to build the tree.
+    /// </summary>
+    public bool ReadFlatPropertyRecords { get; set; } = true;
 
     /// <summary>
     /// Parse GUID tables into <see cref="NwcDocument.Guids"/> (default: true); on files read without a DbCache directory the scene
@@ -64,8 +71,8 @@ public sealed class NwcReaderOptions
     /// <remarks>
     /// If the model would retain any meshes, set a placement callback too or turn <see cref="ReadMeshes"/> off; opening throws
     /// <see cref="ArgumentException"/> otherwise. The reader validates the hierarchy and checks the expansion limits before the
-    /// first call. Stored nodes stay in memory until the last call, properties only when they are shared
-    /// or belong to a repeated subtree.
+    /// first call. Stored nodes, shared tabs and properties of repeated subtrees stay in memory until the last call.
+    /// Set <see cref="ReadFlatPropertyRecords"/> to false to skip the separate flat scan into <see cref="NwcDocument.PropertyRecords"/>.
     /// <see cref="Model.NwcNode.IsLinkRoot"/> is not available, because a later occurrence can set it on an earlier one.
     /// Open one document at a time and do not pass this handler to assembly loaders: IDs are local to each document.
     /// Treat the borrowed data as read-only and copy what you need to keep. Callback exceptions abort the open; discard partial

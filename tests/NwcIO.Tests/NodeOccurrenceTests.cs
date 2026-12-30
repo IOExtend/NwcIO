@@ -333,6 +333,57 @@ public class NodeOccurrenceTests
         Assert.True(last - first < Count, $"{last - first} bytes allocated between the first and last leaf");
     }
 
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task Open_CanStreamPartitionPropertiesWithoutKeepingFlatRecords(bool asynchronous, bool readProperties)
+    {
+        const int Leaves = 32;
+        var values = Enumerable.Range(0, Leaves).Select(i => new string((char)('A' + i), 32_768)).ToArray();
+        var (hierarchy, props) = SyntheticTree.Write(2, new TreeNode("Group", "Group", Children: [.. values.Select(value =>
+            new TreeNode("Leaf", "Solid", Slots: [new PTab(new Tab("Item", "Item", "item", new Prop("Note", "note", 4, value)))]))]));
+        byte[] bytes = SyntheticNwcFile.Build(hierarchy, null, [], [], partitionProps: props);
+        var ordinary = Open(bytes, new() { ReadMeshes = false, KeepStreamCatalog = false });
+        Assert.Equal(values, ordinary.PropertyRecords.Where(p => p.Name == "Note").Select(p => p.Value));
+
+        int leaves = 0;
+        var options = new NwcReaderOptions
+        {
+            ReadMeshes = false,
+            ReadPropertyRecords = readProperties,
+            ReadFlatPropertyRecords = false,
+            KeepStreamCatalog = false,
+            OnNodeOccurrence = node =>
+            {
+                if (node.Tag != 22) return;
+                if (readProperties)
+                    Assert.Equal(values[leaves], Assert.Single(Assert.Single(node.PropertyTabs).Properties).Value);
+                else
+                    Assert.Empty(node.PropertyTabs);
+                leaves++;
+            },
+        };
+        using var input = new MemoryStream(bytes);
+        var document = asynchronous ? await NwcDocument.OpenAsync(input, options) : NwcDocument.Open(input, options);
+
+        Assert.Equal(Leaves, leaves);
+        Assert.Null(document.RootNode);
+        Assert.Empty(document.PropertyRecords);
+    }
+
+    [Fact]
+    public void Open_SkippingDbCacheFlatRecordsKeepsTheWriterTreeAndItsProperties()
+    {
+        var root = new NwcNode { Id = 0, Name = "Root", Class = "Model" };
+        root.Properties.Add(new NwcPropertyRecord { FirstInt = 1, Tag = 52, Name = "Note", Class = "Item", ValueType = 4, Value = "text" });
+        byte[] bytes = NwcDocument.Create(rootNode: root).ToByteArray();
+        var document = Open(bytes, new() { ReadFlatPropertyRecords = false, OnNodeOccurrence = _ => Assert.Fail("No indexed tree") });
+
+        Assert.Contains(document.PropertyRecords, p => p.Name == "Note" && p.Value == "text");
+        Assert.Equal("text", Assert.Single(document.RootNode!.Properties, p => p.Name == "Note").Value);
+    }
+
     [Fact]
     public void Open_RepeatedSubtreesReadTheirPropertiesOnce()
     {
