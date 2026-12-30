@@ -98,6 +98,8 @@ nwcio revision.nwc --diff baseline.nwc --diff-json diff.json --diff-bcf diff.bcf
 
 Diagnostics and progress go to standard error. Run `nwcio --help` for the full list of options.
 
+The offline HTML restores saved section planes and boxes. It computes the camera's near and far projection planes from the model because stored distances alone do not identify the Navisworks clipping mode.
+
 ## Library
 
 Open a Navisworks document, inspect elements, and export to GLB or IFC:

@@ -87,25 +87,28 @@ public sealed class PackedHtmlViewerReviewTests
         }
     }
 
-    [Fact]
-    public void PackedHtmlViewer_SavedCameraClip_DrivesActiveProjection()
+    [Theory]
+    [InlineData(SceneProjection.Perspective, 1)]
+    [InlineData(SceneProjection.Orthographic, 0)]
+    public void PackedHtmlViewer_UsesAutomaticRangeForSavedCamera(SceneProjection projection, double near)
     {
         string path = TemporaryHtml();
         try
         {
             var scene = new SceneDocument();
-            scene.AddMesh("Near", [new(0, 0, 5), new(1, 0, 5), new(0, 1, 5)], [0, 1, 2]);
-            scene.AddMesh("Far", [new(0, 0, 200), new(1, 0, 200), new(0, 1, 200)], [0, 1, 2]);
+            scene.AddMesh("Triangle", [new(0, 0, 50), new(1, 0, 50), new(0, 1, 50)], [0, 1, 2]);
             scene.Viewpoints.Add(new SceneViewpoint
             {
-                Name = "Clipped",
+                Name = "Saved view",
                 Camera = new SceneCamera
                 {
                     Position = new(0, 0, 0),
-                    Target = new(0, 0, 1),
+                    Target = new(0, 0, 50),
                     Up = new(0, 1, 0),
-                    NearDistance = 25,
-                    FarDistance = 150,
+                    Projection = projection,
+                    FieldOfView = 0.5,
+                    NearDistance = near,
+                    FarDistance = 10,
                 },
             });
 
@@ -113,10 +116,9 @@ public sealed class PackedHtmlViewerReviewTests
             string html = File.ReadAllText(path);
             using var optics = ReadPackedMetadata(html, "view-optics");
             var camera = Assert.Single(optics.RootElement.EnumerateArray());
-            Assert.Equal(25, camera.GetProperty("near").GetDouble());
-            Assert.Equal(150, camera.GetProperty("far").GetDouble());
-            Assert.Contains("near:ns,far:fs", html, StringComparison.Ordinal);
-            Assert.Contains("if(this.nwcClip)e.near=this.nwcClip.near,e.far=this.nwcClip.far;else if(s)", html, StringComparison.Ordinal);
+            Assert.False(camera.TryGetProperty("near", out _));
+            Assert.False(camera.TryGetProperty("far", out _));
+            Assert.True(camera.TryGetProperty(projection == SceneProjection.Orthographic ? "orthographicHeight" : "fov", out _));
         }
         finally
         {
@@ -237,90 +239,6 @@ public sealed class PackedHtmlViewerReviewTests
         finally
         {
             Directory.Delete(dir, recursive: true);
-        }
-    }
-
-    [Fact]
-    public void PackedHtmlViewer_SavedCameraClip_IsClearedByGeneralFit()
-    {
-        string path = TemporaryHtml();
-        try
-        {
-            var scene = new SceneDocument();
-            scene.AddMesh("Clipped", [new(0, 0, 5), new(1, 0, 5), new(0, 1, 5)], [0, 1, 2]);
-            scene.Viewpoints.Add(new SceneViewpoint
-            {
-                Name = "Clipped",
-                Camera = new SceneCamera
-                {
-                    Position = new(0, 0, 0),
-                    Target = new(0, 0, 1),
-                    Up = new(0, 1, 0),
-                    NearDistance = 25,
-                    FarDistance = 150,
-                },
-            });
-
-            NwcIO.Cli.PackedHtmlViewer.Save(path, scene, automaticDetail: false);
-            string html = File.ReadAllText(path);
-            // Fit All and zoom-to-box call fitBox, which must drop the saved interval before the general fit.
-            Assert.Contains("fitBox(e,t=!0){if(e.isEmpty())return;this.nwcClip=null;", html, StringComparison.Ordinal);
-        }
-        finally
-        {
-            File.Delete(path);
-        }
-    }
-
-    [Fact]
-    public void PackedHtmlViewer_OrthographicZeroNear_KeepsSavedClip()
-    {
-        string path = TemporaryHtml();
-        try
-        {
-            var scene = new SceneDocument();
-            scene.AddMesh("Triangle", [new(0, 0, 5), new(1, 0, 5), new(0, 1, 5)], [0, 1, 2]);
-            scene.Viewpoints.Add(new SceneViewpoint
-            {
-                Name = "Orthographic",
-                Camera = new SceneCamera
-                {
-                    Position = new(0, 0, 0),
-                    Target = new(0, 0, 1),
-                    Up = new(0, 1, 0),
-                    Projection = SceneProjection.Orthographic,
-                    FieldOfView = 0.5,
-                    NearDistance = 0,
-                    FarDistance = 150,
-                },
-            });
-            scene.Viewpoints.Add(new SceneViewpoint
-            {
-                Name = "Perspective",
-                Camera = new SceneCamera
-                {
-                    Position = new(0, 0, 0),
-                    Target = new(0, 0, 1),
-                    Up = new(0, 1, 0),
-                    FieldOfView = 1,
-                    NearDistance = 0,
-                    FarDistance = 150,
-                },
-            });
-
-            NwcIO.Cli.PackedHtmlViewer.Save(path, scene, automaticDetail: false);
-            string html = File.ReadAllText(path);
-            using var optics = ReadPackedMetadata(html, "view-optics");
-            var views = optics.RootElement.EnumerateArray().ToArray();
-            Assert.Equal(0, views[0].GetProperty("near").GetDouble());
-            Assert.Equal(150, views[0].GetProperty("far").GetDouble());
-            // A perspective camera with a zero near plane keeps the range-derived projection.
-            Assert.False(views[1].TryGetProperty("near", out _));
-            Assert.Contains("ns>0||ns===0&&this.camera.isOrthographicCamera", html, StringComparison.Ordinal);
-        }
-        finally
-        {
-            File.Delete(path);
         }
     }
 

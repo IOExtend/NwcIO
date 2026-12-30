@@ -186,13 +186,9 @@
       if (optics.length !== meta.viewpoints.length) throw new Error("Incomplete saved-view optics.");
       const origin = meta.rtcOffset ?? [0, 0, 0];
       for (let i = 0; i < optics.length; i++) {
-        const { sections, hiddenIds, hiddenModelId, lastHiddenModelId, appearance, near, far, ...camera } = optics[i];
+        const { sections, hiddenIds, hiddenModelId, lastHiddenModelId, appearance, ...camera } = optics[i];
         const view = meta.viewpoints[i];
         Object.assign(view.camera, camera);
-        if (near != null && far != null) {
-          view.camera.near = near;
-          view.camera.far = far;
-        }
         if (sections) {
           for (const plane of sections.planes) {
             plane.offset -= plane.normal.reduce((sum, component, axis) => sum + component * origin[axis], 0);

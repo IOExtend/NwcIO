@@ -100,10 +100,6 @@ internal static class PackedHtmlViewer
         {
             viewer = EnableInitialVisibility(viewer);
         }
-        if (scene.Viewpoints.Any(view => HasClip(view.Camera)))
-        {
-            viewer = EnableViewClip(viewer);
-        }
         output.Write("""<script type="application/octet-stream" id="nwcio-viewer">"""u8);
         output.Write(Encoding.UTF8.GetBytes(viewer));
         output.Write("</script>"u8);
@@ -171,23 +167,6 @@ internal static class PackedHtmlViewer
         ReplaceEntry(viewer, "te.resize(),te.fitBox(v(),!1);let Ke=Am(",
             "te.resize(),window.nwcioViewerData?.applyInitialVisibility?.(f),te.fitBox(v(),!1);let Ke=Am(");
 
-    private static string EnableViewClip(string viewer)
-    {
-        viewer = ReplaceEntry(viewer,
-            "resetCameraStyle(){this._perspective.fov=this._defaultFov,this.camera.up.set(0,0,1)}",
-            "resetCameraStyle(){this.nwcClip=null,this._perspective.fov=this._defaultFov,this.camera.up.set(0,0,1)}");
-        viewer = ReplaceEntry(viewer,
-            "fitBox(e,t=!0){if(e.isEmpty())return;",
-            "fitBox(e,t=!0){if(e.isEmpty())return;this.nwcClip=null;");
-        viewer = ReplaceEntry(viewer,
-            "restoreViewCamera({position:e,target:t,up:n,fov:s,orthographicHeight:r}){let o=new P(...e),a=new P(...t);if(this.resetCameraStyle(),!n){",
-            // A zero near plane is valid only for the orthographic projection, which restoreViewCamera has already set.
-            "restoreViewCamera({position:e,target:t,up:n,fov:s,orthographicHeight:r,near:ns,far:fs}){let o=new P(...e),a=new P(...t);if(this.resetCameraStyle(),this.nwcClip=Number.isFinite(ns)&&Number.isFinite(fs)&&(ns>0||ns===0&&this.camera.isOrthographicCamera)&&fs>ns?{near:ns,far:fs}:null,!n){");
-        return ReplaceEntry(viewer,
-            "let s=this._rangeSphere();if(s){let r=s.center.clone().sub(e.position),o=new P(0,0,-1).applyQuaternion(e.quaternion);e.far=Math.max(1e-6,(r.length()+s.radius)*mp);let a=r.dot(o)-s.radius;e.near=Math.max(a*.95,Math.min(Hh,e.far/2))}e.updateProjectionMatrix()",
-            "let s=this._rangeSphere();if(this.nwcClip)e.near=this.nwcClip.near,e.far=this.nwcClip.far;else if(s){let r=s.center.clone().sub(e.position),o=new P(0,0,-1).applyQuaternion(e.quaternion);e.far=Math.max(1e-6,(r.length()+s.radius)*mp);let a=r.dot(o)-s.radius;e.near=Math.max(a*.95,Math.min(Hh,e.far/2))}e.updateProjectionMatrix()");
-    }
-
     private static void WriteProperties(SceneDocument scene, Stream output)
     {
         var elements = scene.Elements.Where(e => e.PropertySetIds.Count > 0).ToArray();
@@ -235,6 +214,7 @@ internal static class PackedHtmlViewer
 
     // IOViewer's regular saved-view metadata carries position, target and projection.
     // Ship the remaining optics in its existing authored-camera format.
+    // Stored near/far distances don't identify the Navisworks clipping mode. Let IOViewer size its own range.
     private static void WriteViewOptics(SceneDocument scene, Stream output, NwcSceneResult? result) =>
         Compress(output, "view-optics", stream =>
         {
@@ -261,11 +241,6 @@ internal static class PackedHtmlViewer
                 {
                     json.WriteNumber("fov", camera.FieldOfView * 180.0 / Math.PI);
                 }
-                if (HasClip(camera))
-                {
-                    json.WriteNumber("near", camera.NearDistance);
-                    json.WriteNumber("far", camera.FarDistance);
-                }
                 if (result?.ViewpointReviews.TryGetValue(viewpoint, out var review) == true)
                 {
                     WriteViewReview(json, review, scene);
@@ -274,12 +249,6 @@ internal static class PackedHtmlViewer
             }
             json.WriteEndArray();
         });
-
-    // A perspective camera needs a positive near plane; an orthographic one may start at zero.
-    private static bool HasClip(SceneCamera camera) =>
-        double.IsFinite(camera.NearDistance) && double.IsFinite(camera.FarDistance) &&
-        (camera.NearDistance > 0 || camera.NearDistance == 0 && camera.Projection == SceneProjection.Orthographic) &&
-        camera.FarDistance > camera.NearDistance;
 
     private static void WriteViewReview(Utf8JsonWriter json, NwcSceneViewpointReview review, SceneDocument scene)
     {
