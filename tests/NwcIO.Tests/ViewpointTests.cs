@@ -122,6 +122,75 @@ public class ViewpointTests
     }
 
     [Fact]
+    public void Open_NamedSavedViews_UnreadableSectionKeepsCamerasAndNamesAffectedView()
+    {
+        var views = new LcGraphWriter().Int(2);
+        AppendView(views, "First View", new Guid("d1bfe7cf-185f-44cf-a6e9-c4b7b7fbe829"), mode: 0);
+        AppendView(views, "Second View", Guid.Empty, mode: 2, focal: 8);
+        byte[] file = SyntheticNwcFile.Build(FormatVectors.H1, null, [], [],
+            extraStreams: [("LcOpSavedViewsElement", views.ToArray())]);
+        var document = NwcDocument.Open(new MemoryStream(file));
+
+        Assert.Collection(document.SavedViewpoints,
+            first =>
+            {
+                Assert.Equal("First View", first.Name);
+                Assert.True(first.HasSectionState);
+                Assert.Single(first.SectionPlanes);
+                Assert.Null(first.SectionBox);
+            },
+            second =>
+            {
+                Assert.Equal("Second View", second.Name);
+                Assert.Equal(new Vector3d(10, 20, 30), second.Camera.Position);
+                Assert.Equal(8, second.Camera.FocalDistance);
+                Assert.False(second.HasSectionState);
+                Assert.Empty(second.SectionPlanes);
+                Assert.Null(second.SectionBox);
+            });
+
+        var diagnostic = Assert.Single(document.Diagnostics);
+        Assert.Equal(NwcDiagnosticSeverity.Warning, diagnostic.Severity);
+        Assert.Equal("saved-view-section-unreadable", diagnostic.Code);
+        Assert.Contains("Second View", diagnostic.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("First View", diagnostic.Message, StringComparison.Ordinal);
+
+        static void AppendView(LcGraphWriter writer, string name, Guid id, int mode, double focal = 0)
+        {
+            writer.Int(0).Str(name).Int(0);
+            byte[] guidBytes = id.ToByteArray();
+            for (int i = 0; i < guidBytes.Length; i += sizeof(int))
+            {
+                writer.Int(BinaryPrimitives.ReadInt32LittleEndian(guidBytes.AsSpan(i)));
+            }
+            writer.Int(0).Int(focal == 0 ? 517 : 1919).Int(0);
+            writer.Double(10).Double(20).Double(30).Double(0).Double(0).Double(0).Double(1);
+            writer.Double(1.5).Double(Math.PI / 3).Double(1).Double(10);
+            if (focal != 0)
+            {
+                for (int word = 0; word < 168 / sizeof(int); word++) writer.Int(0);
+            }
+
+            var section = new byte[736];
+            void Int(int index, int value) => BinaryPrimitives.WriteInt32LittleEndian(section.AsSpan(index), value);
+            void Double(int index, double value) => BinaryPrimitives.WriteDoubleLittleEndian(section.AsSpan(index), value);
+            Double(0, focal);
+            Int(104, 6);
+            Int(108, 1);
+            Int(112, 6);
+            Double(136, 15);
+            Double(160, -1);
+            Int(648, mode);
+            Int(652, 1);
+            for (int word = 0; word < section.Length / sizeof(int); word++)
+            {
+                writer.Int(BinaryPrimitives.ReadInt32LittleEndian(section.AsSpan(word * sizeof(int))));
+            }
+            writer.Int(0).Int(0);
+        }
+    }
+
+    [Fact]
     public void BcfExporter_WriteClashes_ValidatesAgainstBcf21Schemas()
     {
         var model = new NwcDocumentBuilder().SetFileInfo("Model.nwc").Build();

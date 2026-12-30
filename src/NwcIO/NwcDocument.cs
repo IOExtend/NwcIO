@@ -450,7 +450,8 @@ public sealed partial class NwcDocument
                 namedViews = ModelGraphReader.FindNamedStream(container, dbCache, "LcOpSavedViewsElement");
                 if (namedViews is not null)
                 {
-                    savedViewpoints.AddRange(ViewpointParser.ParseSavedViewsElement(await namedViews.GetDataAsync().ConfigureAwait(false)));
+                    savedViewpoints.AddRange(ViewpointParser.ParseSavedViewsElement(
+                        await namedViews.GetDataAsync().ConfigureAwait(false), diagnostics));
                 }
             }
             catch (InvalidDataException ex)

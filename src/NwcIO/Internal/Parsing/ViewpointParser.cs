@@ -132,7 +132,8 @@ internal static class ViewpointParser
 
     // LcOpSavedViewsElement has named folder and view records. Review state after a camera
     // varies by version, so identify views by their complete named header and aligned camera.
-    public static IReadOnlyList<NwcSavedViewpoint> ParseSavedViewsElement(byte[] data)
+    public static IReadOnlyList<NwcSavedViewpoint> ParseSavedViewsElement(
+        byte[] data, ICollection<NwcDiagnostic>? diagnostics = null)
     {
         const int nameLimit = 64 * 1024;
         const int viewHeader = 24; // two words around the source GUID
@@ -212,9 +213,11 @@ internal static class ViewpointParser
 
             var id = new Guid(data.AsSpan(header + sizeof(int), 16));
             int sectionStart = aligned + cameraBytes + (version switch { 847 => 144, 887 => 152, 895 => 160, 1919 => 168, _ => 0 });
-            var section = ReadNativeSection(data, sectionStart);
-            var review = section.HasValue ? NativeViewReview.Read(data, sectionStart + 736) : default;
-            double focal = version == 1919 && section.HasValue
+            const int sectionBytes = 736;
+            bool hasSectionLayout = sectionStart <= data.Length - sectionBytes && ReadInt32(data, sectionStart + 104) == 6;
+            var section = hasSectionLayout ? TryReadNativeSection(data, sectionStart, name, diagnostics) : null;
+            var review = hasSectionLayout ? NativeViewReview.Read(data, sectionStart + sectionBytes) : default;
+            double focal = version == 1919 && hasSectionLayout
                 ? BinaryPrimitives.ReadDoubleLittleEndian(data.AsSpan(sectionStart)) : 0;
             // Use the authored focal distance where it is decoded. Older perspective cameras use the clip interval.
             // For orthographic views the equivalent FOV at one view height gives exactly the stored height.
@@ -250,14 +253,26 @@ internal static class ViewpointParser
         return views;
     }
 
-    private static (IReadOnlyList<NwcSectionPlane> Planes, NwcSectionBox? Box)? ReadNativeSection(
-        byte[] data, int start)
+    private static (IReadOnlyList<NwcSectionPlane> Planes, NwcSectionBox? Box)? TryReadNativeSection(
+        byte[] data, int start, string viewName, ICollection<NwcDiagnostic>? diagnostics)
     {
-        if (start > data.Length - 736 || ReadInt32(data, start + 104) != 6)
+        try
         {
+            return ReadNativeSection(data, start);
+        }
+        catch (InvalidDataException ex)
+        {
+            diagnostics?.Add(new NwcDiagnostic(
+                NwcDiagnosticSeverity.Warning,
+                "saved-view-section-unreadable",
+                $"Saved view '{viewName}' has an unreadable section: {ex.Message}"));
             return null;
         }
+    }
 
+    private static (IReadOnlyList<NwcSectionPlane> Planes, NwcSectionBox? Box) ReadNativeSection(
+        byte[] data, int start)
+    {
         int mode = ReadInt32(data, start + 648);
         int enabled = ReadInt32(data, start + 652);
         if (mode is not (0 or 1) || enabled is not (0 or 1))
