@@ -155,6 +155,8 @@ internal static class ViewpointParser
 
         var views = new List<NwcSavedViewpoint>();
         var cameraOffsets = new HashSet<int>();
+        // Separate views store their overrides in separate bytes, so only overlapping records can read more than the stream holds.
+        long remainingReviewBytes = data.Length;
         for (int offset = sizeof(int); offset <= data.Length - viewHeader - cameraHeader - cameraBytes - 8; offset += 4)
         {
             if (ReadInt32(data, offset) != 0) // named view entry
@@ -216,7 +218,7 @@ internal static class ViewpointParser
             const int sectionBytes = 736;
             bool hasSectionLayout = sectionStart <= data.Length - sectionBytes && ReadInt32(data, sectionStart + 104) == 6;
             var section = hasSectionLayout ? TryReadNativeSection(data, sectionStart, name, diagnostics) : null;
-            var review = hasSectionLayout ? NativeViewReview.Read(data, sectionStart + sectionBytes) : default;
+            var review = hasSectionLayout ? NativeViewReview.Read(data, sectionStart + sectionBytes, ref remainingReviewBytes) : default;
             double focal = version == 1919 && hasSectionLayout
                 ? BinaryPrimitives.ReadDoubleLittleEndian(data.AsSpan(sectionStart)) : 0;
             // Use the authored focal distance where it is decoded. Older perspective cameras use the clip interval.
