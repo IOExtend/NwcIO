@@ -168,13 +168,15 @@ public sealed class NwcMesh
             return TransformedBounds(points, matrix, cancellationToken);
         }
 
+        var array = vertices as Vector3d[];
+        var count = array?.Length ?? vertices.Count;
         double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
         double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity, maxZ = double.NegativeInfinity;
 
-        for (int i = 0; i < vertices.Count; i++)
+        for (int i = 0; i < count; i++)
         {
             if ((i & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
-            var v = vertices[i];
+            var v = array is null ? vertices[i] : array[i];
             if (matrix is not null && !TryTransform(v, matrix, out v))
             {
                 // GetWorldVertices falls back to the entire local buffer, not just the invalid point.
