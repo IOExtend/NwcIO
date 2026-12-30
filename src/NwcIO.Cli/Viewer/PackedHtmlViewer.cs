@@ -313,6 +313,8 @@ internal static class PackedHtmlViewer
                 json.WriteNumberValue((color.RByte << 16) | (color.GByte << 8) | color.BByte);
                 json.WriteNumberValue(color.A);
                 json.WriteEndArray();
+                // The writer keeps everything in memory until it is flushed. Small flushes would hurt compression.
+                if (json.BytesPending > BufferSize) json.Flush();
             }
             json.WriteEndArray();
         }

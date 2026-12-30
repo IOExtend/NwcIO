@@ -15,7 +15,7 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 ### Fixed
 
 - Read anonymous single-child NWC/NWD hierarchy groups whose name and username are omitted, preserving their position and child geometry. Other missing required usernames remain invalid.
-- Limit the memory that malformed or overlapping saved-view override lists can use. Views past the limit keep their cameras and are reported with `saved-view-overrides-unreadable`.
+- Limit the memory that malformed or overlapping saved-view override lists can use. Views past the limit keep their cameras and are reported with `saved-view-overrides-unreadable`. The HTML viewer export no longer holds the color overrides of all views in memory.
 
 ## [0.23.0] - 2026-12-29
 
