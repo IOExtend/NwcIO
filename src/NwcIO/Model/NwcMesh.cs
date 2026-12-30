@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 using NwcIO.Internal.Parsing;
 
@@ -151,38 +152,57 @@ public sealed class NwcMesh
             transform = null; // The caller already supplied world vertices.
         }
 
-        var bounds = BoundsOf(vertices, transform?.ToMatrix4x4(), cancellationToken);
+        // Keep array dispatch outside the scalar loop so array warm-up doesn't skew its JIT profile.
+        var matrix = transform?.ToMatrix4x4();
+        var bounds = vertices switch
+        {
+            Vector3d[] points when matrix is null => LocalBounds(points, cancellationToken),
+            Vector3d[] points when Vector256.IsHardwareAccelerated && matrix is not null =>
+                TransformedBounds(points, matrix, cancellationToken),
+            _ => BoundsOf(vertices, matrix, cancellationToken),
+        };
         _cachedWorldBounds = bounds;
         return bounds;
     }
 
     private static BoundingBox3d BoundsOf(IReadOnlyList<Vector3d> vertices, double[]? matrix, CancellationToken cancellationToken)
     {
-        if (vertices.Count == 0)
-        {
-            return BoundingBox3d.Empty;
-        }
-
-        if (Vector256.IsHardwareAccelerated && matrix is not null && vertices is Vector3d[] points)
-        {
-            return TransformedBounds(points, matrix, cancellationToken);
-        }
-
-        var array = vertices as Vector3d[];
-        var count = array?.Length ?? vertices.Count;
+        int count = vertices.Count;
         double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
         double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity, maxZ = double.NegativeInfinity;
 
         for (int i = 0; i < count; i++)
         {
             if ((i & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
-            var v = array is null ? vertices[i] : array[i];
+            var v = vertices[i];
             if (matrix is not null && !TryTransform(v, matrix, out v))
             {
                 // GetWorldVertices falls back to the entire local buffer, not just the invalid point.
                 return BoundsOf(vertices, null, cancellationToken);
             }
 
+            if (v.X < minX) minX = v.X;
+            if (v.Y < minY) minY = v.Y;
+            if (v.Z < minZ) minZ = v.Z;
+            if (v.X > maxX) maxX = v.X;
+            if (v.Y > maxY) maxY = v.Y;
+            if (v.Z > maxZ) maxZ = v.Z;
+        }
+
+        return new BoundingBox3d(new(minX, minY, minZ), new(maxX, maxY, maxZ));
+    }
+
+    // A long first scan can otherwise spend most of its time in the unoptimized tier.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static BoundingBox3d LocalBounds(Vector3d[] vertices, CancellationToken cancellationToken)
+    {
+        double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
+        double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity, maxZ = double.NegativeInfinity;
+
+        for (int i = 0; i < vertices.Length; i++)
+        {
+            if ((i & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
+            var v = vertices[i];
             if (v.X < minX) minX = v.X;
             if (v.Y < minY) minY = v.Y;
             if (v.Z < minZ) minZ = v.Z;
@@ -211,7 +231,7 @@ public sealed class NwcMesh
             var point = x * v.X + y * v.Y + z * v.Z + translation;
             if (!double.IsFinite(point[0]) || !double.IsFinite(point[1]) || !double.IsFinite(point[2]))
             {
-                return BoundsOf(vertices, null, cancellationToken);
+                return LocalBounds(vertices, cancellationToken);
             }
 
             // Strict comparisons keep the first signed zero on ties, like the scalar loop.

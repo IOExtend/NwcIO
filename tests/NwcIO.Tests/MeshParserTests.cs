@@ -535,8 +535,10 @@ public class MeshParserTests
         Assert.Equal(new BoundingBox3d(new(-3, 18, -12), new(32, 36, 42)), mesh.GetWorldBoundingBox());
     }
 
-    [Fact]
-    public void Mesh_GetWorldBoundingBox_ArrayKeepsTheFirstZeroOnTies()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Mesh_GetWorldBoundingBox_ArrayKeepsTheFirstZeroOnTies(bool transformed)
     {
         Vector3d[] vertices = [new(-0.0, -0.0, -0.0), Vector3d.Zero];
         var mesh = new NwcMesh
@@ -544,7 +546,7 @@ public class MeshParserTests
             Id = 1,
             Vertices = vertices,
             Indices = [],
-            Transform = new NwcTransform { Id = 1, Translation = new(-0.0, 0, 0) },
+            Transform = transformed ? new NwcTransform { Id = 1, Translation = new(-0.0, 0, 0) } : null,
         };
 
         var bounds = mesh.GetWorldBoundingBox();
@@ -552,20 +554,23 @@ public class MeshParserTests
         Assert.True(double.IsNegative(bounds.Max.X));
     }
 
-    [Fact]
-    public void Mesh_GetWorldBoundingBox_ArrayCancellationDoesNotCachePartialBounds()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Mesh_GetWorldBoundingBox_ArrayCancellationDoesNotCachePartialBounds(bool transformed)
     {
         var mesh = new NwcMesh
         {
             Id = 1,
             Vertices = new Vector3d[257],
             Indices = [],
-            Transform = new NwcTransform { Id = 1, Translation = new(1, 2, 3) },
+            Transform = transformed ? new NwcTransform { Id = 1, Translation = new(1, 2, 3) } : null,
         };
 
         var cancelled = new CancellationToken(canceled: true);
         Assert.Throws<OperationCanceledException>(() => mesh.GetWorldBoundingBox(null, cancelled));
-        Assert.Equal(new BoundingBox3d(new(1, 2, 3), new(1, 2, 3)), mesh.GetWorldBoundingBox());
+        var expected = transformed ? new Vector3d(1, 2, 3) : Vector3d.Zero;
+        Assert.Equal(new BoundingBox3d(expected, expected), mesh.GetWorldBoundingBox());
     }
 
     [Theory]
