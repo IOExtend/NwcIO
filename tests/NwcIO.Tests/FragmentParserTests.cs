@@ -209,6 +209,39 @@ public class FragmentParserTests
         }
     }
 
+    // The partition lights are read by trial, so an abandoned attempt must not leave its bodies behind.
+    [Fact]
+    public void ObjectReader_RestoreReleasesTheBodiesReadSinceTheCheckpoint()
+    {
+        var w = new LcGraphWriter();
+        int name = w.New(14);
+        w.Int(5);
+        int body = w.New(55);
+        w.Int(6).Ref(name).Ref(body);
+        var reader = new LcObjectReader(w.ToArray(), "Test", rereadableClasses: [14], keepReferenced: true);
+        Assert.Equal("5", Next(reader));
+        var start = reader.Save();
+        var abandoned = Enumerable.Range(0, 100).Select(_ => Attempt()).ToList();
+        GC.Collect();
+        Assert.DoesNotContain(abandoned, b => b.IsAlive);
+
+        // The name was first referenced by an abandoned attempt and is older than the checkpoint, so it stays.
+        object kept = Next(reader)!;
+        Assert.Equal("6", kept);
+        Assert.Equal("5", Next(reader));
+        Assert.Same(kept, Next(reader));
+        reader.ReadEnd();
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        WeakReference Attempt()
+        {
+            var read = new WeakReference(Next(reader));
+            Assert.Equal("5", Next(reader));
+            reader.Restore(start);
+            return read;
+        }
+    }
+
     private static object? Next(LcObjectReader reader) => reader.ReadPointer([14, 55], _ => new string((char)('0' + reader.ReadInt32()), 1));
 
     // The generated record hash is a fixed linear combination of the field hashes, so a file can give every appearance values

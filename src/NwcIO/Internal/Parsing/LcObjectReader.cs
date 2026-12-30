@@ -284,11 +284,27 @@ internal sealed class LcObjectReader
         private readonly List<(int ClassId, object Body)> _kept = [];
         private readonly Dictionary<(int, object), int> _keptIndex = [];
 
+        // Entries of _kept whose objects were removed.
+        private readonly Stack<int> _free = [];
+
         public int Count => _slots.Count;
 
         public void Add() => _slots.Add(0);
 
-        public void RemoveFrom(int index) => _slots.RemoveRange(index, _slots.Count - index);
+        public void RemoveFrom(int index)
+        {
+            // Without sharing, every kept body belongs to one object.
+            for (int i = index; keepReferenced && i < _slots.Count; i++)
+            {
+                if (_slots[i] < 0)
+                {
+                    _kept[~_slots[i]] = default;
+                    _free.Push(~_slots[i]);
+                }
+            }
+
+            _slots.RemoveRange(index, _slots.Count - index);
+        }
 
         public void Finish(int index, int classId, object body, int position)
         {
@@ -333,8 +349,17 @@ internal sealed class LcObjectReader
 
         private void Keep(int index, int classId, object body)
         {
-            _slots[index] = ~_kept.Count;
-            _kept.Add((classId, body));
+            if (_free.TryPop(out int kept))
+            {
+                _kept[kept] = (classId, body);
+            }
+            else
+            {
+                kept = _kept.Count;
+                _kept.Add((classId, body));
+            }
+
+            _slots[index] = ~kept;
         }
 
         // The class word of a new object is directly before its body.
