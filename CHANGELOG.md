@@ -8,6 +8,10 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 
 - `NwcReaderOptions.OnNodeOccurrence` streams the expanded scene tree of a DbCache model in preorder, with node ids, element identity and property tabs, instead of building `NwcDocument.RootNode`. It runs after the placement callbacks and uses the same leaf ids. Properties are read just before the call that delivers them instead of being held for the whole tree. Stored meshes need the tree, so set a placement callback too or turn `ReadMeshes` off (#399).
 
+### Changed
+
+- The CLI's --html-viewer option writes one compressed offline viewer with shared geometry and on-demand properties. It includes named NWD cameras, sectioning, visibility and supported color and opacity overrides, with no fixed vertex budget. An additional primary output requires an explicit path.
+
 ### Fixed
 
 - Read anonymous single-child NWC/NWD hierarchy groups whose name and username are omitted, preserving their position and child geometry. Other missing required usernames remain invalid.

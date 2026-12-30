@@ -30,7 +30,8 @@ public static partial class NwcSceneReader
 
     // Writes the geometries, materials and instances of the document's meshes in their order, each made at first use; returns
     // the element of every placed mesh (its node's Element, or the node itself outside elements).
-    private static HashSet<NwcNode> AddGeometry(NwcDocument document, SceneDocument scene, double metresPerUnit, Dictionary<NwcNode, long> ids, List<SceneDiagnostic> diagnostics)
+    private static HashSet<NwcNode> AddGeometry(NwcDocument document, SceneDocument scene, double metresPerUnit,
+        Dictionary<NwcNode, long> ids, List<SceneDiagnostic> diagnostics, List<SceneElement>? unbound, int modelId)
     {
         var placed = new HashSet<NwcNode>();
         var geometries = new Dictionary<object, List<(int Id, RgbaColor? Color)>>();   // by GeometryIndex, else by the mesh
@@ -39,7 +40,10 @@ public static partial class NwcSceneReader
         int textAnnotations = 0;
         foreach (var mesh in document.Meshes)
         {
-            if (mesh.Node is not { } node || !ids.TryGetValue(node, out long elementId))
+            var node = mesh.Node;
+            long elementId = 0;
+            bool bound = node is not null && ids.TryGetValue(node, out elementId);
+            if (!bound && unbound is null)
             {
                 unplaced++;
                 continue;
@@ -61,8 +65,14 @@ public static partial class NwcSceneReader
             if (groups.Count == 0)
             {
                 diagnostics.Add(new SceneDiagnostic(SceneSeverity.Info, "empty-mesh",
-                    $"Mesh {mesh.Id} has no triangles, line segments or points; it has no geometry in the scene.", node.Element?.ElementGuid?.ToString("D")));
+                    $"Mesh {mesh.Id} has no triangles, line segments or points; it has no geometry in the scene.", node?.Element?.ElementGuid?.ToString("D")));
                 continue;
+            }
+
+            if (!bound)
+            {
+                elementId = scene.Elements.Count + (long)ids.Count + unbound!.Count;
+                unbound.Add(new SceneElement { Id = elementId, ModelId = modelId, Name = mesh.Name });
             }
 
             int? materialId = null;
@@ -91,7 +101,10 @@ public static partial class NwcSceneReader
                 scene.Instances.Add(new SceneInstance { ElementId = elementId, GeometryId = geometryId, Transform = transform, MaterialId = materialId, Color = colour });
             }
 
-            placed.Add(Owner(node));
+            if (bound)
+            {
+                placed.Add(Owner(node!));
+            }
         }
 
         if (unplaced > 0)

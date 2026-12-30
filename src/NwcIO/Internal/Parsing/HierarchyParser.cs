@@ -398,22 +398,31 @@ internal static class HierarchyParser
     /// <summary>Reads a class-185 body (material JSON with embedded files, docs/format-notes.md §2.2), which the fragments stream holds too.</summary>
     internal static object ReadMaterialJson(LcObjectReader reader, bool readTexture = false)
     {
-        string? json = reader.ReadString();
-        reader.ReadString();
+        string? json = null;
+        if (readTexture)
+        {
+            json = reader.ReadString();
+        }
+        else
+        {
+            reader.SkipString();
+        }
+
+        reader.SkipString();
         int count = reader.ReadCount(12);
         for (int i = 0; i < count; i++)
         {
-            reader.ReadString();
+            reader.SkipString();
             int embedded = reader.ReadInt32();
             if (embedded is not (0 or 1))
             {
                 throw reader.Fail($"class-185 item flag {embedded} is neither 0 nor 1");
             }
 
-            reader.ReadString();
+            reader.SkipString();
             if (embedded == 1)
             {
-                reader.ReadString();
+                reader.SkipString();
                 reader.SkipPadded(reader.ReadInt64());
             }
         }

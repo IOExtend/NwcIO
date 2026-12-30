@@ -34,6 +34,10 @@ Keep new native-format operations with the reader or writer.
 The CLI uses the public APIs of NwcIO and NwcIO.Scene. Command-specific
 presentation, such as model labels in raycast output, belongs to the CLI.
 
+The compact CLI HTML export is in `src/NwcIO.Cli/Viewer`. Its adapter targets the pinned IOViewer bundle and checks
+the template and data-loading entry points during export. When updating IOViewer, verify the compact export tests and
+open a CLI-produced model in an offline WebGL browser. The core NwcIO package does not reference IOViewer.
+
 CI also compiles the native library and its scene adapter with the compatibility
 sources excluded.
 Use a separate artifact path for this compile check. It keeps the regular

@@ -79,8 +79,8 @@ nwcio ./models --clash-bcf clashes.bcfzip --clash-group proximity --clash-radius
 # Execute multi-discipline clash matrix across a federated folder
 nwcio ./models --clash-matrix matrix.json --clash-matrix-md matrix.md --clash-matrix-bcf matrix.bcfzip
 
-# Export standalone 3D WebGL HTML viewer with sectioning and measure tools
-nwcio model.nwc --html-viewer viewer.html --grids grids.xml
+# Export one compressed offline 3D WebGL HTML with sectioning and measure tools
+nwcio model.nwd --html-viewer viewer.html
 ```
 
 TimeLiner, viewpoints, search sets, and revision diff:
@@ -97,6 +97,8 @@ nwcio revision.nwc --diff baseline.nwc --diff-json diff.json --diff-bcf diff.bcf
 ```
 
 Diagnostics and progress go to standard error. Run `nwcio --help` for the full list of options.
+
+The offline HTML restores saved section planes and boxes. It computes the camera's near and far projection planes from the model because stored distances alone do not identify the Navisworks clipping mode.
 
 ## Library
 

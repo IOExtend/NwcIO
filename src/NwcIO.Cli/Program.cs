@@ -6,7 +6,6 @@ using NwcIO;
 using NwcIO.Cli.Internal;
 using NwcIO.Model;
 using NwcIO.Model.Spatial;
-using NwcIO.Model.Viewer;
 
 namespace NwcIO.Cli;
 
@@ -34,7 +33,7 @@ internal static class Program
           --scene <file.json> Export an IOScene scene document (.json)
           --scene-length-unit <unit> Override source length unit: ft, m, cm or mm (each component of an assembly)
           -i, --input <path> Add an input model; repeat to build a federation
-          -o, --output <path> Explicit output path (required with multiple -i inputs unless --scene is supplied)
+          -o, --output <path> Explicit primary output path (required with multiple -i inputs unless --scene or --html-viewer is supplied)
           --recursive        Search subfolders for folder input
           --pattern <globs>  Semicolon-separated folder patterns (default: *.nwc)
           --sets-xml <file.xml> Export selection sets and search sets to Navisworks XML format (.xml)
@@ -71,7 +70,8 @@ internal static class Program
           --viewpoints-bcf <file.bcfzip> Export saved viewpoints to buildingSMART BCF 2.1 zip archive
           --viewpoints-xml <file.xml>    Export saved viewpoints and redlines to Navisworks XML format
           --viewpoints       List saved viewpoints and cameras to standard output
-          --html-viewer <file.html> Export standalone interactive 3D WebGL viewer (.html)
+          --html-viewer <file.html> Export one compressed, offline 3D WebGL HTML with all drawable geometry.
+                                    With no primary output path, write only this HTML.
           --clash-html <file.html> Export interactive HTML clash detection report with matrix
           --local-coords     Export geometry in local coordinate space (default: world coordinates)
           --no-meshes        Disable 3D mesh geometry extraction
@@ -485,9 +485,9 @@ internal static class Program
                 @err.WriteLine("Error: -i/--input and -o/--output cannot be combined with positional input or output paths.");
                 return 1;
             }
-            if (multipleInputs && string.IsNullOrEmpty(explicitOutputPath) && string.IsNullOrEmpty(explicitScenePath))
+            if (multipleInputs && string.IsNullOrEmpty(explicitOutputPath) && string.IsNullOrEmpty(explicitScenePath) && explicitHtmlViewerPath is null)
             {
-                @err.WriteLine("Error: -o/--output is required when using multiple -i/--input paths without --scene.");
+                @err.WriteLine("Error: -o/--output is required when using multiple -i/--input paths without --scene or --html-viewer.");
                 return 1;
             }
             inputPath = explicitInputPaths[0];
@@ -584,6 +584,10 @@ internal static class Program
         {
             readerOptions.MaxTotalDecompressedBytes = totalLimit;
         }
+        else if (explicitHtmlViewerPath is not null)
+        {
+            readerOptions.MaxTotalDecompressedBytes = 4L * 1024 * 1024 * 1024;
+        }
 
         if (!multipleInputs && !isDirectory && !isNwf && !isManifest)
         {
@@ -643,6 +647,15 @@ internal static class Program
         // data format error (3) — never an unhandled exception with a stack trace.
         try
         {
+            if (explicitHtmlViewerPath is not null &&
+                (HtmlWouldReplace(inputPath, explicitHtmlViewerPath) ||
+                 (outputPath is not null && outputPath != "-" && HtmlConflictsWithOutput(outputPath, explicitHtmlViewerPath)) ||
+                 (explicitScenePath is not null && HtmlConflictsWithOutput(explicitScenePath, explicitHtmlViewerPath)) ||
+                 explicitInputPaths.Any(path => HtmlWouldReplace(path, explicitHtmlViewerPath))))
+            {
+                @err.WriteLine("Error: --html-viewer must use a different path from the input and primary output.");
+                return 1;
+            }
             if (multipleInputs)
             {
                 var docs = new List<NwcDocument>(explicitInputPaths.Count);
@@ -685,7 +698,7 @@ internal static class Program
                 // The list or manifest is read before any output is written, so an output naming it would replace it;
                 // paths are compared after verbatim prefixes are dropped and links and junctions are followed. The
                 // default GLB beside the input is named first, so it is checked like an explicit destination
-                if (string.IsNullOrEmpty(explicitScenePath))
+                if (string.IsNullOrEmpty(explicitScenePath) && explicitHtmlViewerPath is null)
                     outputPath ??= inputPath[..^(isNwl ? ".nwl" : ".nwf.xml").Length] + ".glb";
                 string inputFull = CanonicalPath(inputPath);
                 var pathComparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
@@ -704,7 +717,8 @@ internal static class Program
                     bool positional = ReferenceEquals(destination, outputPath);
                     if (string.IsNullOrEmpty(destination) || (positional && destination == "-")) continue;
                     // Also another entry of the same file, such as a hard link, for a writer that writes into the file
-                    if (WouldReplace(inputPath, inputFull, destination, entry: positional && positionalJson, pathComparison))
+                    if (WouldReplace(inputPath, inputFull, destination,
+                        entry: (positional && positionalJson) || ReferenceEquals(destination, explicitHtmlViewerPath), pathComparison))
                     {
                         @err.WriteLine($"Error: Output '{destination}' is the input '{inputPath}' and would replace it.");
                         return 1;
@@ -784,7 +798,9 @@ internal static class Program
         }
 
         // Single NWC/NWD document
+        bool viewerOnly = outputPath is null && explicitHtmlViewerPath is not null;
         outputPath ??= Path.ChangeExtension(inputPath, ".json");
+        string exportTarget = viewerOnly ? explicitHtmlViewerPath! : outputPath;
         TextWriter infoOut = (outputPath == "-") ? @err : @out;
 
         NwcDocument doc;
@@ -981,7 +997,7 @@ internal static class Program
                 EnsureParentDirectory(outputPath);
                 doc.ExportTimeLinerCsv(outputPath);
             }
-            else
+            else if (!viewerOnly)
             {
                 var exportOptions = new NwcJsonExportOptions
                 {
@@ -1111,7 +1127,7 @@ internal static class Program
             if (!string.IsNullOrEmpty(explicitHtmlViewerPath))
             {
                 EnsureParentDirectory(explicitHtmlViewerPath);
-                WarnIfViewerTruncated(NwcHtmlViewerExporter.SaveWithResult(explicitHtmlViewerPath, doc), @err);
+                CliHtmlViewer.Save(explicitHtmlViewerPath, doc, Path.GetFileName(inputPath), sceneLengthUnit, @err);
             }
 
             if (!string.IsNullOrEmpty(explicitGridsPath))
@@ -1245,7 +1261,7 @@ internal static class Program
         }
         catch (Exception ex)
         {
-            @err.WriteLine($"Error exporting to '{outputPath}': {ex.Message}");
+            @err.WriteLine($"Error exporting to '{exportTarget}': {ex.Message}");
             return 3;
         }
 
@@ -1310,12 +1326,12 @@ internal static class Program
                 @err.WriteLine($"Bounding box:     {idx.Bounds}");
             }
             @err.WriteLine($"Elapsed:          {sw.ElapsedMilliseconds} ms");
-            @err.WriteLine($"Output:           {outputPath}");
+            @err.WriteLine($"Output:           {exportTarget}");
         }
         else
         {
             infoOut.WriteLine(FormattableString.Invariant(
-                $"Exported {doc.PropertyRecords.Count} records, {doc.Guids.Count} GUIDs, {doc.Transforms.Count} transforms, {doc.Meshes.Count} meshes, {doc.Materials.Count} materials to '{outputPath}' in {sw.ElapsedMilliseconds} ms."));
+                $"Exported {doc.PropertyRecords.Count} records, {doc.Guids.Count} GUIDs, {doc.Transforms.Count} transforms, {doc.Meshes.Count} meshes, {doc.Materials.Count} materials to '{exportTarget}' in {sw.ElapsedMilliseconds} ms."));
         }
 
         return 0;
@@ -1368,9 +1384,9 @@ internal static class Program
     {
         var @out = outWriter ?? Console.Out;
         var @err = errorWriter ?? Console.Error;
-        if (string.IsNullOrEmpty(explicitScenePath) && outputPath != "-")
+        if (outputPath is null && string.IsNullOrEmpty(explicitScenePath) && explicitHtmlViewerPath is null)
         {
-            outputPath ??= Path.Combine(dirPath, Path.GetFileName(dirPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)) + "_assembly.glb");
+            outputPath = Path.Combine(dirPath, Path.GetFileName(dirPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)) + "_assembly.glb");
         }
 
         var patterns = string.IsNullOrWhiteSpace(folderPattern) ? ["*.nwc"] : SplitPatterns(folderPattern);
@@ -1432,6 +1448,14 @@ internal static class Program
         var @out = outWriter ?? Console.Out;
         var @err = errorWriter ?? Console.Error;
         TextWriter infoOut = (outputPath == "-") ? @err : @out;
+        string? exportTarget = outputPath ?? explicitHtmlViewerPath ?? explicitScenePath;
+
+        if (explicitHtmlViewerPath is not null && assembly.Models.Any(model =>
+            model.GetLoadedPath() is { } path && HtmlWouldReplace(path, explicitHtmlViewerPath)))
+        {
+            @err.WriteLine("Error: --html-viewer must use a different path from every input model.");
+            return 1;
+        }
 
         if (!string.IsNullOrEmpty(explicitScenePath) && outputPath is not (null or "" or "-") &&
             string.Equals(Path.GetFullPath(explicitScenePath), Path.GetFullPath(outputPath),
@@ -1629,7 +1653,7 @@ internal static class Program
         if (!string.IsNullOrEmpty(explicitHtmlViewerPath))
         {
             EnsureParentDirectory(explicitHtmlViewerPath);
-            WarnIfViewerTruncated(NwcHtmlViewerExporter.SaveWithResult(explicitHtmlViewerPath, assembly), @err);
+            CliHtmlViewer.Save(explicitHtmlViewerPath, assembly, sceneLengthUnit, @err);
         }
         if (!string.IsNullOrEmpty(explicitNwfXmlPath))
         {
@@ -1719,7 +1743,7 @@ internal static class Program
                 @err.WriteLine($"Clashes Detected: {clashes.Count}");
             }
             @err.WriteLine($"Elapsed:          {sw.ElapsedMilliseconds} ms");
-            @err.WriteLine($"Output:           {outputPath ?? explicitScenePath}");
+            @err.WriteLine($"Output:           {exportTarget}");
         }
         else if (outputPath is null && sceneResult is not null)
         {
@@ -1729,7 +1753,7 @@ internal static class Program
         else
         {
             infoOut.WriteLine(FormattableString.Invariant(
-                $"{(isNwf ? "NWF Assembly" : "Assembly")} '{assembly.Name}': {assembly.Models.Count} models, {assembly.AllMeshes.Count} meshes, {assembly.AllMaterials.Count} materials exported to '{outputPath}' in {sw.ElapsedMilliseconds} ms."));
+                $"{(isNwf ? "NWF Assembly" : "Assembly")} '{assembly.Name}': {assembly.Models.Count} models, {assembly.AllMeshes.Count} meshes, {assembly.AllMaterials.Count} materials exported to '{exportTarget}' in {sw.ElapsedMilliseconds} ms."));
         }
 
         return 0;
@@ -1781,9 +1805,9 @@ internal static class Program
     {
         var @out = outWriter ?? Console.Out;
         var @err = errorWriter ?? Console.Error;
-        if (string.IsNullOrEmpty(explicitScenePath) && outputPath != "-")
+        if (outputPath is null && string.IsNullOrEmpty(explicitScenePath) && explicitHtmlViewerPath is null)
         {
-            outputPath ??= Path.ChangeExtension(nwfPath, ".glb");
+            outputPath = Path.ChangeExtension(nwfPath, ".glb");
         }
 
         var assembly = preloadedAssembly ?? NwcAssembly.OpenNwf(nwfPath, readerOptions ?? new NwcReaderOptions { BuildSceneTree = includeTree });
@@ -2142,17 +2166,15 @@ internal static class Program
         }
     }
 
-    internal static void WarnIfViewerTruncated(NwcHtmlViewerExportResult result, TextWriter err)
-    {
-        if (!result.Truncated)
-        {
-            return;
-        }
+    private static StringComparison PathComparison => OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+        ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
-        err.WriteLine(
-            $"Warning: HTML viewer export skipped {result.SkippedMeshes} of {result.TotalMeshes} meshes " +
-            $"({result.SkippedVertices:N0} vertices) because MaxMeshVertices ({result.ExportedVertices:N0} written) was reached.");
-    }
+    // The packed viewer moves a completed file over the destination entry rather than truncating its contents.
+    private static bool HtmlWouldReplace(string input, string destination) =>
+        WouldReplace(input, CanonicalPath(input), destination, entry: true, PathComparison);
+
+    private static bool HtmlConflictsWithOutput(string other, string destination) =>
+        string.Equals(EntryPath(other), EntryPath(destination), PathComparison) || HtmlWouldReplace(other, destination);
 
     private static int CountNodes(NwcNode? node)
     {
