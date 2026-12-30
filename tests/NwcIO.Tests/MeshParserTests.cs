@@ -517,12 +517,72 @@ public class MeshParserTests
     }
 
     [Fact]
-    public void Mesh_GetWorldBoundingBox_WithNonFiniteTransformUsesAllOriginalVertices()
+    public void Mesh_GetWorldBoundingBox_ArrayUsesOnlyTheThreeAffineCoordinates()
+    {
+        Vector3d[] vertices = [new(1, 2, -3), new(-4, 5, 6), new(7, -8, 9)];
+        var mesh = new NwcMesh
+        {
+            Id = 1,
+            Vertices = vertices,
+            Indices = [],
+            Transform = new NwcTransform
+            {
+                Id = 1,
+                Matrix = [2, 1, 0, 0, -1, 0, 3, 0, 0, 1, -2, 0, 10, 20, 30, double.NaN],
+            },
+        };
+
+        Assert.Equal(new BoundingBox3d(new(-3, 18, -12), new(32, 36, 42)), mesh.GetWorldBoundingBox());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Mesh_GetWorldBoundingBox_ArrayKeepsTheFirstZeroOnTies(bool transformed)
+    {
+        Vector3d[] vertices = [new(-0.0, -0.0, -0.0), Vector3d.Zero];
+        var mesh = new NwcMesh
+        {
+            Id = 1,
+            Vertices = vertices,
+            Indices = [],
+            Transform = transformed ? new NwcTransform { Id = 1, Translation = new(-0.0, 0, 0) } : null,
+        };
+
+        var bounds = mesh.GetWorldBoundingBox();
+        Assert.True(double.IsNegative(bounds.Min.X));
+        Assert.True(double.IsNegative(bounds.Max.X));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Mesh_GetWorldBoundingBox_ArrayCancellationDoesNotCachePartialBounds(bool transformed)
     {
         var mesh = new NwcMesh
         {
             Id = 1,
-            Vertices = [new(1, 2, 3), new(4, 5, 6), new(7, 8, 9)],
+            Vertices = new Vector3d[257],
+            Indices = [],
+            Transform = transformed ? new NwcTransform { Id = 1, Translation = new(1, 2, 3) } : null,
+        };
+
+        var cancelled = new CancellationToken(canceled: true);
+        Assert.Throws<OperationCanceledException>(() => mesh.GetWorldBoundingBox(null, cancelled));
+        var expected = transformed ? new Vector3d(1, 2, 3) : Vector3d.Zero;
+        Assert.Equal(new BoundingBox3d(expected, expected), mesh.GetWorldBoundingBox());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Mesh_GetWorldBoundingBox_WithNonFiniteTransformUsesAllOriginalVertices(bool useArray)
+    {
+        Vector3d[] vertices = [new(1, 2, 3), new(4, 5, 6), new(7, 8, 9)];
+        var mesh = new NwcMesh
+        {
+            Id = 1,
+            Vertices = useArray ? vertices : vertices.ToList(),
             Indices = [],
             Transform = new NwcTransform
             {
