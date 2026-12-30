@@ -355,28 +355,24 @@ public class HierarchyParserTests
     }
 
     [Theory]
-    [InlineData(0)]
-    [InlineData(1)]
-    [InlineData(2)]
-    [InlineData(3)]
-    public void ReadMaterialJson_IgnoredStringsStillRequireValidUtf8(int ignoredString)
+    [InlineData("json")]
+    [InlineData("extra")]
+    [InlineData("item")]
+    [InlineData("path")]
+    [InlineData("embedded.png")]
+    public void ReadMaterialJson_IgnoredStringsStillRequireValidUtf8(string ignoredString)
     {
-        var w = new LcGraphWriter()
-            .Str("discard")
-            .Str("discard")
-            .Int(1)
-            .Str("discard")
-            .Int(1)
-            .Str("discard")
-            .Long(0);
-        byte[] bytes = w.ToArray();
-        int offset = 0;
-        for (int i = 0; i <= ignoredString; i++)
-        {
-            offset += bytes.AsSpan(offset).IndexOf("discard"u8);
-            if (i < ignoredString) offset += "discard"u8.Length;
-        }
+        byte[] bytes = new LcGraphWriter()
+            .Str("json").Str("extra").Int(1)
+            .Str("item").Int(1).Str("path").Str("embedded.png")
+            .Long(3).Int(0x00332211)
+            .ToArray(padTo8: false);
+        var reader = new LcObjectReader(bytes, "material");
+        HierarchyParser.ReadMaterialJson(reader, readTexture: false);
+        Assert.Equal(bytes.Length, reader.Position);
 
+        int offset = bytes.AsSpan().IndexOf(System.Text.Encoding.UTF8.GetBytes(ignoredString));
+        Assert.True(offset >= 0);
         bytes[offset] = 0xFF;
 
         var error = Assert.Throws<InvalidDataException>(() =>
