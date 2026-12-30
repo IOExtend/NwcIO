@@ -644,6 +644,7 @@ public sealed class HtmlViewerTests
             };
             var doc = NwcDocument.Create(meshes: [mesh]);
             doc.Save(nwcPath);
+            byte[] original = File.ReadAllBytes(nwcPath);
 
             List<string> args = [nwcPath];
             if (federation)
@@ -660,6 +661,7 @@ public sealed class HtmlViewerTests
             int exitCode = NwcIO.Cli.Program.Main([.. args]);
 
             Assert.Equal(0, exitCode);
+            Assert.Equal(original, File.ReadAllBytes(nwcPath));
             Assert.Equal(federation || primaryJson ? 3 : 2, Directory.GetFiles(tempDir).Length);
             Assert.Equal(primaryJson, File.Exists(jsonPath));
             string html = File.ReadAllText(viewerPath);
@@ -673,6 +675,64 @@ public sealed class HtmlViewerTests
             if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
         }
     }
+
+    [Fact]
+    public void Cli_HtmlViewerExport_RejectsVerbatimAliasOfInput()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string directory = Directory.CreateTempSubdirectory("nwcio-viewer-alias-").FullName;
+        try
+        {
+            string input = Path.Combine(directory, "input.nwc");
+            NwcDocument.Create(meshes: [ViewerTriangle()]).Save(input);
+            byte[] original = File.ReadAllBytes(input);
+
+            int exitCode = NwcIO.Cli.Program.Main([input, "--html-viewer", @"\\?\" + input]);
+
+            Assert.Equal(1, exitCode);
+            Assert.Equal(original, File.ReadAllBytes(input));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Cli_HtmlViewerExport_LengthUnitDoesNotChangePrimaryJson()
+    {
+        string directory = Directory.CreateTempSubdirectory("nwcio-viewer-units-").FullName;
+        try
+        {
+            string input = Path.Combine(directory, "input.nwc");
+            string control = Path.Combine(directory, "control.json");
+            string output = Path.Combine(directory, "output.json");
+            string viewer = Path.Combine(directory, "viewer.html");
+            NwcDocument.Create(meshes: [ViewerTriangle()], fileInfo: new NwcFileInfo { LoaderPlugin = "Synthetic" }).Save(input);
+            Assert.Equal(NwcLengthUnit.Unknown, NwcDocument.Open(input).LengthUnit);
+
+            Assert.Equal(0, NwcIO.Cli.Program.Main([input, control, "--scene-length-unit", "m"]));
+            Assert.Equal(0, NwcIO.Cli.Program.Main([input, output, "--scene-length-unit", "m", "--html-viewer", viewer]));
+
+            Assert.DoesNotContain("\"lengthUnit\"", File.ReadAllText(control), StringComparison.Ordinal);
+            Assert.DoesNotContain("\"lengthUnit\"", File.ReadAllText(output), StringComparison.Ordinal);
+            using var payload = ReadPackedMetadata(File.ReadAllText(viewer));
+            Assert.Equal(1, payload.RootElement.GetProperty("instances").GetProperty("count").GetInt32());
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    private static NwcMesh ViewerTriangle() => new()
+    {
+        Id = 1,
+        Name = "Triangle",
+        Vertices = [new(0, 0, 0), new(1, 0, 0), new(0, 1, 0)],
+        Indices = [0, 1, 2],
+        BoundingBox = new BoundingBox3d(new(0, 0, 0), new(1, 1, 0)),
+    };
 
     [Fact]
     public void PackedHtmlViewer_PreservesPlacementsAboveLegacyVertexBudget()

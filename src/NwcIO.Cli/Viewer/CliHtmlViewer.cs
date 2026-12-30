@@ -9,12 +9,12 @@ internal static class CliHtmlViewer
     // IOViewer's motion budget is only used for rendering. It never limits the packed geometry.
     private const long AutomaticDetailVertices = 20_000_000;
 
-    public static void Save(string path, NwcDocument document, string modelKey, TextWriter diagnostics) =>
-        Save(path, NwcSceneReader.Read(document, new NwcSceneOptions { ModelKey = modelKey, PreserveGeometry = true }),
+    public static void Save(string path, NwcDocument document, string modelKey, NwcLengthUnit? lengthUnit, TextWriter diagnostics) =>
+        Save(path, NwcSceneReader.Read(document, new NwcSceneOptions { ModelKey = modelKey, LengthUnit = lengthUnit, PreserveGeometry = true }),
             document.Meshes.Sum(mesh => (long)mesh.Vertices.Count), diagnostics);
 
-    public static void Save(string path, NwcAssembly assembly, TextWriter diagnostics) =>
-        Save(path, NwcSceneReader.Read(assembly, new NwcSceneOptions { PreserveGeometry = true }),
+    public static void Save(string path, NwcAssembly assembly, NwcLengthUnit? lengthUnit, TextWriter diagnostics) =>
+        Save(path, NwcSceneReader.Read(assembly, new NwcSceneOptions { LengthUnit = lengthUnit, PreserveGeometry = true }),
             assembly.Models.Sum(model => model.Meshes.Sum(mesh => (long)mesh.Vertices.Count)), diagnostics);
 
     private static void Save(string path, NwcSceneResult result, long placedVertices, TextWriter diagnostics)

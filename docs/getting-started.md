@@ -177,13 +177,16 @@ nwcio model.nwd --html-viewer viewer.html
 
 `--html-viewer` embeds compressed shared geometry, placements and element properties inside one HTML that runs
 offline in a browser with WebGL 2 and gzip decompression support. It writes only the viewer unless you also pass a
-primary output path. A positional `.html` path still exports an HTML clash report. There is no 500,000-vertex
+primary output path. If a script previously relied on the implicit primary export alongside the viewer, pass
+that path explicitly, for example `nwcio model.nwd model.glb --html-viewer viewer.html`. A positional `.html`
+path still exports an HTML clash report. There is no 500,000-vertex
 export budget. Large models open with automatic rendering detail and let you switch to full detail. Automatic detail
 changes what is drawn in a frame, while the file retains the drawable geometry.
 
 Viewer input defaults to a 4 GiB total decompression limit and the ordinary per-stream limit. The CLI decompression options above can override both limits.
 If the reader cannot determine
-the model length unit, you can supply `--scene-length-unit ft|m|cm|mm` for correct viewer measurements. Named NWD
+the model length unit, you can supply `--scene-length-unit ft|m|cm|mm` for correct viewer measurements. This
+override does not change the source units in a primary JSON export. Named NWD
 saved views are available in the Views panel with their stored projection, framing and sectioning. The viewer applies
 stored hidden items and supported diffuse color and transparency overrides when present. It starts with the source's
 document visibility. The CLI reports unsupported view records and other source data it cannot convert.

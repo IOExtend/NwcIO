@@ -588,10 +588,6 @@ internal static class Program
         {
             readerOptions.MaxTotalDecompressedBytes = 4L * 1024 * 1024 * 1024;
         }
-        if (explicitHtmlViewerPath is not null)
-        {
-            readerOptions.LengthUnit = sceneLengthUnit;
-        }
 
         if (!multipleInputs && !isDirectory && !isNwf && !isManifest)
         {
@@ -652,10 +648,10 @@ internal static class Program
         try
         {
             if (explicitHtmlViewerPath is not null &&
-                (SamePath(explicitHtmlViewerPath, inputPath) ||
-                 (outputPath is not null && outputPath != "-" && SamePath(explicitHtmlViewerPath, outputPath)) ||
-                 (explicitScenePath is not null && SamePath(explicitHtmlViewerPath, explicitScenePath)) ||
-                 explicitInputPaths.Any(path => SamePath(explicitHtmlViewerPath, path))))
+                (HtmlWouldReplace(inputPath, explicitHtmlViewerPath) ||
+                 (outputPath is not null && outputPath != "-" && HtmlConflictsWithOutput(outputPath, explicitHtmlViewerPath)) ||
+                 (explicitScenePath is not null && HtmlConflictsWithOutput(explicitScenePath, explicitHtmlViewerPath)) ||
+                 explicitInputPaths.Any(path => HtmlWouldReplace(path, explicitHtmlViewerPath))))
             {
                 @err.WriteLine("Error: --html-viewer must use a different path from the input and primary output.");
                 return 1;
@@ -721,7 +717,8 @@ internal static class Program
                     bool positional = ReferenceEquals(destination, outputPath);
                     if (string.IsNullOrEmpty(destination) || (positional && destination == "-")) continue;
                     // Also another entry of the same file, such as a hard link, for a writer that writes into the file
-                    if (WouldReplace(inputPath, inputFull, destination, entry: positional && positionalJson, pathComparison))
+                    if (WouldReplace(inputPath, inputFull, destination,
+                        entry: (positional && positionalJson) || ReferenceEquals(destination, explicitHtmlViewerPath), pathComparison))
                     {
                         @err.WriteLine($"Error: Output '{destination}' is the input '{inputPath}' and would replace it.");
                         return 1;
@@ -1130,7 +1127,7 @@ internal static class Program
             if (!string.IsNullOrEmpty(explicitHtmlViewerPath))
             {
                 EnsureParentDirectory(explicitHtmlViewerPath);
-                CliHtmlViewer.Save(explicitHtmlViewerPath, doc, Path.GetFileName(inputPath), @err);
+                CliHtmlViewer.Save(explicitHtmlViewerPath, doc, Path.GetFileName(inputPath), sceneLengthUnit, @err);
             }
 
             if (!string.IsNullOrEmpty(explicitGridsPath))
@@ -1453,6 +1450,13 @@ internal static class Program
         TextWriter infoOut = (outputPath == "-") ? @err : @out;
         string? exportTarget = outputPath ?? explicitHtmlViewerPath ?? explicitScenePath;
 
+        if (explicitHtmlViewerPath is not null && assembly.Models.Any(model =>
+            model.GetLoadedPath() is { } path && HtmlWouldReplace(path, explicitHtmlViewerPath)))
+        {
+            @err.WriteLine("Error: --html-viewer must use a different path from every input model.");
+            return 1;
+        }
+
         if (!string.IsNullOrEmpty(explicitScenePath) && outputPath is not (null or "" or "-") &&
             string.Equals(Path.GetFullPath(explicitScenePath), Path.GetFullPath(outputPath),
                 OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
@@ -1649,7 +1653,7 @@ internal static class Program
         if (!string.IsNullOrEmpty(explicitHtmlViewerPath))
         {
             EnsureParentDirectory(explicitHtmlViewerPath);
-            CliHtmlViewer.Save(explicitHtmlViewerPath, assembly, @err);
+            CliHtmlViewer.Save(explicitHtmlViewerPath, assembly, sceneLengthUnit, @err);
         }
         if (!string.IsNullOrEmpty(explicitNwfXmlPath))
         {
@@ -2162,8 +2166,15 @@ internal static class Program
         }
     }
 
-    private static bool SamePath(string first, string second) => string.Equals(Path.GetFullPath(first), Path.GetFullPath(second),
-        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+    private static StringComparison PathComparison => OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+        ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+    // The packed viewer moves a completed file over the destination entry rather than truncating its contents.
+    private static bool HtmlWouldReplace(string input, string destination) =>
+        WouldReplace(input, CanonicalPath(input), destination, entry: true, PathComparison);
+
+    private static bool HtmlConflictsWithOutput(string other, string destination) =>
+        string.Equals(EntryPath(other), EntryPath(destination), PathComparison) || HtmlWouldReplace(other, destination);
 
     private static int CountNodes(NwcNode? node)
     {
