@@ -65,11 +65,11 @@ internal readonly record struct NativeViewReview(
         bool hasSharedAppearance = false;
         for (int i = 0; i < palette.Length; i++)
         {
-            palette[i] = (RgbaColor)reader.ReadPointer([55], _ =>
+            reader.TryReadPointer([55], _ =>
             {
                 int flags = reader.ReadInt32();
                 if (flags is not (17 or 49)) throw reader.Fail("unrecognized saved-view appearance flags");
-                var color = (RgbaColor)reader.ReadPointer([54], _ =>
+                reader.TryReadPointer([54], _ =>
                 {
                     Span<float> values = stackalloc float[14];
                     for (int j = 0; j < values.Length; j++) values[j] = reader.ReadSingle();
@@ -79,7 +79,7 @@ internal readonly record struct NativeViewReview(
                         throw reader.Fail("invalid saved-view diffuse color or transparency");
                     }
                     return new RgbaColor(values[3], values[4], values[5], 1 - values[13]);
-                }, allowNull: false)!;
+                }, out RgbaColor color, allowNull: false);
                 if (flags == 49)
                 {
                     if (reader.ReadInt32() <= 0 || reader.ReadInt32() != 0)
@@ -87,7 +87,7 @@ internal readonly record struct NativeViewReview(
                     hasSharedAppearance = true;
                 }
                 return color;
-            }, allowNull: false)!;
+            }, out palette[i], allowNull: false);
         }
 
         int count = reader.ReadCount(8);
