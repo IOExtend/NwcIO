@@ -16,6 +16,9 @@
     <ProjectReference Include="..\NwcIO.Scene\NwcIO.Scene.csproj" />
     <PackageReference Include="IOViewer" />
     <EmbeddedResource Include="Viewer\bootstrap.js" LogicalName="NwcIO.Cli.Viewer.bootstrap.js" />
+    <EmbeddedResource Include="Viewer\IOViewer-NOTICES.txt" LogicalName="NwcIO.Cli.Viewer.IOViewer-NOTICES.txt" />
+    <None Update="Viewer\IOViewer-NOTICES.txt" TargetPath="IOViewer-NOTICES.txt"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <PropertyGroup>

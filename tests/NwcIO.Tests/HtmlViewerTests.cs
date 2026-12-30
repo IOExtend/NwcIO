@@ -667,6 +667,9 @@ public sealed class HtmlViewerTests
             string html = File.ReadAllText(viewerPath);
             Assert.Contains("<!DOCTYPE html>", html, StringComparison.Ordinal);
             Assert.Contains("<canvas id=\"ioviewer-canvas\"", html, StringComparison.Ordinal);
+            Assert.Contains("Copyright © 2010-2026 three.js authors", html, StringComparison.Ordinal);
+            Assert.Contains("Permission is hereby granted, free of charge", html, StringComparison.Ordinal);
+            Assert.Contains("AUTHORS OR COPYRIGHT HOLDERS BE LIABLE", html, StringComparison.Ordinal);
             using var payload = ReadPackedMetadata(html);
             Assert.Equal(federation ? 2 : 1, payload.RootElement.GetProperty("instances").GetProperty("count").GetInt32());
         }

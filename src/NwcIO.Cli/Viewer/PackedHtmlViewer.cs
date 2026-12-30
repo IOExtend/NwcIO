@@ -108,6 +108,14 @@ internal static class PackedHtmlViewer
         output.Write(Encoding.UTF8.GetBytes(viewer));
         output.Write("</script>"u8);
 
+        output.Write("\n<!--\n"u8);
+        using (var notices = typeof(PackedHtmlViewer).Assembly.GetManifestResourceStream("NwcIO.Cli.Viewer.IOViewer-NOTICES.txt")
+            ?? throw new InvalidOperationException("Missing HTML viewer notices."))
+        {
+            notices.CopyTo(output);
+        }
+        output.Write("-->\n"u8);
+
         if (automaticDetail)
         {
             output.Write("""<span id="nwcio-auto-detail" hidden></span>"""u8);
