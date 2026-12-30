@@ -216,8 +216,9 @@ again with new ids. `ParentId` and `ElementId` refer to this node or an earlier 
 leaves `PropertyTabs` and `Hyperlinks` empty. `IsLinkRoot` is not available, because a later linked placement can set
 it on a node that was already delivered; `IsLinkPlacement` is.
 
-Stored meshes refer to tree nodes. Set `OnMeshPlacement` or `OnBorrowedMeshPlacement` too, or `ReadMeshes = false`;
-otherwise opening throws an `ArgumentException`. Operations that need the tree, including the scene-tree JSON,
+Stored meshes refer to tree nodes. If the model would retain any meshes, set `OnMeshPlacement` or
+`OnBorrowedMeshPlacement` too, or `ReadMeshes = false`; otherwise opening throws an `ArgumentException`.
+Operations that need the tree, including the scene-tree JSON,
 saving and the `NwcIO.Scene` conversion, require an ordinary open.
 
 The reader validates the hierarchy and the expansion limits before the first call, and the fragment links too when

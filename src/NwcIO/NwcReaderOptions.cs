@@ -62,7 +62,7 @@ public sealed class NwcReaderOptions
     /// <see cref="BuildSceneTree"/> is enabled. Otherwise the reader keeps its ordinary behaviour without calling this.
     /// </summary>
     /// <remarks>
-    /// Stored meshes refer to tree nodes, so set a placement callback too or turn <see cref="ReadMeshes"/> off; opening throws
+    /// If the model would retain any meshes, set a placement callback too or turn <see cref="ReadMeshes"/> off; opening throws
     /// <see cref="ArgumentException"/> otherwise. The reader validates the hierarchy and checks the expansion limits before the
     /// first call. Stored nodes stay in memory until the last call, properties only when they are shared
     /// or belong to a repeated subtree.

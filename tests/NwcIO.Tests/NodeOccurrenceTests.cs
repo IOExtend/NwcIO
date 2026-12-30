@@ -479,6 +479,44 @@ public class NodeOccurrenceTests
         Assert.Empty(document.Meshes);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Open_FragmentsWithoutRetainedMeshesDeliverTheNodes(bool asynchronous, bool pointCloud)
+    {
+        byte[] cloud = new LcGraphWriter().Int(100).Int(181).ToArray();
+        byte[] fragments = pointCloud ? SyntheticFragments.Build(new Frag(2, Vector3d.Zero, 1, 9, 27, Rec: 2)) : SyntheticFragments.Build();
+        byte[] bytes = SyntheticNwcFile.Build(FormatVectors.H1, fragments, [[.. FormatVectors.R1, .. cloud]], [120, cloud.Length]);
+        var ordinary = Open(bytes, new());
+        Assert.Empty(ordinary.Meshes);
+        var ids = new List<int>();
+        var options = new NwcReaderOptions { OnNodeOccurrence = o => ids.Add(o.Id) };
+        using var input = new MemoryStream(bytes);
+        var document = asynchronous ? await NwcDocument.OpenAsync(input, options) : NwcDocument.Open(input, options);
+
+        Assert.Equal(Preorder(ordinary.RootNode!).Select(n => n.Id), ids);
+        Assert.Null(document.RootNode);
+        Assert.Empty(document.Meshes);
+        Assert.Empty(document.Transforms);
+        Assert.Equal(pointCloud ? 1 : 0, document.Diagnostics.Count(d => d.Code == "pointcloud-reference-skipped"));
+        Assert.Equal(ordinary.Diagnostics.Select(d => d.Message), document.Diagnostics.Select(d => d.Message));
+    }
+
+    [Fact]
+    public void Open_InvalidFragmentLinkIsReportedBeforeTheMeshOptionConflict()
+    {
+        byte[] fragments = SyntheticFragments.Build(
+            new(2, Vector3d.Zero, 1, 2, 4, Rec: 1), new(7, Vector3d.Zero, 1, 2, 4, Rec: 2));
+        byte[] bytes = SyntheticNwcFile.Build(FormatVectors.H1, fragments, [FormatVectors.R1], [120]);
+        var ordinary = Assert.Throws<InvalidDataException>(() => Open(bytes, new()));
+        Assert.Contains("record 2 is outside 1..1", ordinary.Message);
+        var error = Assert.Throws<InvalidDataException>(() => Open(bytes,
+            new() { OnNodeOccurrence = _ => Assert.Fail("Invalid input was emitted") }));
+        Assert.Equal(ordinary.Message, error.Message);
+    }
+
     [Fact]
     public void Open_FragmentsWithoutGeometryFailLikeAnOrdinaryRead()
     {

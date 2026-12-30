@@ -206,12 +206,7 @@ internal static class ModelGraphReader
         var borrow = canStream ? options.OnBorrowedMeshPlacement : null;
         bool streaming = emit is not null || borrow is not null;
         var visit = options.BuildSceneTree && segments.Hierarchy is not null ? options.OnNodeOccurrence : null;
-        // Stored meshes refer to the tree nodes, which only the occurrence visitor leaves unbuilt; other reads keep meshes without a tree.
-        // A mesh takes fragments that place geometry records: records alone give none, fragments alone fail below.
-        if (visit is not null && options.ReadMeshes && !streaming && segments.Toc is not null && segments.Fragments is not null)
-        {
-            throw new ArgumentException("OnNodeOccurrence builds no tree for stored meshes to refer to: set a mesh placement callback or ReadMeshes = false.");
-        }
+        bool cannotStoreMeshes = visit is not null && options.ReadMeshes && !streaming;
 
         bool deferTree = streaming || visit is not null;
         IReadOnlyList<NwcNode>? preorder = null;
@@ -330,6 +325,10 @@ internal static class ModelGraphReader
                     pointCloudReferences++;
                     continue;
                 }
+
+                // Only a validated fragment that produces a mesh requires the tree the visitor leaves unbuilt.
+                if (cannotStoreMeshes)
+                    throw new ArgumentException("OnNodeOccurrence builds no tree for stored meshes to refer to: set a mesh placement callback or ReadMeshes = false.");
 
                 var record = scratch is null ? records[fragment.Record - 1] : scratch.Read(fragment.Record - 1);
 
