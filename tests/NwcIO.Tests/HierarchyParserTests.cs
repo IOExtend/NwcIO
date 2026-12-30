@@ -835,13 +835,15 @@ public class HierarchyParserTests
         Assert.Equal("Blue", nodes[2].MaterialName);
     }
 
-    [Fact]
-    public void Read_AnonymousGroupWithChild_PreservesTopologyAndMaterial()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void Read_AnonymousGroupWithChild_PreservesTopologyAndMaterial(int flags)
     {
         var w = Begin();
         Group(w, 2);
         w.New(53);
-        w.Str(null).Null().Int(0).Int(0).Int(0).Int(1);
+        w.Str(null).Null().Int(flags).Int(0).Int(0).Int(1);
         Leaf(w, 1, leaf =>
         {
             leaf.New(31);
@@ -937,6 +939,30 @@ public class HierarchyParserTests
         w.New(53);
         w.Str(null).Null().Int(0).Int(0).Int(0).Int(int.MaxValue);
         AssertRule("null pointer in class-53 node username", End(w));
+    }
+
+    // Flags, X, Y and child count: the stream ends inside them, or they declare two children.
+    [Theory]
+    [InlineData(new int[0])]
+    [InlineData(new[] { 0 })]
+    [InlineData(new[] { 0, 0 })]
+    [InlineData(new[] { 0, 0, 0 })]
+    [InlineData(new[] { 0, 0, 0, 2 })]
+    public void Read_IneligibleAnonymousGroup_ReportsUsernameSlotAndOffset(int[] header)
+    {
+        var w = Begin();
+        w.New(53);
+        w.Str(null).Null();
+        foreach (int word in header)
+        {
+            w.Int(word);
+        }
+
+        var error = Assert.Throws<InvalidDataException>(() => HierarchyParser.Read(w.ToArray(padTo8: false), "Model"));
+
+        Assert.Equal(
+            "LcOpNwdLogicalHierarchy at byte 32, in class 53 object 101 (body from byte 24): null pointer in class-53 node username",
+            error.Message);
     }
 
     [Fact]

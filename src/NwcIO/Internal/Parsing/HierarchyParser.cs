@@ -686,11 +686,8 @@ internal static class HierarchyParser
         private Node[] ReadNodes(ReadOnlySpan<int> allowedClasses, string slot, bool topLevel = false)
         {
             // A node pointer is never null, so it takes at least [1][id].
-            return ReadNodes(_reader.ReadCount(8), allowedClasses, slot, topLevel);
-        }
+            int count = _reader.ReadCount(8);
 
-        private Node[] ReadNodes(int count, ReadOnlySpan<int> allowedClasses, string slot, bool topLevel)
-        {
             // Grown as items are read: an array sized from the count could take the rest of the stream at every nesting level.
             var nodes = new List<Node>();
             var enclosing = _continuation;
@@ -720,7 +717,7 @@ internal static class HierarchyParser
             string? name = _reader.ReadString();
             // Groups may omit the class-52 label; an omitted name also occurs on anonymous single-child wrappers.
             var username = (Username?)_reader.ReadPointer(UsernameClasses, _readBody,
-                allowNull: classId == 53 && name != "", slot: classId switch
+                allowNull: classId == 53 && (name is null ? IsAnonymousWrapperAhead() : name.Length > 0), slot: classId switch
                 {
                     32 => "class-32 node username",
                     53 => "class-53 node username",
@@ -728,31 +725,12 @@ internal static class HierarchyParser
                 });
             bool hidden = (_reader.ReadInt32() & 1) != 0;
             int x = _reader.ReadInt32();
-            bool anonymousWrapper = classId == 53 && name is null && username is null;
-            int attributeCount;
-            if (anonymousWrapper)
+            if (x < 0 || x > _guidCount)
             {
-                if (x != 0)
-                {
-                    throw _reader.Fail("null pointer in class-53 node username");
-                }
-
-                attributeCount = _reader.ReadInt32();
-                if (attributeCount != 0)
-                {
-                    throw _reader.Fail("null pointer in class-53 node username");
-                }
-            }
-            else
-            {
-                if (x < 0 || x > _guidCount)
-                {
-                    throw _reader.Fail($"element index {x} is outside the GUID table of {_guidCount}");
-                }
-
-                attributeCount = _reader.ReadCount(4);
+                throw _reader.Fail($"element index {x} is outside the GUID table of {_guidCount}");
             }
 
+            int attributeCount = _reader.ReadCount(4);
             List<NwcPropertyTab>? tabs = null;
             List<NwcHyperlink>? hyperlinks = null;
             long ownProperties = 0;
@@ -784,22 +762,12 @@ internal static class HierarchyParser
                 }
             }
 
-            Node[] children;
-            if (classId == 53)
+            Node[] children = classId switch
             {
-                if (anonymousWrapper && _reader.PeekInt32() != 1)
-                {
-                    throw _reader.Fail("null pointer in class-53 node username");
-                }
-
-                int childCount = _reader.ReadCount(8);
-                children = ReadNodes(childCount, ChildClasses, "class-53 child", topLevel: false);
-            }
-            else
-            {
-                children = classId == 32 ? ReadNodes(PartitionChildClasses, "class-32 child") : [];
-            }
-
+                53 => ReadNodes(ChildClasses, "class-53 child"),
+                32 => ReadNodes(PartitionChildClasses, "class-32 child"),
+                _ => [],
+            };
             if (classId == 32)
             {
                 ReadPartitionTrailer(nodeId);
@@ -808,6 +776,15 @@ internal static class HierarchyParser
             var (size, propertyReferences, height) = Measure(children, ownProperties);
             var sourceIfcGlobalId = tabs is null ? null : FindSourceIfcGlobalId(tabs);
             return new Node(classId, name ?? username?.Display ?? "", username?.Internal ?? "", x, hidden, materialName, transform, sourceIfcGlobalId, tabs, hyperlinks, ownProperties, children, size, propertyReferences, height);
+        }
+
+        // Looks past a null username without consuming it: any flags, then X = 0, Y = 0 and one child.
+        private bool IsAnonymousWrapperAhead()
+        {
+            var words = _reader.Remaining;
+            return words.Length >= 20
+                && words[8..16].IndexOfAnyExcept((byte)0) < 0
+                && BinaryPrimitives.ReadInt32LittleEndian(words[16..]) == 1;
         }
 
         // The NODE32 trailer starts with its light objects, then holds the source file metadata (docs/format-notes.md §2.2).
