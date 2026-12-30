@@ -88,6 +88,62 @@ public sealed class PackedHtmlViewerReviewTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PackedHtmlViewer_ManyLargeViews_AreNotBufferedTogether(bool appearance)
+    {
+        const int entries = 10_000;
+        const int views = 20;
+        Save(1); // warm-up
+        long one = Save(1);
+        long many = Save(views);
+
+        // The JSON of the views takes more than 60 KB each. Buffering it all would allocate more than a megabyte.
+        Assert.InRange(many - one, long.MinValue, 1_000_000);
+
+        long Save(int count)
+        {
+            string path = TemporaryHtml();
+            try
+            {
+                var scene = TwoModelScene();
+                var reviews = new Dictionary<SceneViewpoint, NwcSceneViewpointReview>();
+                var ids = Enumerable.Range(1_000_000, entries).Select(id => (long)id).ToArray();
+                var colors = ids.ToDictionary(id => id, _ => new NwcIO.Model.RgbaColor(1, 0, 0, 0.5f));
+                for (int i = 0; i < count; i++)
+                {
+                    var viewpoint = new SceneViewpoint
+                    {
+                        Name = $"View {i}",
+                        Camera = new SceneCamera { Position = new(0, 0, 20), Target = new(0, 0, 0), Up = new(0, 1, 0) },
+                    };
+                    scene.Viewpoints.Add(viewpoint);
+                    reviews.Add(viewpoint, new(new NwcSavedViewpoint { Name = viewpoint.Name, Camera = new NwcCamera() }, 1,
+                        appearance ? null : ids, appearance ? colors : null)
+                    {
+                        SourceModelId = 1,
+                    });
+                }
+                var result = new NwcSceneResult { Document = scene, ViewpointReviews = reviews };
+
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                NwcIO.Cli.PackedHtmlViewer.Save(path, scene, automaticDetail: false, result);
+                long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+                using var optics = ReadPackedMetadata(File.ReadAllText(path), "view-optics");
+                Assert.Equal(count, optics.RootElement.GetArrayLength());
+                Assert.All(optics.RootElement.EnumerateArray(),
+                    view => Assert.Equal(entries, view.GetProperty(appearance ? "appearance" : "hiddenIds").GetArrayLength()));
+                return allocated;
+            }
+            finally
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Theory]
     [InlineData(SceneProjection.Perspective, 1)]
     [InlineData(SceneProjection.Orthographic, 0)]
     public void PackedHtmlViewer_UsesAutomaticRangeForSavedCamera(SceneProjection projection, double near)

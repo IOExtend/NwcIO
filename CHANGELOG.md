@@ -4,6 +4,10 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 
 ## [Unreleased]
 
+### Added
+
+- `NwcSceneOptions.MaxViewpointReviewEntries` caps the hidden element IDs and appearance overrides that all saved viewpoints of a scene hold together (default: 134,217,728). Views over the cap keep their camera and section state and are reported with `viewpoint-overrides-skipped`.
+
 ### Changed
 
 - The CLI's --html-viewer option writes one compressed offline viewer with shared geometry and on-demand properties. It includes named NWD cameras, sectioning, visibility and supported color and opacity overrides, with no fixed vertex budget. An additional primary output requires an explicit path.
@@ -11,6 +15,7 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 ### Fixed
 
 - Read anonymous single-child NWC/NWD hierarchy groups whose name and username are omitted, preserving their position and child geometry. Other missing required usernames remain invalid.
+- Limit the memory that malformed or overlapping saved-view override lists can use. Views past the limit keep their cameras and are reported with `saved-view-overrides-unreadable`. The HTML viewer export no longer holds the color overrides of all views in memory.
 
 ## [0.23.0] - 2026-12-29
 

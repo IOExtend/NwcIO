@@ -60,6 +60,86 @@ public class ViewpointTests
     }
 
     [Fact]
+    public void ReadNativeSavedViews_OverlappingHiddenLists_KeepCamerasWithinOneStreamOfOverrides()
+    {
+        const int count = 50;
+        // Every hidden list runs to the end of the stream, over all the views after its own.
+        byte[] data = Build(new int[count]);
+        data = Build([.. _listStarts.Select(start => (data.Length - 8 - start) / sizeof(int))]);
+
+        var views = ViewpointParser.ParseSavedViewsElement(data);
+
+        Assert.Equal(count, views.Count);
+        Assert.Equal((data.Length - 8 - _listStarts[0]) / sizeof(int), views[0].HiddenNodeIds!.Count);
+        Assert.True(views[^1].HasUnsupportedReviewOverrides);
+        Assert.InRange(views.Sum(view => (long)(view.HiddenNodeIds?.Count ?? 0) * sizeof(int)), 1, 2L * data.Length);
+
+        byte[] Build(int[] hiddenCounts)
+        {
+            _listStarts.Clear();
+            var writer = new LcGraphWriter().Int(count);
+            foreach (int hidden in hiddenCounts)
+            {
+                AppendViewWithOverride(writer, hidden);
+                _listStarts.Add(writer.ToArray(padTo8: false).Length);
+            }
+            return writer.Int(0).Int(0).ToArray(padTo8: false); // no required nodes
+        }
+    }
+
+    [Fact]
+    public void ReadNativeSavedViews_SeparateHiddenLists_KeepEveryOverride()
+    {
+        const int count = 50;
+        var writer = new LcGraphWriter().Int(count);
+        for (int view = 0; view < count; view++)
+        {
+            AppendViewWithOverride(writer, hiddenCount: 1000);
+            for (int id = 0; id < 1000; id++) writer.Int(id);
+            writer.Int(0);
+        }
+
+        var views = ViewpointParser.ParseSavedViewsElement(writer.ToArray());
+
+        Assert.Equal(count, views.Count);
+        Assert.All(views, view =>
+        {
+            Assert.Equal(1000, view.HiddenNodeIds!.Count);
+            Assert.False(view.HasUnsupportedReviewOverrides);
+        });
+    }
+
+    [Fact]
+    public void ReadNativeSavedViews_MalformedHiddenList_DoesNotAllocateItsDeclaredSize()
+    {
+        const int declared = 1 << 20;
+        var writer = new LcGraphWriter().Int(1);
+        AppendViewWithOverride(writer, declared);
+        writer.Int(-1);
+        byte[] data = [.. writer.ToArray(padTo8: false), .. new byte[declared * sizeof(int)]];
+        ViewpointParser.ParseSavedViewsElement(data);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var view = Assert.Single(ViewpointParser.ParseSavedViewsElement(data));
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.True(view.HasUnsupportedReviewOverrides);
+        Assert.InRange(allocated, 0, declared);
+    }
+
+    private readonly List<int> _listStarts = [];
+
+    // A named view up to the count of its hidden nodes; every word is a valid node index.
+    private static void AppendViewWithOverride(LcGraphWriter writer, int hiddenCount)
+    {
+        writer.Int(0).Str("View").Int(0).Int(0).Int(0).Int(0).Int(0).Int(0).Int(517).Int(1)
+            .Double(10).Double(20).Double(30).Double(0).Double(0).Double(0).Double(1)
+            .Double(1).Double(24).Double(1).Double(100);
+        for (int word = 0; word < 736 / sizeof(int); word++) writer.Int(word * sizeof(int) == 104 ? 6 : 0);
+        writer.Int(0).Int(1).Int(100).Int(89).Str("LcOpShadOverridesElement").Int(hiddenCount);
+    }
+
+    [Fact]
     public void DocumentVisibility_UpdatesExplicitNodesAndRejectsUnknownIdsWithoutChangingState()
     {
         var root = new NwcNode { Id = 0, Name = "Root", Class = "Model" };
