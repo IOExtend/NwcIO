@@ -242,7 +242,33 @@ public class FragmentParserTests
         }
     }
 
-    private static object? Next(LcObjectReader reader) => reader.ReadPointer([14, 55], _ => new string((char)('0' + reader.ReadInt32()), 1));
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ObjectReader_RestoresAcrossPagesAndResolvesEarlierAndLaterReferences(bool compact)
+    {
+        var w = new LcGraphWriter();
+        int first = w.New(14);
+        w.Int(1);
+        for (int i = 1; i < 5000; i++)
+        {
+            w.New(14);
+            w.Int(i % 10);
+        }
+
+        w.Ref(first).Ref(first + 4999);
+        var reader = new LcObjectReader(w.ToArray(), "Test", rereadableClasses: compact ? [14] : null);
+        Assert.Equal("1", Next(reader));
+        var checkpoint = reader.Save();
+        for (int i = 1; i < 5000; i++) Next(reader);
+        reader.Restore(checkpoint);
+        for (int i = 1; i < 5000; i++) Next(reader);
+        Assert.Equal("1", Next(reader));
+        Assert.Equal("9", Next(reader));
+        reader.ReadEnd();
+    }
+
+    private static string? Next(LcObjectReader reader) => reader.ReadPointer([14, 55], _ => new string((char)('0' + reader.ReadInt32()), 1));
 
     // The generated record hash is a fixed linear combination of the field hashes, so a file can give every appearance values
     // with one hash. The key must still spread them across buckets.

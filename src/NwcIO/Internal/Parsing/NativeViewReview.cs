@@ -6,9 +6,13 @@ internal readonly record struct NativeViewReview(
     IReadOnlyList<int>? Hidden, IReadOnlyList<int>? Required,
     IReadOnlyDictionary<int, RgbaColor>? Appearance, bool Unsupported)
 {
-    internal static NativeViewReview Read(byte[] data, int start)
+    /// <param name="data">The saved-views stream.</param>
+    /// <param name="start">Where the overrides of one view start.</param>
+    /// <param name="remainingBytes">Bytes that this and later views may still read as overrides; none are read once it is used up.</param>
+    internal static NativeViewReview Read(byte[] data, int start, ref long remainingBytes)
     {
         if (start > data.Length - 8) return default;
+        if (remainingBytes <= 0) return new(null, null, null, true);
         var reader = new LcObjectReader(data, "saved-view overrides", start);
         if (reader.ReadInt32() != 0) return new(null, null, null, true);
         int count = reader.ReadInt32();
@@ -44,12 +48,18 @@ internal readonly record struct NativeViewReview(
         {
             return new(hidden, required, appearance, true);
         }
+        finally
+        {
+            remainingBytes -= reader.Position - start;
+        }
     }
 
-    private static int[] ReadNodeIds(LcObjectReader reader)
+    // The lists grow as they are read: a malformed list must not reserve memory for its declared count.
+    private static List<int> ReadNodeIds(LcObjectReader reader)
     {
-        var ids = new int[reader.ReadCount(sizeof(int))];
-        for (int i = 0; i < ids.Length; i++) ids[i] = ReadNodeId(reader);
+        int count = reader.ReadCount(sizeof(int));
+        var ids = new List<int>();
+        for (int i = 0; i < count; i++) ids.Add(ReadNodeId(reader));
         return ids;
     }
 
@@ -61,15 +71,16 @@ internal readonly record struct NativeViewReview(
 
     private static Dictionary<int, RgbaColor> ReadAppearance(LcObjectReader reader)
     {
-        var palette = new RgbaColor[reader.ReadCount(8)];
+        int paletteCount = reader.ReadCount(8);
+        var palette = new List<RgbaColor>();
         bool hasSharedAppearance = false;
-        for (int i = 0; i < palette.Length; i++)
+        for (int i = 0; i < paletteCount; i++)
         {
-            palette[i] = (RgbaColor)reader.ReadPointer([55], _ =>
+            reader.TryReadPointer([55], _ =>
             {
                 int flags = reader.ReadInt32();
                 if (flags is not (17 or 49)) throw reader.Fail("unrecognized saved-view appearance flags");
-                var color = (RgbaColor)reader.ReadPointer([54], _ =>
+                reader.TryReadPointer([54], _ =>
                 {
                     Span<float> values = stackalloc float[14];
                     for (int j = 0; j < values.Length; j++) values[j] = reader.ReadSingle();
@@ -79,7 +90,7 @@ internal readonly record struct NativeViewReview(
                         throw reader.Fail("invalid saved-view diffuse color or transparency");
                     }
                     return new RgbaColor(values[3], values[4], values[5], 1 - values[13]);
-                }, allowNull: false)!;
+                }, out RgbaColor color, allowNull: false);
                 if (flags == 49)
                 {
                     if (reader.ReadInt32() <= 0 || reader.ReadInt32() != 0)
@@ -87,18 +98,19 @@ internal readonly record struct NativeViewReview(
                     hasSharedAppearance = true;
                 }
                 return color;
-            }, allowNull: false)!;
+            }, out RgbaColor look, allowNull: false);
+            palette.Add(look);
         }
 
         int count = reader.ReadCount(8);
         if (hasSharedAppearance && reader.ReadInt32() != 0)
             throw reader.Fail("unrecognized saved-view appearance table header");
-        var appearance = new Dictionary<int, RgbaColor>(count);
+        var appearance = new Dictionary<int, RgbaColor>();
         for (int i = 0; i < count; i++)
         {
             int node = ReadNodeId(reader);
             int material = reader.ReadInt32();
-            if ((uint)material >= (uint)palette.Length || !appearance.TryAdd(node, palette[material]))
+            if ((uint)material >= (uint)palette.Count || !appearance.TryAdd(node, palette[material]))
                 throw reader.Fail("invalid saved-view appearance index");
         }
         return appearance;

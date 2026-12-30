@@ -99,6 +99,7 @@ A property with no text, a non-finite number, numeric text that does not parse, 
 | `viewpoints-skipped` | Warning | Saved viewpoints could not be converted: the document unit is unknown, a camera value is not finite, or a saved-views entry could not be read. Converted views are written as `SceneViewpoint`s. |
 | `viewpoint-camera-approximated` | Info | Saved viewpoints read from a file carry an approximated projection, field of view and far distance: the file's stored values are not decoded yet (one aggregated entry with the count). |
 | `viewpoint-content-skipped` | Info | Saved viewpoints contain redlines or comments that the adapter does not convert (one aggregated entry with the count). |
+| `viewpoint-overrides-skipped` | Warning | Saved viewpoints are without their hidden elements and appearance overrides, because all views together would exceed `NwcSceneOptions.MaxViewpointReviewEntries` (one aggregated entry with the count). Their cameras and section state are kept. |
 | `document-visibility-unreadable`, `saved-view-overrides-unreadable` | Warning | The reader encountered a document visibility or saved-view override layout that it could not fully decode. |
 | `xrefs-skipped` | Warning | The document lists external references (the models a `.nwf` file refers to): they are not loaded, so the scene holds none of their content (one entry with the count). |
 | `selection-sets-skipped` | Warning | The document has selection sets or search sets; they are not converted. |

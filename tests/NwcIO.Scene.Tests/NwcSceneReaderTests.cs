@@ -1428,6 +1428,62 @@ public sealed class NwcSceneReaderTests
         Assert.DoesNotContain(result.Diagnostics, d => d.Code == "viewpoint-content-skipped");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Read_ViewpointReviewsOverTheLimit_DropOverridesButKeepCameraAndSection(bool acrossDocuments)
+    {
+        static NwcDocument Document(params string[] views)
+        {
+            var root = new NwcNode { Id = 0, Name = "Root", Class = "Model" };
+            for (int i = 1; i <= 3; i++) root.Children.Add(new NwcNode { Id = i, Name = $"Part {i}", Class = "Layer", Parent = root });
+            return NwcDocument.Create(rootNode: root, savedViewpoints: views.Select(name => new NwcSavedViewpoint
+            {
+                Name = name,
+                Camera = new NwcCamera { Position = new NwcIO.Model.Vector3d(1, 2, 3), Rotation = Quaterniond.Identity },
+                HasSectionState = true,
+                HiddenNodeIds = [0],
+                AppearanceOverrides = new Dictionary<int, NwcIO.Model.RgbaColor> { [1] = new(1, 0, 0, 1) },
+            }).ToArray());
+        }
+
+        NwcSceneResult Read(NwcSceneOptions options)
+        {
+            options.LengthUnit = NwcLengthUnit.Meters;
+            options.ModelKey = "k";
+            return Valid(acrossDocuments
+                ? NwcSceneReader.Read(NwcAssembly.Create("Federation", [Document("First"), Document("Second")]), options)
+                : NwcSceneReader.Read(Document("First", "Second"), options));
+        }
+
+        var unlimited = Read(new());
+        var reviews = unlimited.Document.Viewpoints.Select(view => unlimited.ViewpointReviews[view]).ToList();
+        int perView = reviews[0].HiddenElementIds!.Count + reviews[0].AppearanceOverrides!.Count;
+        Assert.True(reviews[0].HiddenElementIds!.Count > 1);
+        Assert.Single(reviews[1].AppearanceOverrides!);
+        Assert.DoesNotContain(unlimited.Diagnostics, d => d.Code == "viewpoint-overrides-skipped");
+
+        var exact = Read(new() { MaxViewpointReviewEntries = 2 * perView });
+        Assert.All(exact.ViewpointReviews.Values, review => Assert.NotNull(review.HiddenElementIds));
+
+        var limited = Read(new() { MaxViewpointReviewEntries = 2 * perView - 1 });
+        Assert.Equal(2, limited.Document.Viewpoints.Count);
+        var kept = limited.ViewpointReviews[limited.Document.Viewpoints[0]];
+        Assert.Equal(perView, kept.HiddenElementIds!.Count + kept.AppearanceOverrides!.Count);
+        var dropped = limited.ViewpointReviews[limited.Document.Viewpoints[1]];
+        Assert.Null(dropped.HiddenElementIds);
+        Assert.Null(dropped.AppearanceOverrides);
+        Assert.True(dropped.Source.HasSectionState);
+        var diagnostic = Assert.Single(limited.Diagnostics, d => d.Code == "viewpoint-overrides-skipped");
+        Assert.Equal(SceneSeverity.Warning, diagnostic.Severity);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void MaxViewpointReviewEntries_NotPositive_Throws(int limit) =>
+        Assert.Throws<ArgumentOutOfRangeException>(() => new NwcSceneOptions { MaxViewpointReviewEntries = limit });
+
     [Fact]
     public void Read_SavedViewpointWithComments_ReportsSkippedContent()
     {

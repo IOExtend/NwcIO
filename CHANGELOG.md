@@ -9,6 +9,7 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 - `NwcReaderOptions.OnNodeOccurrence` streams the expanded scene tree of a DbCache model in preorder, with node ids, element identity and property tabs, instead of building `NwcDocument.RootNode`. It runs after the placement callbacks and uses the same leaf ids. Properties are read just before the call that delivers them instead of being held for the whole tree. Stored meshes need the tree, so set a placement callback too or turn `ReadMeshes` off (#399).
 - `NwcReaderOptions.PlacementScratch` keeps the geometry records of the placement callbacks in a stream of the caller instead of a temporary file, for hosts without a file system such as a browser.
 - `NwcSceneReader.ReadLarge` reads a model that does not fit in memory for a viewer. The geometry of the scene stays in a scratch stream, and the property sets are delivered in parts.
+- `NwcSceneOptions.MaxViewpointReviewEntries` caps the hidden element IDs and appearance overrides that all saved viewpoints of a scene hold together (default: 134,217,728). Views over the cap keep their camera and section state and are reported with `viewpoint-overrides-skipped`.
 
 ### Changed
 
@@ -17,6 +18,7 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 ### Fixed
 
 - Read anonymous single-child NWC/NWD hierarchy groups whose name and username are omitted, preserving their position and child geometry. Other missing required usernames remain invalid.
+- Limit the memory that malformed or overlapping saved-view override lists can use. Views past the limit keep their cameras and are reported with `saved-view-overrides-unreadable`. The HTML viewer export no longer holds the color overrides of all views in memory.
 
 ## [0.23.0] - 2026-12-29
 
