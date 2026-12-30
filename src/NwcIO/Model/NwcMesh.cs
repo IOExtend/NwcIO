@@ -214,6 +214,7 @@ public sealed class NwcMesh
         return new BoundingBox3d(new(minX, minY, minZ), new(maxX, maxY, maxZ));
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static BoundingBox3d TransformedBounds(Vector3d[] vertices, double[] matrix, CancellationToken cancellationToken)
     {
         // Transform XYZ together in the same order as TryTransform. The fourth lane is unused.
