@@ -413,6 +413,35 @@ public class NodeOccurrenceTests
         await Assert.ThrowsAsync<ArgumentException>(() => NwcDocument.OpenAsync(asyncInput, options));
     }
 
+    // Without fragments no geometry record is placed, so there is no stored mesh to refer to the tree.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Open_GeometryWithoutFragmentsDeliversTheNodes(bool placementHandler)
+    {
+        byte[] bytes = SyntheticNwcFile.Build(FormatVectors.H1, null, [FormatVectors.R1], [120]);
+        var ids = new List<int>();
+        var document = Open(bytes, new()
+        {
+            OnMeshPlacement = placementHandler ? (_, _, _) => Assert.Fail("No fragment places the geometry") : null,
+            OnNodeOccurrence = o => ids.Add(o.Id),
+        });
+
+        Assert.Equal(Enumerable.Range(0, 8), ids);
+        Assert.Null(document.RootNode);
+        Assert.Empty(document.Meshes);
+    }
+
+    [Fact]
+    public void Open_FragmentsWithoutGeometryFailLikeAnOrdinaryRead()
+    {
+        byte[] bytes = SyntheticNwcFile.Build(FormatVectors.H1, FormatVectors.F1, [], []);
+        var ordinary = Assert.Throws<InvalidDataException>(() => Open(bytes, new()));
+        var error = Assert.Throws<InvalidDataException>(() => Open(bytes,
+            new() { OnNodeOccurrence = _ => Assert.Fail("Invalid input was emitted") }));
+        Assert.Equal(ordinary.Message, error.Message);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
