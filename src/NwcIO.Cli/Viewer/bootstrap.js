@@ -184,9 +184,13 @@
       if (optics.length !== meta.viewpoints.length) throw new Error("Incomplete saved-view optics.");
       const origin = meta.rtcOffset ?? [0, 0, 0];
       for (let i = 0; i < optics.length; i++) {
-        const { sections, hiddenIds, appearance, ...camera } = optics[i];
+        const { sections, hiddenIds, hiddenModelId, lastHiddenModelId, appearance, near, far, ...camera } = optics[i];
         const view = meta.viewpoints[i];
         Object.assign(view.camera, camera);
+        if (near != null && far != null) {
+          view.camera.near = near;
+          view.camera.far = far;
+        }
         if (sections) {
           for (const plane of sections.planes) {
             plane.offset -= plane.normal.reduce((sum, component, axis) => sum + component * origin[axis], 0);
@@ -198,7 +202,7 @@
           }
           view.sections = sections;
         }
-        if (hiddenIds) view.hiddenElements = indices(hiddenIds);
+        if (hiddenIds) view.nwcHidden = { ids: indices(hiddenIds), modelId: hiddenModelId, lastModelId: lastHiddenModelId };
         if (appearance) view.nwcAppearance = appearance.flatMap(([id, color, opacity]) => {
           const index = elementIndex(id);
           return index === undefined ? [] : [[index, color, opacity]];
@@ -206,14 +210,34 @@
       }
     }
     const initiallyHidden = hiddenBlock ? indices(await hiddenBlock.json()) : [];
-    window.nwcioViewerData = { meta, properties, applyAppearance };
+    function applyHidden(scene, { ids, modelId, lastModelId }) {
+      const elements = scene._meta?.elements ?? meta.elements;
+      const defaultModelId = meta.models?.[0]?.id ?? null;
+      const sourceModel = modelId ?? (ids.length
+        ? (elements[ids[0]]?.modelId ?? defaultModelId)
+        : (meta.models?.length === 1 ? defaultModelId : null));
+      const hidden = scene._userHidden;
+      if (sourceModel == null || !hidden) return;
+      const lastSourceModel = lastModelId ?? sourceModel;
+      const merged = [];
+      for (let i = 0; i < hidden.length; i++) {
+        if (!hidden[i]) continue;
+        const elementModel = elements[i]?.modelId ?? defaultModelId;
+        if (elementModel < sourceModel || elementModel > lastSourceModel) merged.push(i);
+      }
+      for (const index of ids) merged.push(index);
+      scene.setHiddenElements(merged);
+    }
+    function applyInitialVisibility(scene) {
+      if (initiallyHidden.length) scene.setHiddenElements(initiallyHidden);
+    }
+    window.nwcioViewerData = { meta, properties, applyAppearance, applyHidden, applyInitialVisibility };
     const source = document.getElementById("nwcio-viewer");
     const script = document.createElement("script");
     script.textContent = source.textContent;
     source.remove();
     loading.hidden = true;
     document.body.append(script);
-    if (initiallyHidden.length) window.__ioviewer?.scene.setHiddenElements(initiallyHidden);
     if (window.__ioviewer && document.getElementById("nwcio-auto-detail")) {
       useAutomaticDetail(window.__ioviewer);
     }

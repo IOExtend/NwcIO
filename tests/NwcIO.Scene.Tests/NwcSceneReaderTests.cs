@@ -1313,6 +1313,60 @@ public sealed class NwcSceneReaderTests
     }
 
     [Fact]
+    public void Read_UnknownUnitWithPreserveGeometry_KeepsGeometryViewpointsAndSectionsInSourceScale()
+    {
+        var root = new NwcNode { Id = 0, Name = "M", Class = "Model" };
+        var leaf = new NwcNode { Id = 1, Name = "L", Class = "Leaf", Tag = 22, Parent = root };
+        root.Children.Add(leaf);
+        var mesh = new NwcMesh
+        {
+            Id = 0,
+            Vertices = [new(1, 2, 3), new(4, 5, 6), new(7, 8, 9)],
+            Indices = [0, 1, 2],
+            Node = leaf,
+        };
+        leaf.Meshes.Add(mesh);
+        var viewpoint = new NwcSavedViewpoint
+        {
+            Name = "Source",
+            Camera = new NwcCamera
+            {
+                Position = new NwcIO.Model.Vector3d(10, 20, 30),
+                Rotation = Quaterniond.Identity,
+                NearDistance = 1,
+                FarDistance = 500,
+            },
+            SectionPlanes = [new NwcIO.Model.Sectioning.NwcSectionPlane { Normal = new NwcIO.Model.Vector3d(1, 0, 0), Distance = 40 }],
+            SectionBox = new NwcIO.Model.Sectioning.NwcSectionBox
+            {
+                Bounds = new NwcIO.Model.BoundingBox3d(new NwcIO.Model.Vector3d(0, 0, 0), new NwcIO.Model.Vector3d(2, 3, 4)),
+                IsEnabled = true,
+            },
+        };
+        var document = NwcDocument.Create(
+            fileInfo: new NwcFileInfo { LoaderPlugin = "LcNwcLoaderPlugin:mock" },
+            savedViewpoints: [viewpoint],
+            meshes: [mesh],
+            rootNode: root);
+
+        var result = Valid(NwcSceneReader.Read(document, new NwcSceneOptions { ModelKey = "k", PreserveGeometry = true }));
+
+        Assert.Equal(NwcLengthUnit.Unknown, result.LengthUnit);
+        Assert.Equal(new Vector3d(1, 2, 3), Assert.Single(result.Document.Geometries).Vertices[0]);
+        var converted = Assert.Single(result.Document.Viewpoints);
+        Assert.Equal(new Vector3d(10, 20, 30), converted.Camera.Position);
+        Assert.Equal(1, converted.Camera.NearDistance);
+        Assert.Equal(500, converted.Camera.FarDistance);
+        var review = result.ViewpointReviews[converted];
+        Assert.Equal(1.0, review.MetresPerUnit);
+        Assert.Single(review.Source.SectionPlanes);
+        Assert.NotNull(review.Source.SectionBox);
+        var diagnostic = Assert.Single(result.Diagnostics, d => d.Code == "unit-unknown");
+        Assert.Equal(SceneSeverity.Warning, diagnostic.Severity);
+        Assert.DoesNotContain(result.Diagnostics, d => d.Code == "viewpoints-skipped");
+    }
+
+    [Fact]
     public void Read_SavedViewpointsWithSectionPlanesOrBox_KeepsReviewState()
     {
         var camera = new NwcCamera { Position = new NwcIO.Model.Vector3d(1, 2, 3), Rotation = Quaterniond.Identity };

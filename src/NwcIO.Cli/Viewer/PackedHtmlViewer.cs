@@ -90,9 +90,19 @@ internal static class PackedHtmlViewer
             "function xf(i){if(i.nwcioBytes)return{bytes:i.nwcioBytes,canonical:false};");
         viewer = ReplaceEntry(viewer, """props(c){return l??(l=JSON.parse(yf(i,"ioviewer-props"))),l[c]??null}""",
             "props(c){return null},loadProperties(c,h){return window.nwcioViewerData.properties(t.elements[c].id,h)}");
-        if (review?.ViewpointReviews.Values.Any(view => view.AppearanceOverrides is not null) == true)
+        bool hasAppearance = review?.ViewpointReviews.Values.Any(view => view.AppearanceOverrides is not null) == true;
+        bool hasHidden = review?.ViewpointReviews.Values.Any(view => view.HiddenElementIds is not null) == true;
+        if (hasAppearance || hasHidden)
         {
-            viewer = EnableViewAppearance(viewer);
+            viewer = EnableReviewState(viewer, hasAppearance);
+        }
+        if (review is { InitiallyHiddenElementIds.Count: > 0 })
+        {
+            viewer = EnableInitialVisibility(viewer);
+        }
+        if (scene.Viewpoints.Any(view => HasClip(view.Camera)))
+        {
+            viewer = EnableViewClip(viewer);
         }
         output.Write("""<script type="application/octet-stream" id="nwcio-viewer">"""u8);
         output.Write(Encoding.UTF8.GetBytes(viewer));
@@ -120,10 +130,15 @@ internal static class PackedHtmlViewer
         return string.Concat(bundle.AsSpan(0, start), replacement.AsSpan(), bundle.AsSpan(start + entry.Length));
     }
 
-    private static string EnableViewAppearance(string viewer)
+    private static string EnableReviewState(string viewer, bool appearance)
     {
         viewer = ReplaceEntry(viewer, "function d(E){E.sections!=null&&s.restore(E.sections)",
-            "function d(E){if(E.nwcAppearance!=null)window.nwcioViewerData.applyAppearance(n,E.nwcAppearance);E.sections!=null&&s.restore(E.sections)");
+            "function d(E){if(E.nwcHidden!=null)window.nwcioViewerData.applyHidden(n,E.nwcHidden);" +
+            "if(E.nwcAppearance!=null)window.nwcioViewerData.applyAppearance(n,E.nwcAppearance);E.sections!=null&&s.restore(E.sections)");
+        if (!appearance)
+        {
+            return viewer;
+        }
         // 0 is hidden, 254 and 255 are IOViewer's existing tint and base colors. Use 1..253 for authored opacity.
         viewer = ReplaceEntry(viewer, "_shownAlpha(e){return this._meta.familyTypes&&this._colorOverride(e)?254:255}",
             "_shownAlpha(e){return this.nwcAlpha?.get(e)??(this._meta.familyTypes&&this._colorOverride(e)?254:255)}");
@@ -142,6 +157,23 @@ internal static class PackedHtmlViewer
         viewer = ReplaceEntry(viewer, "varying vec3 vTint;${Gf}", "varying vec3 vTint; varying float vNwcOpacity; uniform float nwcSceneOpacity;${Gf}");
         return ReplaceEntry(viewer, "diffuseColor.rgb *= vTint;",
             "if (vNwcOpacity >= 0.0) { diffuseColor.rgb = vTint; diffuseColor.a = vNwcOpacity * nwcSceneOpacity; } else { diffuseColor.rgb *= vTint; }");
+    }
+
+    private static string EnableInitialVisibility(string viewer) =>
+        ReplaceEntry(viewer, "te.resize(),te.fitBox(v(),!1);let Ke=Am(",
+            "te.resize(),window.nwcioViewerData?.applyInitialVisibility?.(f),te.fitBox(v(),!1);let Ke=Am(");
+
+    private static string EnableViewClip(string viewer)
+    {
+        viewer = ReplaceEntry(viewer,
+            "resetCameraStyle(){this._perspective.fov=this._defaultFov,this.camera.up.set(0,0,1)}",
+            "resetCameraStyle(){this.nwcClip=null,this._perspective.fov=this._defaultFov,this.camera.up.set(0,0,1)}");
+        viewer = ReplaceEntry(viewer,
+            "restoreViewCamera({position:e,target:t,up:n,fov:s,orthographicHeight:r}){let o=new P(...e),a=new P(...t);if(this.resetCameraStyle(),!n){",
+            "restoreViewCamera({position:e,target:t,up:n,fov:s,orthographicHeight:r,near:ns,far:fs}){let o=new P(...e),a=new P(...t);if(this.resetCameraStyle(),this.nwcClip=Number.isFinite(ns)&&Number.isFinite(fs)&&ns>0&&fs>ns?{near:ns,far:fs}:null,!n){");
+        return ReplaceEntry(viewer,
+            "let s=this._rangeSphere();if(s){let r=s.center.clone().sub(e.position),o=new P(0,0,-1).applyQuaternion(e.quaternion);e.far=Math.max(1e-6,(r.length()+s.radius)*mp);let a=r.dot(o)-s.radius;e.near=Math.max(a*.95,Math.min(Hh,e.far/2))}e.updateProjectionMatrix()",
+            "let s=this._rangeSphere();if(this.nwcClip)e.near=this.nwcClip.near,e.far=this.nwcClip.far;else if(s){let r=s.center.clone().sub(e.position),o=new P(0,0,-1).applyQuaternion(e.quaternion);e.far=Math.max(1e-6,(r.length()+s.radius)*mp);let a=r.dot(o)-s.radius;e.near=Math.max(a*.95,Math.min(Hh,e.far/2))}e.updateProjectionMatrix()");
     }
 
     private static void WriteProperties(SceneDocument scene, Stream output)
@@ -217,16 +249,25 @@ internal static class PackedHtmlViewer
                 {
                     json.WriteNumber("fov", camera.FieldOfView * 180.0 / Math.PI);
                 }
+                if (HasClip(camera))
+                {
+                    json.WriteNumber("near", camera.NearDistance);
+                    json.WriteNumber("far", camera.FarDistance);
+                }
                 if (result?.ViewpointReviews.TryGetValue(viewpoint, out var review) == true)
                 {
-                    WriteViewReview(json, review);
+                    WriteViewReview(json, review, scene);
                 }
                 json.WriteEndObject();
             }
             json.WriteEndArray();
         });
 
-    private static void WriteViewReview(Utf8JsonWriter json, NwcSceneViewpointReview review)
+    private static bool HasClip(SceneCamera camera) =>
+        double.IsFinite(camera.NearDistance) && double.IsFinite(camera.FarDistance) &&
+        camera.NearDistance > 0 && camera.FarDistance > camera.NearDistance;
+
+    private static void WriteViewReview(Utf8JsonWriter json, NwcSceneViewpointReview review, SceneDocument scene)
     {
         var source = review.Source;
         double scale = review.MetresPerUnit;
@@ -260,6 +301,24 @@ internal static class PackedHtmlViewer
         {
             json.WritePropertyName("hiddenIds");
             JsonSerializer.Serialize(json, hidden);
+            long? sourceModel = review.SourceModelId;
+            if (sourceModel is null && hidden.Count > 0)
+            {
+                long first = hidden[0];
+                sourceModel = scene.Elements.FirstOrDefault(element => element.Id == first)?.ModelId;
+            }
+            if (sourceModel is null && scene.Models.Count == 1)
+            {
+                sourceModel = scene.Models[0].Id;
+            }
+            if (sourceModel is { } modelId)
+            {
+                json.WriteNumber("hiddenModelId", modelId);
+                if (review.LastSourceModelId is long last && last > modelId)
+                {
+                    json.WriteNumber("lastHiddenModelId", last);
+                }
+            }
         }
         if (review.AppearanceOverrides is { } appearance)
         {

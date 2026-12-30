@@ -272,8 +272,10 @@ public static partial class NwcSceneReader
         double? metresPerUnit = unit.GetMetresPerUnit();
         var diagnostics = new List<SceneDiagnostic>();
         List<SceneElement>? unbound = options?.PreserveGeometry == true ? [] : null;
+        // PreserveGeometry keeps source coordinates when the unit is unknown: use the same scale for geometry and saved views.
+        double? scale = metresPerUnit ?? (unbound is null ? null : 1.0);
         HashSet<NwcNode> placed;
-        if ((metresPerUnit ?? (unbound is null ? null : 1.0)) is double metres)
+        if (scale is double metres)
         {
             placed = AddGeometry(document, scene, metres, ids, diagnostics, unbound, modelId);
             if (metresPerUnit is null)
@@ -479,7 +481,7 @@ public static partial class NwcSceneReader
         int viewpointContentSkipped = 0;
         var reviews = new Dictionary<SceneViewpoint, NwcSceneViewpointReview>();
         var initiallyHidden = HiddenElements(document.RootNode, ids, null);
-        if (metresPerUnit is double viewpointMetres)
+        if (scale is double viewpointMetres)
         {
             foreach (var saved in document.SavedViewpoints)
             {
@@ -493,7 +495,11 @@ public static partial class NwcSceneReader
                             ? HiddenElements(document.RootNode, ids, hiddenNodes.ToHashSet()) : null;
                         var appearance = saved.AppearanceOverrides is { } look
                             ? ids.Where(pair => look.ContainsKey(pair.Key.Id)).ToDictionary(pair => pair.Value, pair => look[pair.Key.Id]) : null;
-                        reviews.Add(viewpoint, new(saved, viewpointMetres, hidden, appearance));
+                        reviews.Add(viewpoint, new(saved, viewpointMetres, hidden, appearance)
+                        {
+                            SourceModelId = modelId,
+                            LastSourceModelId = scene.Models[^1].Id,
+                        });
                     }
                     if (saved.IsCameraApproximated)
                     {
@@ -537,7 +543,7 @@ public static partial class NwcSceneReader
                 FormattableString.Invariant($"{viewpointContentSkipped} saved viewpoints carry redlines or comments that are not converted.")));
         }
 
-        foreach (var reviewDiagnostic in document.Diagnostics.Where(d => d.Code is "document-visibility-unreadable" or "saved-view-overrides-unreadable"))
+        foreach (var reviewDiagnostic in document.Diagnostics.Where(d => d.Code is "document-visibility-unreadable" or "saved-view-overrides-unreadable" or "saved-view-section-unreadable"))
         {
             diagnostics.Add(new SceneDiagnostic(SceneSeverity.Warning, reviewDiagnostic.Code, reviewDiagnostic.Message));
         }
