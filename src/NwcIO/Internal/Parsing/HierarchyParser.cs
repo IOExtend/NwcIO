@@ -728,16 +728,29 @@ internal static class HierarchyParser
                 });
             bool hidden = (_reader.ReadInt32() & 1) != 0;
             int x = _reader.ReadInt32();
-            if (x < 0 || x > _guidCount)
-            {
-                throw _reader.Fail($"element index {x} is outside the GUID table of {_guidCount}");
-            }
-
-            int attributeCount = _reader.ReadCount(4);
             bool anonymousWrapper = classId == 53 && name is null && username is null;
-            if (anonymousWrapper && (x != 0 || attributeCount != 0))
+            int attributeCount;
+            if (anonymousWrapper)
             {
-                throw _reader.Fail("null pointer in class-53 node username");
+                if (x != 0)
+                {
+                    throw _reader.Fail("null pointer in class-53 node username");
+                }
+
+                attributeCount = _reader.ReadInt32();
+                if (attributeCount != 0)
+                {
+                    throw _reader.Fail("null pointer in class-53 node username");
+                }
+            }
+            else
+            {
+                if (x < 0 || x > _guidCount)
+                {
+                    throw _reader.Fail($"element index {x} is outside the GUID table of {_guidCount}");
+                }
+
+                attributeCount = _reader.ReadCount(4);
             }
 
             List<NwcPropertyTab>? tabs = null;
@@ -774,12 +787,12 @@ internal static class HierarchyParser
             Node[] children;
             if (classId == 53)
             {
-                int childCount = _reader.ReadCount(8);
-                if (anonymousWrapper && childCount != 1)
+                if (anonymousWrapper && _reader.PeekInt32() != 1)
                 {
                     throw _reader.Fail("null pointer in class-53 node username");
                 }
 
+                int childCount = _reader.ReadCount(8);
                 children = ReadNodes(childCount, ChildClasses, "class-53 child", topLevel: false);
             }
             else

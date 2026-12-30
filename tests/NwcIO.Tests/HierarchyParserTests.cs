@@ -908,6 +908,48 @@ public class HierarchyParserTests
     }
 
     [Theory]
+    [InlineData(1, false)]
+    [InlineData(1, true)]
+    [InlineData(-1, false)]
+    public void Read_AnonymousGroupWithElementIndex_StillRequiresUsername(int x, bool hasGuid)
+    {
+        var w = Begin();
+        w.New(53);
+        w.Str(null).Null().Int(0).Int(x).Int(0).Int(1);
+        Leaf(w, 0, _ => { });
+        IReadOnlyList<Guid>? guids = hasGuid ? [Guid.NewGuid()] : null;
+        AssertRule("null pointer in class-53 node username", End(w), guids);
+    }
+
+    [Fact]
+    public void Read_AnonymousGroupWithNegativeAttributeCount_StillRequiresUsername()
+    {
+        var w = Begin();
+        w.New(53);
+        w.Str(null).Null().Int(0).Int(0).Int(-1);
+        AssertRule("null pointer in class-53 node username", End(w));
+    }
+
+    [Fact]
+    public void Read_AnonymousGroupWithExcessiveChildCount_StillRequiresUsername()
+    {
+        var w = Begin();
+        w.New(53);
+        w.Str(null).Null().Int(0).Int(0).Int(0).Int(int.MaxValue);
+        AssertRule("null pointer in class-53 node username", End(w));
+    }
+
+    [Fact]
+    public void Read_EligibleAnonymousGroupWithMissingChildPointer_ReportsCountBounds()
+    {
+        var w = Begin();
+        w.New(53);
+        w.Str(null).Null().Int(0).Int(0).Int(0).Int(1);
+        w.Int(1);
+        AssertRule("count 1 is negative or exceeds the remaining bytes", w.ToArray(padTo8: false));
+    }
+
+    [Theory]
     [InlineData(53, null)]
     [InlineData(53, "")]
     [InlineData(22, "L")]
@@ -1663,9 +1705,9 @@ public class HierarchyParserTests
     // The tail [1] and the zero pad to a multiple of 8.
     internal static byte[] End(LcGraphWriter w) => w.Int(1).ToArray();
 
-    private static void AssertRule(string rule, byte[] bytes)
+    private static void AssertRule(string rule, byte[] bytes, IReadOnlyList<Guid>? guids = null)
     {
-        var ex = Assert.Throws<InvalidDataException>(() => HierarchyParser.Read(bytes, "Model"));
+        var ex = Assert.Throws<InvalidDataException>(() => HierarchyParser.Read(bytes, "Model", guids: guids));
         Assert.StartsWith("LcOpNwdLogicalHierarchy at byte ", ex.Message);
         Assert.EndsWith(": " + rule, ex.Message);
     }
