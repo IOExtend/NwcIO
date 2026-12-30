@@ -275,6 +275,23 @@ public static partial class NwcSceneReader
             new HashSet<string>(StringComparer.Ordinal), new Dictionary<string, int>(StringComparer.Ordinal));
     }
 
+    private static SceneModel Model(NwcDocument document, int id, string key, string? path, NwcLengthUnit unit)
+    {
+        string? loader = document.FileInfo.LoaderPlugin;
+        return new SceneModel
+        {
+            Id = id,
+            Key = key,
+            Name = key,
+            Path = path,
+            SourceFormat = "nwc",
+            Producer = Producer,
+            SourceLengthUnit = unit.GetSymbol(),
+            Application = loader?[(loader.LastIndexOf(':') + 1)..],
+            CreatedAt = document.FileInfo.SourceTimestampUtc?.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture),
+        };
+    }
+
     private static NwcSceneResult ConvertInto(
         SceneDocument scene,
         NwcDocument document,
@@ -288,18 +305,7 @@ public static partial class NwcSceneReader
         var unit = options?.LengthUnit ?? document.LengthUnit;
         string? loader = document.FileInfo.LoaderPlugin;
         usedKeys.Add(key);
-        scene.Models.Add(new SceneModel
-        {
-            Id = modelId,
-            Key = key,
-            Name = key,
-            Path = path,
-            SourceFormat = "nwc",
-            Producer = Producer,
-            SourceLengthUnit = unit.GetSymbol(),
-            Application = loader?[(loader.LastIndexOf(':') + 1)..],
-            CreatedAt = document.FileInfo.SourceTimestampUtc?.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture),
-        });
+        scene.Models.Add(Model(document, modelId, key, path, unit));
 
         var root = document.RootNode ?? new NwcNode { Id = 0, Name = key, Class = "Model" };
 
@@ -392,18 +398,7 @@ public static partial class NwcSceneReader
                     nextSuffix);
                 linkModelId = nodeModelId;
                 isLinkRoot = true;
-                scene.Models.Add(new SceneModel
-                {
-                    Id = nodeModelId,
-                    Key = linkKey,
-                    Name = linkKey,
-                    Path = null,
-                    SourceFormat = "nwc",
-                    Producer = Producer,
-                    SourceLengthUnit = unit.GetSymbol(),
-                    Application = loader?[(loader.LastIndexOf(':') + 1)..],
-                    CreatedAt = document.FileInfo.SourceTimestampUtc?.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture),
-                });
+                scene.Models.Add(Model(document, nodeModelId, linkKey, null, unit));
                 levelId = null;
             }
             else if (linkModelId is int enclosingLink)
@@ -497,7 +492,7 @@ public static partial class NwcSceneReader
                 Category = category,
                 TypeName = typeName,
                 LevelId = levelId,
-                PropertySetIds = PropertySetIds(node, scene, tabSets, unit, ref propertyValuesSkipped),
+                PropertySetIds = PropertySetIds(node.PropertyTabs, scene, tabSets, unit, ref propertyValuesSkipped),
             });
 
             for (int i = node.Children.Count - 1; i >= 0; i--)
@@ -723,31 +718,7 @@ public static partial class NwcSceneReader
         {
             foreach (var tab in node.PropertyTabs)
             {
-                if (tab.InternalName != "LcRevitData_Parameter")
-                {
-                    continue;
-                }
-
-                string? id = null;
-                double? elevation = null;
-                foreach (var property in tab.Properties)
-                {
-                    if (property.InternalName == "LcRevitPropertyElementId" && property.Value is { } value)
-                    {
-                        id = value;
-                    }
-                    else if (property.InternalName == "lcldrevit_parameter_-1007102" &&
-                             property.ValueType == 6 &&
-                             double.TryParse(property.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed))
-                    {
-                        elevation = parsed;
-                    }
-                }
-
-                if (id is not null && elevation is double e && double.IsFinite(e * metres))
-                {
-                    result[id] = e * metres;
-                }
+                AddLevelElevation(tab, metres, result);
             }
 
             foreach (var child in node.Children)
@@ -756,6 +727,35 @@ public static partial class NwcSceneReader
             }
         }
         return result;
+    }
+
+    private static void AddLevelElevation(NwcPropertyTab tab, double metresPerUnit, Dictionary<string, double> elevations)
+    {
+        if (tab.InternalName != "LcRevitData_Parameter")
+        {
+            return;
+        }
+
+        string? id = null;
+        double? elevation = null;
+        foreach (var property in tab.Properties)
+        {
+            if (property.InternalName == "LcRevitPropertyElementId" && property.Value is { } value)
+            {
+                id = value;
+            }
+            else if (property.InternalName == "lcldrevit_parameter_-1007102" &&
+                     property.ValueType == 6 &&
+                     double.TryParse(property.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed))
+            {
+                elevation = parsed;
+            }
+        }
+
+        if (id is not null && elevation is double e && double.IsFinite(e * metresPerUnit))
+        {
+            elevations[id] = e * metresPerUnit;
+        }
     }
 
     // A grid is a line only when it has one line mesh of one segment that is horizontal within 1e-6 m; otherwise it stays an element.
@@ -786,17 +786,7 @@ public static partial class NwcSceneReader
         {
             foreach (var tab in node.PropertyTabs)
             {
-                if (tab.InternalName == "LcRevitData_Parameter"
-                    && tab.Properties.Any(p => p.InternalName == "LcRevitPropertyElementCategoryId" && p.Value == "-2000240"))
-                {
-                    foreach (var p in tab.Properties)
-                    {
-                        if (p.InternalName == "LcRevitPropertyElementId" && p.Value is { } id)
-                        {
-                            ids.Add(id);
-                        }
-                    }
-                }
+                AddLevelElementIds(tab, ids);
             }
 
             foreach (var child in node.Children)
@@ -806,6 +796,21 @@ public static partial class NwcSceneReader
         }
 
         return ids;
+    }
+
+    private static void AddLevelElementIds(NwcPropertyTab tab, HashSet<string> ids)
+    {
+        if (tab.InternalName == "LcRevitData_Parameter"
+            && tab.Properties.Any(p => p.InternalName == "LcRevitPropertyElementCategoryId" && p.Value == "-2000240"))
+        {
+            foreach (var p in tab.Properties)
+            {
+                if (p.InternalName == "LcRevitPropertyElementId" && p.Value is { } id)
+                {
+                    ids.Add(id);
+                }
+            }
+        }
     }
 
     // A layer is a level when its LcRevitId tab holds the element id of a level.

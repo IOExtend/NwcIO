@@ -184,6 +184,10 @@ The file is created before the geometry is read, so such an error can come befor
 A later read failure is thrown as an `IOException` between callbacks.
 The file is accessed synchronously, also by `OpenAsync`. The directory is ignored when the handler is not called.
 
+A host without a file system, such as a browser, sets `PlacementScratch` to an empty, readable, writable and seekable stream
+instead of the directory. The caller owns the stream, so the reader neither clears nor disposes it. From the first placement on,
+the reader only reads it and sets its position before each read, so a handler may append its own data at the end.
+
 ### Streaming the scene tree
 
 Set `NwcReaderOptions.OnNodeOccurrence` to receive the nodes and their properties without keeping an `NwcNode` and

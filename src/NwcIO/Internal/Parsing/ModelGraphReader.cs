@@ -293,10 +293,11 @@ internal static class ModelGraphReader
             // Streaming keeps no fragment table: this pass checks the stream before the vertices are decoded, and the link checks and the
             // delivery each read it again. With a hierarchy the layout cannot be compact.
             bool legacyTrailers = streaming && await CheckFragments().ConfigureAwait(false);
-            using var scratch = streaming && options.PlacementScratchDirectory is { } directory
-                ? new GeometryScratch(GeometryScratch.CreateFile(directory), options.PlacementCacheBytes, options.RetainPlacementNormals,
-                    segments.FormatVersion)
-                : null;
+            var storage = !streaming ? null
+                : options.PlacementScratchDirectory is { } directory ? GeometryScratch.CreateFile(directory) : options.PlacementScratch;
+            using var scratch = storage is null ? null
+                : new GeometryScratch(storage, options.PlacementCacheBytes, options.RetainPlacementNormals, segments.FormatVersion,
+                    leaveOpen: storage == options.PlacementScratch);
             // Some geometry-only caches have a packed TOC, four-byte-aligned records and literal triangle indices.
             var (records, compact) = await GeometrySegmentReader.ReadAsync(segments.GeometryChunks, segments.Toc, cancellationToken,
                 allowCompact: segments.Hierarchy is null && segments.Fragments is not null, segments.FormatVersion,

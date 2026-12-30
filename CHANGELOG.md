@@ -7,6 +7,8 @@ All notable changes to the `NwcIO` library, the CLI and the `NwcIO.Scene` adapte
 ### Added
 
 - `NwcReaderOptions.OnNodeOccurrence` streams the expanded scene tree of a DbCache model in preorder, with node ids, element identity and property tabs, instead of building `NwcDocument.RootNode`. It runs after the placement callbacks and uses the same leaf ids. Properties are read just before the call that delivers them instead of being held for the whole tree. Stored meshes need the tree, so set a placement callback too or turn `ReadMeshes` off (#399).
+- `NwcReaderOptions.PlacementScratch` keeps the geometry records of the placement callbacks in a stream of the caller instead of a temporary file, for hosts without a file system such as a browser.
+- `NwcSceneReader.ReadLarge` reads a model that does not fit in memory for a viewer. The geometry of the scene stays in a scratch stream, and the property sets are delivered in parts.
 
 ### Changed
 

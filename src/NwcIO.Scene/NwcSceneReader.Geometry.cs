@@ -34,10 +34,8 @@ public static partial class NwcSceneReader
         Dictionary<NwcNode, long> ids, List<SceneDiagnostic> diagnostics, List<SceneElement>? unbound, int modelId)
     {
         var placed = new HashSet<NwcNode>();
-        var geometries = new Dictionary<object, List<(int Id, RgbaColor? Color)>>();   // by GeometryIndex, else by the mesh
-        var materials = new Dictionary<NwcMaterial, int>(ReferenceEqualityComparer.Instance);
+        var placements = new PlacementWriter(scene, metresPerUnit, diagnostics);
         int unplaced = 0;
-        int textAnnotations = 0;
         foreach (var mesh in document.Meshes)
         {
             var node = mesh.Node;
@@ -49,23 +47,8 @@ public static partial class NwcSceneReader
                 continue;
             }
 
-            if (mesh.Text is not null)
+            if (placements.Geometries(mesh, node?.Element?.ElementGuid) is not { } groups)
             {
-                textAnnotations++;
-                continue;
-            }
-
-            object key = mesh.GeometryIndex >= 0 ? mesh.GeometryIndex : mesh;
-            if (!geometries.TryGetValue(key, out var groups))
-            {
-                groups = AddGeometries(scene, mesh, key, metresPerUnit, diagnostics);
-                geometries.Add(key, groups);
-            }
-
-            if (groups.Count == 0)
-            {
-                diagnostics.Add(new SceneDiagnostic(SceneSeverity.Info, "empty-mesh",
-                    $"Mesh {mesh.Id} has no triangles, line segments or points; it has no geometry in the scene.", node?.Element?.ElementGuid?.ToString("D")));
                 continue;
             }
 
@@ -75,15 +58,67 @@ public static partial class NwcSceneReader
                 unbound.Add(new SceneElement { Id = elementId, ModelId = modelId, Name = mesh.Name });
             }
 
+            placements.Place(mesh, groups, elementId);
+            if (bound)
+            {
+                placed.Add(Owner(node!));
+            }
+        }
+
+        if (unplaced > 0)
+        {
+            diagnostics.Add(new SceneDiagnostic(SceneSeverity.Warning, "unplaced-mesh",
+                $"{unplaced} meshes have no node in the scene tree (for example, the file was not read through its DbCache directory); they are not in the scene."));
+        }
+
+        placements.ReportText();
+        return placed;
+    }
+
+    // Writes the geometries and materials of meshes at their first use, and an instance for each placement.
+    private sealed class PlacementWriter(SceneDocument scene, double metresPerUnit, List<SceneDiagnostic> diagnostics)
+    {
+        private readonly Dictionary<object, List<(int Id, RgbaColor? Color)>> _geometries = [];   // by GeometryIndex, else by the mesh
+        private readonly Dictionary<NwcMaterial, int> _materials = new(ReferenceEqualityComparer.Instance);
+        private int _textAnnotations;
+
+        // Null for a mesh without geometry, which is reported.
+        public List<(int Id, RgbaColor? Color)>? Geometries(NwcMesh mesh, Guid? elementGuid)
+        {
+            if (mesh.Text is not null)
+            {
+                _textAnnotations++;
+                return null;
+            }
+
+            object key = mesh.GeometryIndex >= 0 ? mesh.GeometryIndex : mesh;
+            if (!_geometries.TryGetValue(key, out var groups))
+            {
+                groups = AddGeometries(scene, mesh, key, metresPerUnit, diagnostics);
+                _geometries.Add(key, groups);
+            }
+
+            if (groups.Count > 0)
+            {
+                return groups;
+            }
+
+            diagnostics.Add(new SceneDiagnostic(SceneSeverity.Info, "empty-mesh",
+                $"Mesh {mesh.Id} has no triangles, line segments or points; it has no geometry in the scene.", elementGuid?.ToString("D")));
+            return null;
+        }
+
+        public void Place(NwcMesh mesh, List<(int Id, RgbaColor? Color)> groups, long elementId)
+        {
             int? materialId = null;
             if (mesh.Material is { } material)
             {
-                if (!materials.TryGetValue(material, out int id))
+                if (!_materials.TryGetValue(material, out int id))
                 {
                     id = scene.Materials.Count + 1;
                     var c = material.Color;
                     scene.Materials.Add(new SceneMaterial { Id = id, Name = material.Name, Color = new(c.RByte, c.GByte, c.BByte, c.AByte) });
-                    materials.Add(material, id);
+                    _materials.Add(material, id);
                 }
 
                 materialId = id;
@@ -100,26 +135,16 @@ public static partial class NwcSceneReader
             {
                 scene.Instances.Add(new SceneInstance { ElementId = elementId, GeometryId = geometryId, Transform = transform, MaterialId = materialId, Color = colour });
             }
+        }
 
-            if (bound)
+        public void ReportText()
+        {
+            if (_textAnnotations > 0)
             {
-                placed.Add(Owner(node!));
+                diagnostics.Add(new SceneDiagnostic(SceneSeverity.Info, "text-not-rendered",
+                    $"{_textAnnotations} CAD text annotations were read; the scene contains no geometry for them."));
             }
         }
-
-        if (unplaced > 0)
-        {
-            diagnostics.Add(new SceneDiagnostic(SceneSeverity.Warning, "unplaced-mesh",
-                $"{unplaced} meshes have no node in the scene tree (for example, the file was not read through its DbCache directory); they are not in the scene."));
-        }
-
-        if (textAnnotations > 0)
-        {
-            diagnostics.Add(new SceneDiagnostic(SceneSeverity.Info, "text-not-rendered",
-                $"{textAnnotations} CAD text annotations were read; the scene contains no geometry for them."));
-        }
-
-        return placed;
     }
 
     // One point geometry for a point set. Other meshes get their triangles, then one line geometry per segment colour.

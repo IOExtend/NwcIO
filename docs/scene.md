@@ -30,6 +30,23 @@ SceneJson.Save(result.Document, "Tower.scene.json");
 
 Saved cameras from a skipped `.nwf` use the explicit length-unit override or the `.nwf`'s own unit. If the unit is unknown, a common component unit can supply the scale. The `.nwf`'s visibility, section and appearance state is not applied to the components.
 
+### Models that do not fit in memory
+
+`NwcSceneReader.ReadLarge` reads a large DbCache model for a viewer:
+
+```csharp
+using var file = File.OpenRead("Site.nwd");
+using var scratch = new FileStream(Path.GetTempFileName(), FileMode.Open, FileAccess.ReadWrite, FileShare.None, 4096, FileOptions.DeleteOnClose);
+NwcSceneResult result = NwcSceneReader.ReadLarge(file, new NwcSceneOptions { ModelKey = "Site.nwd" }, scratch,
+    part => { /* store the property sets of part.Elements */ });
+```
+
+The vertices, indices and normals stay in `scratch` and are read when the scene's lists are used, so keep the stream open for
+as long as the scene. The property sets arrive while the tree is read, in documents of up to 4,096 elements.
+The scene has only the elements with geometry. They keep the ids and identity of an ordinary read, but have no parents, no
+property sets and no grids, and a file with linked placements gives one model, where linked elements get the level of the layer above the link and have no `SourceId` at a later placement. The total size limit of decompressed streams does not
+apply. A file without a DbCache tree gives the scene of an ordinary read, which is also passed to the callback.
+
 ## What the scene holds
 
 The scene has one model per input document. Geometry and instance positions are in metres.

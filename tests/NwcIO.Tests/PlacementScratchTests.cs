@@ -309,4 +309,25 @@ public sealed class PlacementScratchTests : IDisposable
         options.PlacementScratchDirectory = null;
         options.PlacementCacheBytes = 0;
     }
+
+    [Fact]
+    public async Task Stream_OfTheCaller_GivesTheSamePlacementsAndStaysOpen()
+    {
+        byte[] file = MixedFile();
+        var (_, expected) = await Stream(file, new());
+        using var scratch = new MemoryStream();
+        // Data that a handler appends does not disturb the later reads.
+        var (_, actual) = await Stream(file, new()
+        {
+            PlacementScratch = scratch,
+            PlacementCacheBytes = 0,
+            OnMeshPlacement = (_, _, _) => { scratch.Position = scratch.Length; scratch.WriteByte(255); },
+        });
+
+        Assert.True(scratch.CanRead);
+        Assert.NotEmpty(actual);
+        Assert.Equal(expected.Select(p => p.Leaf), actual.Select(p => p.Leaf));
+        Assert.All(expected.Zip(actual), pair => Assert.Equal(pair.First.Mesh.Vertices, pair.Second.Mesh.Vertices));
+        await Assert.ThrowsAsync<ArgumentException>(() => Stream(file, new() { PlacementScratch = scratch, PlacementScratchDirectory = _directory.FullName }));
+    }
 }

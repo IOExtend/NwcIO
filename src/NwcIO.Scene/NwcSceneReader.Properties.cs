@@ -21,11 +21,11 @@ public static partial class NwcSceneReader
     // The ids of the sets of the node's tabs in slot order, each once; a tab's set is made at its first use, and a tab whose
     // properties are all left out has none (null in tabSets).
     // valuesSkipped counts the values of each tab once, at the tab's first use.
-    private static List<int> PropertySetIds(NwcNode node, SceneDocument scene, Dictionary<NwcPropertyTab, int?> tabSets, NwcLengthUnit unit, ref int valuesSkipped)
+    private static List<int> PropertySetIds(IReadOnlyList<NwcPropertyTab> tabs, SceneDocument scene, Dictionary<NwcPropertyTab, int?> tabSets, NwcLengthUnit unit, ref int valuesSkipped)
     {
         var ids = new List<int>();
         var seen = new HashSet<int>();   // a crafted file can give one node any number of tabs, so the dedup stays linear
-        foreach (var tab in node.PropertyTabs)
+        foreach (var tab in tabs)
         {
             if (!tabSets.TryGetValue(tab, out int? id))
             {

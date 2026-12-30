@@ -1628,6 +1628,87 @@ public sealed class NwcSceneReaderTests
 
     private static TempDirectoryFile TempFile(byte[] bytes, string name) => new(bytes, name);
 
+    [Theory]
+    [InlineData("LcNwcLoaderPlugin:lcldrevit")]
+    [InlineData("LcNwcLoaderPlugin:lcodpdwg")]
+    public void ReadLarge_GivesTheElementsWithGeometryOfAnOrdinaryRead(string loader)
+    {
+        byte[] file = RevitSample.Build(loader);
+        var options = new NwcSceneOptions { ModelKey = "Tower.nwc", LengthUnit = NwcLengthUnit.Feet };
+        var expected = Scene(file, options).Document;
+        var batches = new List<SceneDocument>();
+        using var scratch = new MemoryStream();
+        var actual = Valid(NwcSceneReader.ReadLarge(new MemoryStream(file), options, scratch, batches.Add)).Document;
+
+        Assert.True(scratch.CanRead);
+        var placed = expected.Instances.Select(i => i.ElementId).ToHashSet();
+        Assert.Equal(
+            expected.Elements.Where(e => placed.Contains(e.Id)).Select(e => (e.Id, e.Kind, e.Name, e.SourceId, e.IfcGuid, e.Category, e.TypeName, e.LevelId)),
+            actual.Elements.Select(e => (e.Id, e.Kind, e.Name, e.SourceId, e.IfcGuid, e.Category, e.TypeName, e.LevelId)));
+        Assert.Equal(expected.Levels.Select(l => (l.Id, l.Name, l.Elevation)), actual.Levels.Select(l => (l.Id, l.Name, l.Elevation)));
+        Assert.Equal(expected.Models.Select(m => (m.Key, m.Application, m.CreatedAt, m.SourceLengthUnit)), actual.Models.Select(m => (m.Key, m.Application, m.CreatedAt, m.SourceLengthUnit)));
+        Assert.Equal(expected.Materials.Select(m => (m.Id, m.Name, m.Color)), actual.Materials.Select(m => (m.Id, m.Name, m.Color)));
+        Assert.Equal(expected.Instances.Select(i => (i.ElementId, i.GeometryId, i.Transform, i.MaterialId, i.Color)),
+            actual.Instances.Select(i => (i.ElementId, i.GeometryId, i.Transform, i.MaterialId, i.Color)));
+        Assert.Equal(expected.Geometries.Count, actual.Geometries.Count);
+        foreach (var (e, a) in expected.Geometries.Zip(actual.Geometries))
+        {
+            Assert.Equal((e.Id, e.Topology), (a.Id, a.Topology));
+            Assert.Equal(e.Vertices, a.Vertices);
+            Assert.Equal(e.Indices, a.Indices);
+            Assert.Equal(e.Normals, a.Normals);
+            Assert.Equal(e.Vertices[^1], a.Vertices[^1]);
+            var copy = new Vector3d[a.Vertices.Count];
+            ((ICollection<Vector3d>)a.Vertices).CopyTo(copy, 0);
+            Assert.Equal(e.Vertices, copy);
+        }
+
+        static IEnumerable<string> Properties(SceneDocument scene, SceneElement element) => element.PropertySetIds
+            .Select(id => scene.PropertySets.Single(s => s.Id == id))
+            .SelectMany(s => s.Properties.Select(p => $"{element.Id}/{s.Name}/{s.Key}/{p.Name}/{p.Key}/{p.Value.Text}"));
+        Assert.Equal(expected.Elements.Where(e => placed.Contains(e.Id)).SelectMany(e => Properties(expected, e)),
+            batches.SelectMany(b => b.Elements.SelectMany(e => Properties(b, e))));
+        Assert.NotEmpty(batches);
+    }
+
+    [Fact]
+    public void ReadLarge_GivesALaterPlacementOfAnElementItsCategoryAndIfcGuid()
+    {
+        // One X under two parents: the second node is a placement of the first and has no GUID of its own.
+        var (hierarchy, props) = SyntheticTree.Write(1,
+            new TreeNode("Host", "LcRevitLayer", Children: [new("Wall", "LcRevitInstance", X: 1, Slots: [new PId(1001)])]),
+            new TreeNode("Link", "LcRevitLayer", Children: [new("Placed wall", "LcRevitInstance", X: 1)]));
+        var fragments = SyntheticFragments.Build(
+            new Frag(2, new(0, 0, 0), 1, 2, 4, Rec: 1), new Frag(4, new(5, 0, 0), -1, 2, 4, SharesGeometryOf: 0));
+        byte[] file = SyntheticNwcFile.Build(hierarchy, fragments, [FormatVectors.R1], [120],
+            extraStreams: [("LcOpGuidStore", SyntheticNwcFile.GuidStore(RevitSample.G1)),
+                ("LcOpDBCache", SyntheticNwcFile.PartitionHeader("a.rvt", 1, "LcNwcLoaderPlugin:lcldrevit"))], partitionProps: props);
+        var options = new NwcSceneOptions { ModelKey = "k", LengthUnit = NwcLengthUnit.Feet };
+
+        var expected = Scene(file, options).Document;
+        var actual = Valid(NwcSceneReader.ReadLarge(new MemoryStream(file), options, new MemoryStream(), _ => { })).Document;
+
+        var placed = expected.Instances.Select(i => i.ElementId).ToHashSet();
+        Assert.Equal(2, placed.Count);
+        Assert.Equal(expected.Elements.Where(e => placed.Contains(e.Id)).Select(e => (e.Id, e.Name, e.IfcGuid)),
+            actual.Elements.Select(e => (e.Id, e.Name, e.IfcGuid)));
+        Assert.Equal([(RevitSample.G1.ToString("D"), "Wall"), (null, "Wall")], actual.Elements.Select(e => (e.SourceId, e.Category)));
+        Assert.Single(actual.Models);
+    }
+
+    [Fact]
+    public void ReadLarge_ReadsAFileWithoutADbCacheTreeAtOnceAndRejectsAUsedScratch()
+    {
+        var options = new NwcSceneOptions { ModelKey = "k" };
+        byte[] plain = NwcWriter.WriteToBytes(NwcDocument.Create(rootNode: new NwcNode { Id = 0, Name = "Model", Class = "Model" }));
+        SceneDocument? part = null;
+        var whole = NwcSceneReader.ReadLarge(new MemoryStream(plain), options, new MemoryStream(), document => part = document);
+        Assert.Same(whole.Document, part);
+        Assert.Equal(Scene(plain, options).Document.Elements.Select(e => e.Name), whole.Document.Elements.Select(e => e.Name));
+        Assert.Throws<ArgumentException>("scratch", () =>
+            NwcSceneReader.ReadLarge(new MemoryStream(RevitSample.Build()), options, new MemoryStream([1]), _ => { }));
+    }
+
     // A file in a fresh directory under the temp path; Dispose deletes the directory.
     private sealed class TempDirectoryFile : IDisposable
     {
