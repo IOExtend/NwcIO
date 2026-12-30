@@ -8,7 +8,7 @@ namespace NwcIO.Model;
 /// </summary>
 public sealed record NwcSavedViewpoint
 {
-    /// <summary>Identifier of this saved viewpoint: generated for viewpoints made in code, null for viewpoints read from a file (none is stored).</summary>
+    /// <summary>Identifier of this saved viewpoint, or null if its source did not store one.</summary>
     public Guid? Id { get; init; } = Guid.NewGuid();
 
     /// <summary>True when the camera holds position and orientation read from a file but a field of view, projection and far distance that are assumed: the file stores no decoded values for them.</summary>
@@ -31,6 +31,20 @@ public sealed record NwcSavedViewpoint
 
     /// <summary>Optional 3D bounding section box cropping visible geometry in this viewpoint.</summary>
     public NwcSectionBox? SectionBox { get; init; }
+
+    /// <summary>True when the file explicitly records a section state, including an inactive one.</summary>
+    public bool HasSectionState { get; init; }
+
+    /// <summary>Native preorder node IDs explicitly hidden in this viewpoint. Null preserves visibility.</summary>
+    public IReadOnlyList<int>? HiddenNodeIds { get; init; }
+
+    /// <summary>Native preorder node IDs marked as required in this viewpoint.</summary>
+    public IReadOnlyList<int>? RequiredNodeIds { get; init; }
+
+    /// <summary>Saved fragment diffuse color and opacity by native leaf node ID. Null preserves appearance.</summary>
+    public IReadOnlyDictionary<int, RgbaColor>? AppearanceOverrides { get; init; }
+
+    internal bool HasUnsupportedReviewOverrides { get; init; }
 
     /// <summary>Review redline markup annotations (arrows, text, clouds, tags) drawn on this viewpoint.</summary>
     public IReadOnlyList<NwcRedline> Redlines { get; init; } = Array.Empty<NwcRedline>();

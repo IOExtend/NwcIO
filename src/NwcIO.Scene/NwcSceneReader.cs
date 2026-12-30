@@ -51,7 +51,8 @@ public static partial class NwcSceneReader
     /// <param name="options">Conversion options with <see cref="NwcSceneOptions.ModelKey"/>.</param>
     /// <returns>The scene with a report of the conversion.</returns>
     /// <exception cref="ArgumentException">
-    /// <see cref="NwcSceneOptions.ModelKey"/> is null or empty, or the document has no scene tree (<see cref="NwcDocument.RootNode"/> is null).
+    /// <see cref="NwcSceneOptions.ModelKey"/> is null or empty, or the document has no scene tree and
+    /// <see cref="NwcSceneOptions.PreserveGeometry"/> is disabled.
     /// </exception>
     /// <exception cref="InvalidDataException">The linked placements would make the scene hold more than 100,000 models.</exception>
     public static NwcSceneResult Read(NwcDocument document, NwcSceneOptions options)
@@ -63,7 +64,7 @@ public static partial class NwcSceneReader
             throw new ArgumentException("A document converted from memory needs NwcSceneOptions.ModelKey.", nameof(options));
         }
 
-        if (document.RootNode is null)
+        if (document.RootNode is null && !options.PreserveGeometry)
         {
             throw new ArgumentException("The document has no scene tree: open it with NwcReaderOptions.BuildSceneTree on.", nameof(document));
         }
@@ -74,7 +75,8 @@ public static partial class NwcSceneReader
     /// <summary>
     /// Converts every model file of an assembly into one scene, with one <see cref="SceneModel"/> per document.
     /// Keys come from the source file name and are de-duplicated with a numeric suffix. The .nwf document itself
-    /// is skipped when the assembly has component models.
+    /// is skipped when the assembly has component models; its saved cameras are kept in the scene, without its
+    /// visibility, section or appearance state.
     /// </summary>
     /// <param name="assembly">The federated assembly or opened .nwf file.</param>
     /// <param name="options">Conversion options; <see cref="NwcSceneOptions.ModelKey"/> names the first converted model.</param>
@@ -99,8 +101,13 @@ public static partial class NwcSceneReader
             documents = assembly.Models.ToList();
         }
 
+        // Shells left out of the drawable models: they keep their saved cameras, but no other state.
+        var shells = assembly.Models.Except(documents).ToList();
+
         var scene = new SceneDocument { Title = assembly.Name };
         var diagnostics = new List<SceneDiagnostic>();
+        var reviews = new Dictionary<SceneViewpoint, NwcSceneViewpointReview>();
+        var initiallyHidden = new List<long>();
         int elementCount = 0;
         int elementsWithGeometry = 0;
         NwcLengthUnit? commonUnit = null;
@@ -112,7 +119,7 @@ public static partial class NwcSceneReader
         {
             var document = documents[i];
             string key = ModelKey(document, i, options, usedKeys, nextSuffix);
-            if (document.RootNode is null)
+            if (document.RootNode is null && options?.PreserveGeometry != true)
             {
                 throw new ArgumentException(
                     $"Model '{key}' has no scene tree: open it with NwcReaderOptions.BuildSceneTree on.",
@@ -120,6 +127,8 @@ public static partial class NwcSceneReader
             }
 
             var result = ConvertInto(scene, document, key, document.GetLoadedPath(), options, modelId: scene.Models.Count + 1, usedKeys, nextSuffix);
+            foreach (var (view, review) in result.ViewpointReviews) reviews.Add(view, review);
+            initiallyHidden.AddRange(result.InitiallyHiddenElementIds);
             diagnostics.AddRange(result.Diagnostics.Select(d => new SceneDiagnostic(
                 d.Severity,
                 d.Code,
@@ -139,6 +148,10 @@ public static partial class NwcSceneReader
             }
         }
 
+        double? fallbackViewScale = mixedUnits ? null
+            : (commonUnit ?? NwcLengthUnit.Unknown).GetMetresPerUnit() ?? (options?.PreserveGeometry == true ? 1.0 : null);
+        AddFederationViewpoints(scene, shells, options?.LengthUnit, fallbackViewScale, diagnostics);
+
         // References OpenNwf could not load: the scene holds nothing of them (the .nwf shell's own xrefs-skipped is not reported).
         if (assembly.UnresolvedXRefs.Count > 0)
         {
@@ -156,6 +169,8 @@ public static partial class NwcSceneReader
         {
             Document = scene,
             Diagnostics = diagnostics,
+            ViewpointReviews = reviews,
+            InitiallyHiddenElementIds = initiallyHidden,
             ElementCount = elementCount,
             ElementsWithGeometry = elementsWithGeometry,
             GeometryCount = scene.Geometries.Count,
@@ -168,6 +183,47 @@ public static partial class NwcSceneReader
     // The first five effective paths, then the count of the rest.
     private static string XRefNames(IReadOnlyList<NwcXRef> references) =>
         string.Join(", ", references.Take(5).Select(r => r.EffectivePath)) + (references.Count > 5 ? $" and {references.Count - 5} more" : "");
+
+    // A federation's .nwf shell draws nothing, but its saved cameras belong to the federation. Its visibility, section and
+    // appearance state is not applied to the component models, so those views carry no review state.
+    private static void AddFederationViewpoints(
+        SceneDocument scene,
+        IReadOnlyList<NwcDocument> shells,
+        NwcLengthUnit? lengthUnitOverride,
+        double? fallbackViewScale,
+        List<SceneDiagnostic> diagnostics)
+    {
+        int kept = 0;
+        int skipped = 0;
+        foreach (var shell in shells)
+        {
+            var metresPerUnit = (lengthUnitOverride ?? shell.LengthUnit).GetMetresPerUnit() ?? fallbackViewScale;
+            foreach (var saved in shell.SavedViewpoints)
+            {
+                if (metresPerUnit is double metres && TryMapViewpoint(saved, metres, out var viewpoint))
+                {
+                    scene.Viewpoints.Add(viewpoint);
+                    kept++;
+                }
+                else
+                {
+                    skipped++;
+                }
+            }
+        }
+
+        if (skipped > 0)
+        {
+            diagnostics.Add(new SceneDiagnostic(SceneSeverity.Warning, "viewpoints-skipped",
+                FormattableString.Invariant($"{skipped} saved viewpoints of the federation document could not be converted.")));
+        }
+
+        if (kept > 0)
+        {
+            diagnostics.Add(new SceneDiagnostic(SceneSeverity.Info, "federation-viewpoints-cameras-only",
+                FormattableString.Invariant($"{kept} saved viewpoints of the federation document keep their cameras only; its visibility, section and appearance state is not applied.")));
+        }
+    }
 
     private static string? DocumentPath(NwcDocument document) =>
         document.GetLoadedPath() ?? document.FileInfo.SourcePath;
@@ -245,7 +301,7 @@ public static partial class NwcSceneReader
             CreatedAt = document.FileInfo.SourceTimestampUtc?.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture),
         });
 
-        var root = document.RootNode!;   // Open with the default BuildSceneTree always builds one; Read(document) rejects a document without one
+        var root = document.RootNode ?? new NwcNode { Id = 0, Name = key, Class = "Model" };
 
         // Element ids are preorder indices in the order of the walk below; NwcNode.Id is one only on the strict path (a file read
         // without its DbCache directory keeps stored ints, which can repeat).
@@ -264,10 +320,18 @@ public static partial class NwcSceneReader
 
         double? metresPerUnit = unit.GetMetresPerUnit();
         var diagnostics = new List<SceneDiagnostic>();
+        List<SceneElement>? unbound = options?.PreserveGeometry == true ? [] : null;
+        // PreserveGeometry keeps source coordinates when the unit is unknown: use the same scale for geometry and saved views.
+        double? scale = metresPerUnit ?? (unbound is null ? null : 1.0);
         HashSet<NwcNode> placed;
-        if (metresPerUnit is double metres)
+        if (scale is double metres)
         {
-            placed = AddGeometry(document, scene, metres, ids, diagnostics);
+            placed = AddGeometry(document, scene, metres, ids, diagnostics, unbound, modelId);
+            if (metresPerUnit is null)
+            {
+                diagnostics.Add(new SceneDiagnostic(SceneSeverity.Warning, "unit-unknown",
+                    "The length unit is unknown. Geometry uses unscaled source coordinates; drawing measurements are in source units."));
+            }
         }
         else
         {
@@ -454,23 +518,44 @@ public static partial class NwcSceneReader
                 $"{nodesWithPropertiesOutsideTabs} nodes carry properties outside property tabs (the file was not read through its DbCache directory); they are not in the scene."));
         }
 
+        if (unbound is { Count: > 0 })
+        {
+            scene.Elements.AddRange(unbound);
+            elementCount += unbound.Count;
+            elementsWithGeometry += unbound.Count;
+        }
+
         int skippedViewpoints = 0;
         int approximatedViewpoints = 0;
         int viewpointContentSkipped = 0;
-        if (metresPerUnit is double viewpointMetres)
+        var reviews = new Dictionary<SceneViewpoint, NwcSceneViewpointReview>();
+        var initiallyHidden = HiddenElements(document.RootNode, ids, null);
+        if (scale is double viewpointMetres)
         {
             foreach (var saved in document.SavedViewpoints)
             {
                 if (TryMapViewpoint(saved, viewpointMetres, out var viewpoint))
                 {
                     scene.Viewpoints.Add(viewpoint);
+                    if (saved.HasSectionState || saved.SectionPlanes.Count > 0 || saved.SectionBox is not null ||
+                        saved.HiddenNodeIds is not null || saved.AppearanceOverrides is not null)
+                    {
+                        var hidden = saved.HiddenNodeIds is { } hiddenNodes
+                            ? HiddenElements(document.RootNode, ids, hiddenNodes.ToHashSet()) : null;
+                        var appearance = saved.AppearanceOverrides is { } look
+                            ? ids.Where(pair => look.ContainsKey(pair.Key.Id)).ToDictionary(pair => pair.Value, pair => look[pair.Key.Id]) : null;
+                        reviews.Add(viewpoint, new(saved, viewpointMetres, hidden, appearance)
+                        {
+                            SourceModelId = modelId,
+                            LastSourceModelId = scene.Models[^1].Id,
+                        });
+                    }
                     if (saved.IsCameraApproximated)
                     {
                         approximatedViewpoints++;
                     }
 
-                    if (saved.SectionPlanes.Count > 0 || saved.SectionBox is not null ||
-                        saved.Redlines.Count > 0 || saved.Comments.Count > 0)
+                    if (saved.Redlines.Count > 0 || saved.Comments.Count > 0)
                     {
                         viewpointContentSkipped++;
                     }
@@ -486,8 +571,7 @@ public static partial class NwcSceneReader
             skippedViewpoints = document.SavedViewpoints.Count;
         }
 
-        bool unreadSavedViews = document.SavedViewpoints.Count == 0
-            && document.DbCache?.Find("LcOpSavedViewsElement") is not null;
+        bool unreadSavedViews = document.Diagnostics.Any(diagnostic => diagnostic.Code == "saved-views-unreadable");
         if (skippedViewpoints > 0 || unreadSavedViews)
         {
             diagnostics.Add(new SceneDiagnostic(SceneSeverity.Warning, "viewpoints-skipped",
@@ -505,7 +589,12 @@ public static partial class NwcSceneReader
         if (viewpointContentSkipped > 0)
         {
             diagnostics.Add(new SceneDiagnostic(SceneSeverity.Info, "viewpoint-content-skipped",
-                FormattableString.Invariant($"{viewpointContentSkipped} saved viewpoints carry section planes, a section box, redlines or comments; only their camera is converted.")));
+                FormattableString.Invariant($"{viewpointContentSkipped} saved viewpoints carry redlines or comments that are not converted.")));
+        }
+
+        foreach (var reviewDiagnostic in document.Diagnostics.Where(d => d.Code is "document-visibility-unreadable" or "saved-view-overrides-unreadable" or "saved-view-section-unreadable"))
+        {
+            diagnostics.Add(new SceneDiagnostic(SceneSeverity.Warning, reviewDiagnostic.Code, reviewDiagnostic.Message));
         }
 
         if (document.XRefs is { References.Count: > 0 } xRefs)
@@ -536,6 +625,8 @@ public static partial class NwcSceneReader
         {
             Document = scene,
             Diagnostics = diagnostics,
+            ViewpointReviews = reviews,
+            InitiallyHiddenElementIds = initiallyHidden,
             ElementCount = elementCount + leavesOutsideElements,
             ElementsWithGeometry = elementsWithGeometry,
             GeometryCount = scene.Geometries.Count,
@@ -546,6 +637,21 @@ public static partial class NwcSceneReader
     }
 
     static partial void ReportLegacyClashTests(NwcDocument document, List<SceneDiagnostic> diagnostics);
+
+    private static List<long> HiddenElements(NwcNode? root, Dictionary<NwcNode, long> ids, HashSet<int>? saved)
+    {
+        var hidden = new List<long>();
+        if (root is null || saved is { Count: 0 }) return hidden;
+        var pending = new Stack<(NwcNode Node, bool Hidden)>([(root, false)]);
+        while (pending.TryPop(out var entry))
+        {
+            var (node, ancestorHidden) = entry;
+            bool isHidden = ancestorHidden || (saved?.Contains(node.Id) ?? node.IsHidden);
+            if (isHidden && ids.TryGetValue(node, out long id)) hidden.Add(id);
+            foreach (var child in node.Children) pending.Push((child, isHidden));
+        }
+        return hidden;
+    }
 
     // OST_Grids (-2000220) in the element's own LcRevitData_Element tab.
     private static bool IsGrid(NwcNode node) =>

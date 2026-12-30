@@ -1,4 +1,8 @@
+using System.Buffers.Binary;
+using System.Globalization;
+using System.IO.Compression;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using NwcIO.Model;
 using NwcIO.Model.Clash;
 using NwcIO.Model.Viewer;
@@ -405,18 +409,6 @@ public sealed class HtmlViewerTests
         Assert.All(chunk.GetProperty("offset").EnumerateArray(), v => Assert.True(double.IsFinite(v.GetDouble())));
     }
 
-    [Fact]
-    public void WarnIfViewerTruncated_WritesWarningOnlyWhenMeshesWereSkipped()
-    {
-        using var clean = new StringWriter();
-        NwcIO.Cli.Program.WarnIfViewerTruncated(new NwcHtmlViewerExportResult(2, 2, 0, 10, 10, 0), clean);
-        Assert.Equal(string.Empty, clean.ToString());
-
-        using var truncated = new StringWriter();
-        NwcIO.Cli.Program.WarnIfViewerTruncated(new NwcHtmlViewerExportResult(4, 2, 2, 8000, 4000, 4000), truncated);
-        Assert.Contains("skipped 2 of 4 meshes", truncated.ToString(), StringComparison.Ordinal);
-    }
-
     private static string ExportMesh(NwcMesh mesh)
     {
         using var writer = new StringWriter();
@@ -628,16 +620,19 @@ public sealed class HtmlViewerTests
         }
     }
 
-    [Fact]
-    public void Cli_HtmlViewerExport_Succeeds()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void Cli_HtmlViewerExport_Succeeds(bool federation, bool primaryJson)
     {
         string tempDir = Path.Combine(Path.GetTempPath(), $"nwc_cli_viewer_{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
         try
         {
             string nwcPath = Path.Combine(tempDir, "input.nwc");
-            string jsonPath = Path.Combine(tempDir, "output.json");
             string viewerPath = Path.Combine(tempDir, "viewer.html");
+            string jsonPath = Path.Combine(tempDir, "output.json");
 
             var mesh = new NwcMesh
             {
@@ -649,23 +644,233 @@ public sealed class HtmlViewerTests
             };
             var doc = NwcDocument.Create(meshes: [mesh]);
             doc.Save(nwcPath);
+            byte[] original = File.ReadAllBytes(nwcPath);
 
-            int exitCode = NwcIO.Cli.Program.Main([
-                nwcPath,
-                jsonPath,
-                "--html-viewer", viewerPath,
-            ]);
+            List<string> args = [nwcPath];
+            if (federation)
+            {
+                string secondPath = Path.Combine(tempDir, "second.nwc");
+                File.Copy(nwcPath, secondPath);
+                args = ["-i", nwcPath, "-i", secondPath];
+            }
+            if (primaryJson)
+            {
+                args.Add(jsonPath);
+            }
+            args.AddRange(["--html-viewer", viewerPath]);
+            int exitCode = NwcIO.Cli.Program.Main([.. args]);
 
             Assert.Equal(0, exitCode);
-            Assert.True(File.Exists(viewerPath));
+            Assert.Equal(original, File.ReadAllBytes(nwcPath));
+            Assert.Equal(federation || primaryJson ? 3 : 2, Directory.GetFiles(tempDir).Length);
+            Assert.Equal(primaryJson, File.Exists(jsonPath));
             string html = File.ReadAllText(viewerPath);
             Assert.Contains("<!DOCTYPE html>", html, StringComparison.Ordinal);
-            Assert.Contains("<canvas id=\"glcanvas\" tabindex=\"0\"", html, StringComparison.Ordinal);
+            Assert.Contains("<canvas id=\"ioviewer-canvas\"", html, StringComparison.Ordinal);
+            Assert.Contains("Copyright © 2010-2026 three.js authors", html, StringComparison.Ordinal);
+            Assert.Contains("Permission is hereby granted, free of charge", html, StringComparison.Ordinal);
+            Assert.Contains("AUTHORS OR COPYRIGHT HOLDERS BE LIABLE", html, StringComparison.Ordinal);
+            using var payload = ReadPackedMetadata(html);
+            Assert.Equal(federation ? 2 : 1, payload.RootElement.GetProperty("instances").GetProperty("count").GetInt32());
         }
         finally
         {
             if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
         }
+    }
+
+    [Fact]
+    public void Cli_HtmlViewerExport_RejectsVerbatimAliasOfInput()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string directory = Directory.CreateTempSubdirectory("nwcio-viewer-alias-").FullName;
+        try
+        {
+            string input = Path.Combine(directory, "input.nwc");
+            NwcDocument.Create(meshes: [ViewerTriangle()]).Save(input);
+            byte[] original = File.ReadAllBytes(input);
+
+            int exitCode = NwcIO.Cli.Program.Main([input, "--html-viewer", @"\\?\" + input]);
+
+            Assert.Equal(1, exitCode);
+            Assert.Equal(original, File.ReadAllBytes(input));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Cli_HtmlViewerExport_LengthUnitDoesNotChangePrimaryJson()
+    {
+        string directory = Directory.CreateTempSubdirectory("nwcio-viewer-units-").FullName;
+        try
+        {
+            string input = Path.Combine(directory, "input.nwc");
+            string control = Path.Combine(directory, "control.json");
+            string output = Path.Combine(directory, "output.json");
+            string viewer = Path.Combine(directory, "viewer.html");
+            NwcDocument.Create(meshes: [ViewerTriangle()], fileInfo: new NwcFileInfo { LoaderPlugin = "Synthetic" }).Save(input);
+            Assert.Equal(NwcLengthUnit.Unknown, NwcDocument.Open(input).LengthUnit);
+
+            Assert.Equal(0, NwcIO.Cli.Program.Main([input, control, "--scene-length-unit", "m"]));
+            Assert.Equal(0, NwcIO.Cli.Program.Main([input, output, "--scene-length-unit", "m", "--html-viewer", viewer]));
+
+            Assert.DoesNotContain("\"lengthUnit\"", File.ReadAllText(control), StringComparison.Ordinal);
+            Assert.DoesNotContain("\"lengthUnit\"", File.ReadAllText(output), StringComparison.Ordinal);
+            using var payload = ReadPackedMetadata(File.ReadAllText(viewer));
+            Assert.Equal(1, payload.RootElement.GetProperty("instances").GetProperty("count").GetInt32());
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    private static NwcMesh ViewerTriangle() => new()
+    {
+        Id = 1,
+        Name = "Triangle",
+        Vertices = [new(0, 0, 0), new(1, 0, 0), new(0, 1, 0)],
+        Indices = [0, 1, 2],
+        BoundingBox = new BoundingBox3d(new(0, 0, 0), new(1, 1, 0)),
+    };
+
+    [Fact]
+    public void PackedHtmlViewer_PreservesPlacementsAboveLegacyVertexBudget()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"nwcio-packed-{Guid.NewGuid():N}.html");
+        var scene = new IOScene.SceneDocument();
+        var vertices = Enumerable.Range(0, 1024).Select(i => new IOScene.Vector3d(i % 32, i / 32, 0)).ToArray();
+        var element = scene.AddMesh("Shared mesh", vertices, [0, 1, 32]);
+        int geometry = scene.Instances[0].GeometryId;
+        for (int i = 1; i < 512; i++)
+        {
+            scene.Instances.Add(new IOScene.SceneInstance { ElementId = element.Id, GeometryId = geometry });
+        }
+
+        try
+        {
+            NwcIO.Cli.PackedHtmlViewer.Save(path, scene, automaticDetail: false);
+            using var payload = ReadPackedMetadata(File.ReadAllText(path));
+            var metadata = payload.RootElement;
+            Assert.Equal(JsonValueKind.Null, metadata.GetProperty("truncated").ValueKind);
+            Assert.Equal(512, metadata.GetProperty("instances").GetProperty("count").GetInt32());
+            Assert.Single(metadata.GetProperty("geometries").EnumerateArray());
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void PackedHtmlViewer_EmbedsAuthoredViewOptics()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"nwcio-view-optics-{Guid.NewGuid():N}.html");
+        var scene = new IOScene.SceneDocument();
+        scene.AddMesh("Triangle", [new(0, 0, 0), new(1, 0, 0), new(0, 1, 0)], [0, 1, 2]);
+        scene.Viewpoints.Add(new IOScene.SceneViewpoint
+        {
+            Name = "Plan",
+            Camera = new IOScene.SceneCamera
+            {
+                Position = new(0, 0, 24),
+                Target = new(0, 0, 0),
+                Up = new(0, 1, 0),
+                Projection = IOScene.SceneProjection.Orthographic,
+                FieldOfView = 2 * Math.Atan(0.5),
+            },
+        });
+
+        try
+        {
+            NwcIO.Cli.PackedHtmlViewer.Save(path, scene, automaticDetail: false);
+            using var optics = ReadPackedMetadata(File.ReadAllText(path), "view-optics");
+            var camera = Assert.Single(optics.RootElement.EnumerateArray());
+            Assert.Equal(24.0, camera.GetProperty("orthographicHeight").GetDouble(), 10);
+            Assert.Equal([0, 1, 0], camera.GetProperty("up").EnumerateArray().Select(v => v.GetInt32()));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void PackedHtmlViewer_WritesReviewStateWithViewAndInitialVisibility()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"nwcio-view-review-{Guid.NewGuid():N}.html");
+        var scene = new IOScene.SceneDocument();
+        scene.AddMesh("Triangle", [new(0, 0, 0), new(1, 0, 0), new(0, 1, 0)], [0, 1, 2]);
+        var id = scene.Elements[0].Id;
+        var view = new IOScene.SceneViewpoint
+        {
+            Name = "Cut",
+            Camera = new IOScene.SceneCamera { Position = new(0, 0, 20), Target = new(0, 0, 0), Up = new(0, 1, 0) },
+        };
+        scene.Viewpoints.Add(view);
+        var saved = new NwcSavedViewpoint
+        {
+            Name = view.Name,
+            Camera = new NwcCamera(),
+            HasSectionState = true,
+            SectionPlanes = [Model.Sectioning.NwcSectionPlane.CreateTop(10)],
+        };
+        var result = new NwcIO.Scene.NwcSceneResult
+        {
+            Document = scene,
+            InitiallyHiddenElementIds = [id],
+            ViewpointReviews = new Dictionary<IOScene.SceneViewpoint, NwcIO.Scene.NwcSceneViewpointReview>
+            {
+                [view] = new(saved, 0.3048, [], new Dictionary<long, RgbaColor> { [id] = new(1, 0, 0, 0.25f) }),
+            },
+        };
+        try
+        {
+            NwcIO.Cli.PackedHtmlViewer.Save(path, scene, automaticDetail: false, result);
+            string html = File.ReadAllText(path);
+            using var optics = ReadPackedMetadata(html, "view-optics");
+            var state = Assert.Single(optics.RootElement.EnumerateArray());
+            var plane = Assert.Single(state.GetProperty("sections").GetProperty("planes").EnumerateArray());
+            Assert.Equal(-3.048, plane.GetProperty("offset").GetDouble(), 8);
+            Assert.True(plane.GetProperty("flipped").GetBoolean());
+            Assert.Empty(state.GetProperty("hiddenIds").EnumerateArray());
+            var appearance = Assert.Single(state.GetProperty("appearance").EnumerateArray());
+            Assert.Equal(id, appearance[0].GetInt64());
+            Assert.Equal(0xff0000, appearance[1].GetInt32());
+            Assert.Equal(0.25, appearance[2].GetDouble());
+            using var initial = ReadPackedMetadata(html, "initial-hidden");
+            Assert.Equal(id, Assert.Single(initial.RootElement.EnumerateArray()).GetInt64());
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    private static JsonDocument ReadPackedMetadata(string html, string block = "meta")
+    {
+        const string alphabet = "!#$%()*+,-./0123456789:;=?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_abcdefghijklmnopqrstuvwxyz{|";
+        var packets = Regex.Matches(html, $"data-nwcio=\"{Regex.Escape(block)}\" data-bytes=\"([0-9]+)\">([^<]+)</script>", RegexOptions.CultureInvariant);
+        Assert.NotEmpty(packets);
+        using var compressed = new MemoryStream();
+        foreach (Match packet in packets)
+        {
+            string text = packet.Groups[2].Value;
+            byte[] bytes = new byte[text.Length / 5 * 4];
+            for (int i = 0; i < text.Length; i += 5)
+            {
+                uint value = 0;
+                for (int j = 0; j < 5; j++) value = value * 85 + (uint)alphabet.IndexOf(text[i + j]);
+                BinaryPrimitives.WriteUInt32BigEndian(bytes.AsSpan(i / 5 * 4, 4), value);
+            }
+            compressed.Write(bytes, 0, int.Parse(packet.Groups[1].Value, CultureInfo.InvariantCulture));
+        }
+        compressed.Position = 0;
+        using var gzip = new GZipStream(compressed, CompressionMode.Decompress);
+        return JsonDocument.Parse(gzip);
     }
 
     [Fact]

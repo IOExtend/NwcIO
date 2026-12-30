@@ -14,6 +14,182 @@ namespace NwcIO.Tests;
 
 public class ViewpointTests
 {
+    [Theory]
+    [InlineData(517, 0)]
+    [InlineData(847, 144)]
+    [InlineData(887, 152)]
+    [InlineData(895, 160)]
+    [InlineData(1919, 168)]
+    public void ReadNativeSavedView_RestoresPlaneAndReviewAttributes(int version, int extensionBytes)
+    {
+        var fixture = new LcGraphWriter().Int(1).Int(0).Str("Cut").Int(0)
+            .Int(0).Int(0).Int(0).Int(0).Int(0).Int(version).Int(1)
+            .Double(10).Double(20).Double(30).Double(0).Double(0).Double(0).Double(1)
+            .Double(1).Double(24).Double(1).Double(100);
+        var section = new byte[extensionBytes + 736];
+        void Int(int index, int value) => BinaryPrimitives.WriteInt32LittleEndian(section.AsSpan(extensionBytes + index), value);
+        void Double(int index, double value) => BinaryPrimitives.WriteDoubleLittleEndian(section.AsSpan(extensionBytes + index), value);
+        Int(104, 6);
+        Int(108, 1);
+        Int(112, 6);
+        Double(136, 15);
+        Double(160, -1);
+        Int(652, 1);
+        foreach (int word in Enumerable.Range(0, section.Length / 4))
+        {
+            fixture.Int(BinaryPrimitives.ReadInt32LittleEndian(section.AsSpan(word * 4)));
+        }
+        fixture.Int(0).Int(2);
+        fixture.Int(100).Int(89).Str("LcOpShadOverridesElement").Int(1).Int(3).Int(1).Int(5);
+        fixture.Int(101).Int(89).Str("LcOpShadFragMaterialElement").Int(1);
+        fixture.Int(102).Int(55).Int(17).Int(103).Int(54);
+        foreach (float component in new float[] { 0, 0, 0, 1, 0.5f, 0, 0, 0, 0, 0, 0, 0, 0, 0.25f })
+        {
+            fixture.Int(BitConverter.SingleToInt32Bits(component));
+        }
+        fixture.Int(1).Int(8).Int(0);
+
+        var view = Assert.Single(ViewpointParser.ParseSavedViewsElement(fixture.ToArray()));
+        Assert.True(view.HasSectionState);
+        var plane = Assert.Single(view.SectionPlanes);
+        Assert.True(plane.ContainsPoint(new Vector3d(10, 20, 14)));
+        Assert.False(plane.ContainsPoint(new Vector3d(10, 20, 16)));
+        Assert.Equal([3], view.HiddenNodeIds);
+        Assert.Equal([5], view.RequiredNodeIds);
+        Assert.Equal(new RgbaColor(1, 0.5f, 0, 0.75f), view.AppearanceOverrides![8]);
+    }
+
+    [Fact]
+    public void DocumentVisibility_UpdatesExplicitNodesAndRejectsUnknownIdsWithoutChangingState()
+    {
+        var root = new NwcNode { Id = 0, Name = "Root", Class = "Model" };
+        var layer = new NwcNode { Id = 1, Name = "Layer", Class = "Layer", Parent = root };
+        root.Children.Add(layer);
+        NativeViewReview.ApplyDocumentVisibility(new LcGraphWriter().Int(1).Int(1).Int(257).Int(0).ToArray(), root);
+        Assert.True(layer.IsHidden);
+        var invalid = new LcGraphWriter().Int(2).Int(1).Int(1).Int(2).Int(257).Int(0).ToArray();
+        Assert.Throws<InvalidDataException>(() => NativeViewReview.ApplyDocumentVisibility(invalid, root));
+        Assert.True(layer.IsHidden);
+    }
+
+    [Fact]
+    public void Open_NamedSavedViews_PreservesDuplicateNamesAndAlignedCameraOptics()
+    {
+        var id = new Guid("d1bfe7cf-185f-44cf-a6e9-c4b7b7fbe829");
+        var views = new LcGraphWriter().Int(2);
+        AppendView(id, projection: 1, lens: 24.0);
+        AppendView(Guid.Empty, projection: 0, lens: Math.PI / 3);
+        byte[] file = SyntheticNwcFile.Build(FormatVectors.H1, null, [], [],
+            extraStreams: [("LcOpSavedViewsElement", views.ToArray())]);
+        var document = NwcDocument.Open(new MemoryStream(file));
+
+        Assert.Collection(document.SavedViewpoints,
+            orthographic =>
+            {
+                Assert.Equal("Обзор", orthographic.Name);
+                Assert.Equal(id, orthographic.Id);
+                Assert.Equal(new Vector3d(10, 20, 30), orthographic.Camera.Position);
+                Assert.Equal(NwcCameraProjection.Orthographic, orthographic.Camera.Projection);
+                double height = 2 * orthographic.Camera.FocalDistance * Math.Tan(orthographic.Camera.FieldOfView * Math.PI / 360);
+                Assert.Equal(24.0, height, 10);
+            },
+            perspective =>
+            {
+                Assert.Equal("Обзор", perspective.Name);
+                Assert.Null(perspective.Id);
+                Assert.Equal(NwcCameraProjection.Perspective, perspective.Camera.Projection);
+                Assert.Equal(60.0, perspective.Camera.FieldOfView, 10);
+                Assert.Equal(1.0, perspective.Camera.NearDistance);
+                Assert.Equal(10.0, perspective.Camera.FarDistance);
+            });
+
+        var withoutViews = NwcDocument.Open(new MemoryStream(file), new NwcReaderOptions { ReadSavedViewpoints = false });
+        Assert.Empty(withoutViews.SavedViewpoints);
+        Assert.DoesNotContain(withoutViews.Diagnostics, d => d.Code == "saved-views-unreadable");
+
+        void AppendView(Guid sourceId, int projection, double lens)
+        {
+            views.Int(0).Str("Обзор").Int(0);
+            byte[] bytes = sourceId.ToByteArray();
+            for (int i = 0; i < bytes.Length; i += sizeof(int))
+            {
+                views.Int(BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(i)));
+            }
+            views.Int(0).Int(517).Int(projection);
+            views.Double(10).Double(20).Double(30).Double(0).Double(0).Double(0).Double(1);
+            views.Double(1.5).Double(lens).Double(1).Double(10);
+        }
+    }
+
+    [Fact]
+    public void Open_NamedSavedViews_UnreadableSectionKeepsCamerasAndNamesAffectedView()
+    {
+        var views = new LcGraphWriter().Int(2);
+        AppendView(views, "First View", new Guid("d1bfe7cf-185f-44cf-a6e9-c4b7b7fbe829"), mode: 0);
+        AppendView(views, "Second View", Guid.Empty, mode: 2, focal: 8);
+        byte[] file = SyntheticNwcFile.Build(FormatVectors.H1, null, [], [],
+            extraStreams: [("LcOpSavedViewsElement", views.ToArray())]);
+        var document = NwcDocument.Open(new MemoryStream(file));
+
+        Assert.Collection(document.SavedViewpoints,
+            first =>
+            {
+                Assert.Equal("First View", first.Name);
+                Assert.True(first.HasSectionState);
+                Assert.Single(first.SectionPlanes);
+                Assert.Null(first.SectionBox);
+            },
+            second =>
+            {
+                Assert.Equal("Second View", second.Name);
+                Assert.Equal(new Vector3d(10, 20, 30), second.Camera.Position);
+                Assert.Equal(8, second.Camera.FocalDistance);
+                Assert.False(second.HasSectionState);
+                Assert.Empty(second.SectionPlanes);
+                Assert.Null(second.SectionBox);
+            });
+
+        var diagnostic = Assert.Single(document.Diagnostics);
+        Assert.Equal(NwcDiagnosticSeverity.Warning, diagnostic.Severity);
+        Assert.Equal("saved-view-section-unreadable", diagnostic.Code);
+        Assert.Contains("Second View", diagnostic.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("First View", diagnostic.Message, StringComparison.Ordinal);
+
+        static void AppendView(LcGraphWriter writer, string name, Guid id, int mode, double focal = 0)
+        {
+            writer.Int(0).Str(name).Int(0);
+            byte[] guidBytes = id.ToByteArray();
+            for (int i = 0; i < guidBytes.Length; i += sizeof(int))
+            {
+                writer.Int(BinaryPrimitives.ReadInt32LittleEndian(guidBytes.AsSpan(i)));
+            }
+            writer.Int(0).Int(focal == 0 ? 517 : 1919).Int(0);
+            writer.Double(10).Double(20).Double(30).Double(0).Double(0).Double(0).Double(1);
+            writer.Double(1.5).Double(Math.PI / 3).Double(1).Double(10);
+            if (focal != 0)
+            {
+                for (int word = 0; word < 168 / sizeof(int); word++) writer.Int(0);
+            }
+
+            var section = new byte[736];
+            void Int(int index, int value) => BinaryPrimitives.WriteInt32LittleEndian(section.AsSpan(index), value);
+            void Double(int index, double value) => BinaryPrimitives.WriteDoubleLittleEndian(section.AsSpan(index), value);
+            Double(0, focal);
+            Int(104, 6);
+            Int(108, 1);
+            Int(112, 6);
+            Double(136, 15);
+            Double(160, -1);
+            Int(648, mode);
+            Int(652, 1);
+            for (int word = 0; word < section.Length / sizeof(int); word++)
+            {
+                writer.Int(BinaryPrimitives.ReadInt32LittleEndian(section.AsSpan(word * sizeof(int))));
+            }
+            writer.Int(0).Int(0);
+        }
+    }
+
     [Fact]
     public void BcfExporter_WriteClashes_ValidatesAgainstBcf21Schemas()
     {

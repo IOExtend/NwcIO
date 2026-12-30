@@ -892,6 +892,48 @@ public sealed class NwcSceneReaderTests
         }
     }
 
+    [Theory]
+    [InlineData(NwcLengthUnit.Meters, false, null, 100.0)]
+    [InlineData(NwcLengthUnit.Meters, true, null, 100.0)]
+    [InlineData(NwcLengthUnit.Meters, true, NwcLengthUnit.Millimeters, 0.1)]
+    [InlineData(NwcLengthUnit.Unknown, false, null, 30.48)]
+    [InlineData(NwcLengthUnit.Unknown, true, null, null)]
+    public void Read_Assembly_ScalesFederationCameraInShellUnits(
+        NwcLengthUnit shellUnit, bool mixedComponents, NwcLengthUnit? overrideUnit, double? expectedZ)
+    {
+        var shell = NwcDocument.Create(
+            fileInfo: new NwcFileInfo { SourcePath = "federation.nwf", LengthUnit = shellUnit },
+            savedViewpoints: [new NwcSavedViewpoint
+            {
+                Name = "Saved federation view",
+                Camera = new NwcCamera { Position = new(0, 0, 100), Rotation = Quaterniond.Identity, FieldOfView = 60 },
+            }]);
+        var feet = Component("feet.nwc", NwcLengthUnit.Feet);
+        var metres = Component("metres.nwc", NwcLengthUnit.Meters);
+        var assembly = NwcAssembly.Create("Federation", mixedComponents ? [shell, feet, metres] : [shell, feet]);
+
+        var result = NwcSceneReader.Read(assembly, new NwcSceneOptions { LengthUnit = overrideUnit });
+
+        Assert.Equal(mixedComponents ? 2 : 1, result.Document.Models.Count);
+        if (expectedZ is double z)
+        {
+            var view = Assert.Single(result.Document.Viewpoints);
+            Assert.Equal("Saved federation view", view.Name);
+            Assert.Equal(z, view.Camera.Position.Z, 10);
+            Assert.Empty(result.ViewpointReviews);
+            Assert.DoesNotContain(result.Diagnostics, d => d.Code == "viewpoints-skipped");
+        }
+        else
+        {
+            Assert.Empty(result.Document.Viewpoints);
+            Assert.Contains(result.Diagnostics, d => d.Code == "viewpoints-skipped");
+        }
+
+        static NwcDocument Component(string path, NwcLengthUnit unit) => NwcDocument.Create(
+            fileInfo: new NwcFileInfo { SourcePath = path, LengthUnit = unit },
+            rootNode: new NwcNode { Id = 0, Name = path, Class = "Model" });
+    }
+
     [Fact]
     public void Read_LinkedPlacement_BecomesItsOwnSceneModel()
     {
@@ -1313,7 +1355,61 @@ public sealed class NwcSceneReaderTests
     }
 
     [Fact]
-    public void Read_SavedViewpointsWithSectionPlanesOrBox_ReportSkippedContent()
+    public void Read_UnknownUnitWithPreserveGeometry_KeepsGeometryViewpointsAndSectionsInSourceScale()
+    {
+        var root = new NwcNode { Id = 0, Name = "M", Class = "Model" };
+        var leaf = new NwcNode { Id = 1, Name = "L", Class = "Leaf", Tag = 22, Parent = root };
+        root.Children.Add(leaf);
+        var mesh = new NwcMesh
+        {
+            Id = 0,
+            Vertices = [new(1, 2, 3), new(4, 5, 6), new(7, 8, 9)],
+            Indices = [0, 1, 2],
+            Node = leaf,
+        };
+        leaf.Meshes.Add(mesh);
+        var viewpoint = new NwcSavedViewpoint
+        {
+            Name = "Source",
+            Camera = new NwcCamera
+            {
+                Position = new NwcIO.Model.Vector3d(10, 20, 30),
+                Rotation = Quaterniond.Identity,
+                NearDistance = 1,
+                FarDistance = 500,
+            },
+            SectionPlanes = [new NwcIO.Model.Sectioning.NwcSectionPlane { Normal = new NwcIO.Model.Vector3d(1, 0, 0), Distance = 40 }],
+            SectionBox = new NwcIO.Model.Sectioning.NwcSectionBox
+            {
+                Bounds = new NwcIO.Model.BoundingBox3d(new NwcIO.Model.Vector3d(0, 0, 0), new NwcIO.Model.Vector3d(2, 3, 4)),
+                IsEnabled = true,
+            },
+        };
+        var document = NwcDocument.Create(
+            fileInfo: new NwcFileInfo { LoaderPlugin = "LcNwcLoaderPlugin:mock" },
+            savedViewpoints: [viewpoint],
+            meshes: [mesh],
+            rootNode: root);
+
+        var result = Valid(NwcSceneReader.Read(document, new NwcSceneOptions { ModelKey = "k", PreserveGeometry = true }));
+
+        Assert.Equal(NwcLengthUnit.Unknown, result.LengthUnit);
+        Assert.Equal(new Vector3d(1, 2, 3), Assert.Single(result.Document.Geometries).Vertices[0]);
+        var converted = Assert.Single(result.Document.Viewpoints);
+        Assert.Equal(new Vector3d(10, 20, 30), converted.Camera.Position);
+        Assert.Equal(1, converted.Camera.NearDistance);
+        Assert.Equal(500, converted.Camera.FarDistance);
+        var review = result.ViewpointReviews[converted];
+        Assert.Equal(1.0, review.MetresPerUnit);
+        Assert.Single(review.Source.SectionPlanes);
+        Assert.NotNull(review.Source.SectionBox);
+        var diagnostic = Assert.Single(result.Diagnostics, d => d.Code == "unit-unknown");
+        Assert.Equal(SceneSeverity.Warning, diagnostic.Severity);
+        Assert.DoesNotContain(result.Diagnostics, d => d.Code == "viewpoints-skipped");
+    }
+
+    [Fact]
+    public void Read_SavedViewpointsWithSectionPlanesOrBox_KeepsReviewState()
     {
         var camera = new NwcCamera { Position = new NwcIO.Model.Vector3d(1, 2, 3), Rotation = Quaterniond.Identity };
         var document = NwcDocument.Create(savedViewpoints:
@@ -1326,7 +1422,10 @@ public sealed class NwcSceneReaderTests
         var result = Valid(NwcSceneReader.Read(document, new NwcSceneOptions { ModelKey = "k", LengthUnit = NwcLengthUnit.Meters }));
 
         Assert.Equal(3, result.Document.Viewpoints.Count);
-        Assert.Contains(result.Diagnostics, d => d.Code == "viewpoint-content-skipped" && d.Message.StartsWith("2 saved viewpoints", StringComparison.Ordinal));
+        Assert.Single(result.ViewpointReviews[result.Document.Viewpoints[0]].Source.SectionPlanes);
+        Assert.NotNull(result.ViewpointReviews[result.Document.Viewpoints[1]].Source.SectionBox);
+        Assert.False(result.ViewpointReviews.ContainsKey(result.Document.Viewpoints[2]));
+        Assert.DoesNotContain(result.Diagnostics, d => d.Code == "viewpoint-content-skipped");
     }
 
     [Fact]
@@ -1357,11 +1456,19 @@ public sealed class NwcSceneReaderTests
     }
 
     [Fact]
-    public void Read_FileWithSavedViews_SkipsThemWithAWarning()
+    public void Read_FileWithUnreadableSavedViews_SkipsThemWithAWarning()
+    {
+        var result = Scene(RevitSample.Build(extraStreams: [("LcOpSavedViewsElement", [1, 0, 0, 0, 0, 0, 0, 0])]));
+        Assert.Empty(result.Document.Viewpoints);
+        AssertSampleDiagnostics(result, (SceneSeverity.Warning, "viewpoints-skipped"));
+    }
+
+    [Fact]
+    public void Read_FileWithEmptySavedViews_DoesNotReportMissingCameras()
     {
         var result = Scene(RevitSample.Build(extraStreams: [("LcOpSavedViewsElement", new byte[8])]));
         Assert.Empty(result.Document.Viewpoints);
-        AssertSampleDiagnostics(result, (SceneSeverity.Warning, "viewpoints-skipped"));
+        AssertSampleDiagnostics(result);
     }
 
     // RevitSample holds two values the adapter leaves out for a reason other than the unit (value types 0 and 5), so every conversion of it

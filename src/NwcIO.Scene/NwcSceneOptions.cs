@@ -13,4 +13,7 @@ public sealed class NwcSceneOptions
 
     /// <summary>The length unit of the document's coordinates and length values; when set, it replaces <see cref="NwcDocument.LengthUnit"/>.</summary>
     public NwcLengthUnit? LengthUnit { get; set; }
+
+    /// <summary>Preserve drawable meshes without a tree node and use source coordinates for geometry whose scale is unknown.</summary>
+    public bool PreserveGeometry { get; set; }
 }
