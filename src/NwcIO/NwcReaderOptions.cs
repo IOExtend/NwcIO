@@ -99,6 +99,11 @@ public sealed class NwcReaderOptions
         {
             throw new ArgumentException("Only one mesh placement callback can be set.");
         }
+
+        if (PlacementScratchDirectory is not null && PlacementScratch is not null)
+        {
+            throw new ArgumentException("Only one of PlacementScratchDirectory and PlacementScratch can be set.");
+        }
     }
 
     /// <summary>Keep vertex normals in streamed placements (default: true).
@@ -134,7 +139,17 @@ public sealed class NwcReaderOptions
     }
 
     /// <summary>
-    /// Approximate budget for decoded records kept for reuse with <see cref="PlacementScratchDirectory"/> (default: 64 MiB).
+    /// An empty, readable, writable and seekable stream that takes the place of the file in <see cref="PlacementScratchDirectory"/>,
+    /// for hosts without a file system (default: null). The caller owns it: the reader neither clears nor disposes it.
+    /// </summary>
+    /// <remarks>
+    /// From the first placement on the reader only reads the stream and sets its position before each read, so a handler may append
+    /// its own data at the end.
+    /// </remarks>
+    public Stream? PlacementScratch { get; set; }
+
+    /// <summary>
+    /// Approximate budget for decoded records kept for reuse with a placement scratch (default: 64 MiB).
     /// The most recent record is kept even when it is larger, so zero keeps one record.
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException">The assigned value is negative.</exception>

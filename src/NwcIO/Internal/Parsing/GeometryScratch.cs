@@ -8,13 +8,14 @@ internal readonly record struct GeometryLink(
 
 /// <summary>
 /// Keeps the bytes of validated geometry records in a temporary file and decodes them again on demand. Only the link facts, the file
-/// positions and the most recently used records stay in memory. The file is deleted on disposal.
+/// positions and the most recently used records stay in memory. The file is deleted on disposal, unless the caller owns it.
 /// </summary>
 internal sealed class GeometryScratch : IDisposable
 {
     private readonly Stream _file;
     private readonly long _cacheBytes;
     private readonly bool _retainNormals;
+    private readonly bool _leaveOpen;
     private readonly int? _formatVersion;
     private readonly Dictionary<int, LinkedListNode<(int Index, GeometryRecord Record)>> _cached = [];
     private readonly LinkedList<(int Index, GeometryRecord Record)> _recent = new();
@@ -28,11 +29,12 @@ internal sealed class GeometryScratch : IDisposable
     private int _normalBits;
     private GeometryLayout _layout;
 
-    /// <param name="file">An empty, unbuffered stream that this object owns.</param>
+    /// <param name="file">An empty stream; one that this object owns must not buffer writes.</param>
     /// <param name="cacheBytes">Budget for decoded records. The current record is kept even when it is larger.</param>
-    public GeometryScratch(Stream file, long cacheBytes, bool retainNormals, int? formatVersion)
+    public GeometryScratch(Stream file, long cacheBytes, bool retainNormals, int? formatVersion, bool leaveOpen = false)
     {
         _file = file;
+        _leaveOpen = leaveOpen;
         _cacheBytes = cacheBytes;
         _retainNormals = retainNormals;
         _formatVersion = formatVersion;
@@ -134,7 +136,10 @@ internal sealed class GeometryScratch : IDisposable
         return record;
     }
 
-    public void Dispose() => _file.Dispose();
+    public void Dispose()
+    {
+        if (!_leaveOpen) _file.Dispose();
+    }
 
     // An upper estimate of the arrays a decoded record holds, plus its objects and cache entry.
     private static long DecodedBytes(GeometryRecord record) =>
