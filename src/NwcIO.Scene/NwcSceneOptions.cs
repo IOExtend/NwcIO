@@ -6,6 +6,23 @@ public sealed class NwcSceneOptions
     internal const int DefaultMaxViewpointReviewEntries = 1 << 27;
 
     private int _maxViewpointReviewEntries = DefaultMaxViewpointReviewEntries;
+    private long _maxTotalDecompressedBytes = NwcReaderOptions.Default.MaxTotalDecompressedBytes;
+
+    /// <summary>
+    /// Positive cap on the decompressed size of all container streams together, read by <see cref="NwcSceneReader.ReadLarge"/>
+    /// (default: 2 GiB, as <see cref="NwcReaderOptions.MaxTotalDecompressedBytes"/>). The property-set streams of a model stay
+    /// inflated until they are delivered, so the cap bounds that memory. A model with more inflated data needs a larger cap.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">The assigned value is zero or negative.</exception>
+    public long MaxTotalDecompressedBytes
+    {
+        get => _maxTotalDecompressedBytes;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value);
+            _maxTotalDecompressedBytes = value;
+        }
+    }
 
     /// <summary>
     /// The key of the scene model (<c>SceneModel.Key</c>), which with each element's <c>SourceId</c> forms the identity that may

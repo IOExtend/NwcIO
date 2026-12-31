@@ -1810,6 +1810,15 @@ public sealed class NwcSceneReaderTests
             NwcSceneReader.ReadLarge(new MemoryStream(RevitSample.Build()), options, new MemoryStream([1]), _ => { }));
     }
 
+    [Fact]
+    public void ReadLarge_RefusesAFileWhoseInflatedStreamsExceedTheConfiguredCap()
+    {
+        var options = new NwcSceneOptions { ModelKey = "k", LengthUnit = NwcLengthUnit.Feet, MaxTotalDecompressedBytes = 1 };
+        Assert.Throws<InvalidDataException>(() =>
+            NwcSceneReader.ReadLarge(new MemoryStream(RevitSample.Build()), options, new MemoryStream(), _ => { }));
+        Assert.Throws<ArgumentOutOfRangeException>("value", () => options.MaxTotalDecompressedBytes = 0);
+    }
+
     // A file in a fresh directory under the temp path; Dispose deletes the directory.
     private sealed class TempDirectoryFile : IDisposable
     {

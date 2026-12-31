@@ -34,7 +34,7 @@ public static partial class NwcSceneReader
     /// <param name="cancellationToken">Cancels the read.</param>
     /// <returns>The scene with a report of the conversion.</returns>
     /// <exception cref="ArgumentException"><see cref="NwcSceneOptions.ModelKey"/> is null or empty, or the scratch stream cannot be used.</exception>
-    /// <exception cref="InvalidDataException">The file is damaged.</exception>
+    /// <exception cref="InvalidDataException">The file is damaged, or its inflated streams exceed <see cref="NwcSceneOptions.MaxTotalDecompressedBytes"/>.</exception>
     public static NwcSceneResult ReadLarge(Stream stream, NwcSceneOptions options, Stream scratch, Action<SceneDocument> onProperties,
         IProgress<NwcProgress>? progress = null, CancellationToken cancellationToken = default)
     {
@@ -58,8 +58,8 @@ public static partial class NwcSceneReader
             KeepStreamCatalog = false,
             // The occurrence reader needs only the tabs; the flat scan would hold every property record before the first placement.
             ReadFlatPropertyRecords = false,
-            // Payloads are inflated one at a time here, so their total does not have to fit in memory.
-            MaxTotalDecompressedBytes = long.MaxValue,
+            // Property-set streams stay inflated until they are delivered, so the cap bounds the memory they can take.
+            MaxTotalDecompressedBytes = options.MaxTotalDecompressedBytes,
             ReadSelectionSets = false,
             ReadTimeLiner = false,
             LengthUnit = options.LengthUnit,
