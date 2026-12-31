@@ -56,6 +56,8 @@ public static partial class NwcSceneReader
         var document = NwcDocument.Open(stream, new NwcReaderOptions
         {
             KeepStreamCatalog = false,
+            // The occurrence reader needs only the tabs; the flat scan would hold every property record before the first placement.
+            ReadFlatPropertyRecords = false,
             // Payloads are inflated one at a time here, so their total does not have to fit in memory.
             MaxTotalDecompressedBytes = long.MaxValue,
             ReadSelectionSets = false,
