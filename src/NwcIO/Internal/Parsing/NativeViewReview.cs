@@ -116,7 +116,31 @@ internal readonly record struct NativeViewReview(
         return appearance;
     }
 
+    private const string MissingNodes = "document visibility references missing nodes";
+
     internal static void ApplyDocumentVisibility(byte[] data, NwcNode root)
+    {
+        var (reader, hidden) = ReadOverrides(data);
+        var pending = new Stack<NwcNode>();
+        var resolved = new List<(NwcNode Node, bool Hidden)>(hidden.Count);
+        pending.Push(root);
+        while (pending.TryPop(out var node) && hidden.Count > 0)
+        {
+            if (hidden.Remove(node.Id, out bool value)) resolved.Add((node, value));
+            foreach (var child in node.Children) pending.Push(child);
+        }
+        if (hidden.Count != 0) throw reader.Fail(MissingNodes);
+        foreach (var (node, value) in resolved) node.IsHidden = value;
+    }
+
+    /// <summary>The overrides by preorder node index, for a tree of <paramref name="nodeCount"/> nodes that is not built.</summary>
+    internal static IReadOnlyDictionary<int, bool> ReadDocumentVisibility(byte[] data, long nodeCount)
+    {
+        var (reader, hidden) = ReadOverrides(data);
+        return hidden.Keys.All(index => index < nodeCount) ? hidden : throw reader.Fail(MissingNodes);
+    }
+
+    private static (LcObjectReader Reader, Dictionary<int, bool> Hidden) ReadOverrides(byte[] data)
     {
         var reader = new LcObjectReader(data, "LcOpShadOverridesElement");
         int count = reader.ReadCount(8);
@@ -130,16 +154,6 @@ internal readonly record struct NativeViewReview(
         }
         if (reader.ReadInt32() != 0) throw reader.Fail("unrecognized document visibility trailer");
         reader.ReadEnd();
-
-        var pending = new Stack<NwcNode>();
-        var resolved = new List<(NwcNode Node, bool Hidden)>(hidden.Count);
-        pending.Push(root);
-        while (pending.TryPop(out var node) && hidden.Count > 0)
-        {
-            if (hidden.Remove(node.Id, out bool value)) resolved.Add((node, value));
-            foreach (var child in node.Children) pending.Push(child);
-        }
-        if (hidden.Count != 0) throw reader.Fail("document visibility references missing nodes");
-        foreach (var (node, value) in resolved) node.IsHidden = value;
+        return (reader, hidden);
     }
 }

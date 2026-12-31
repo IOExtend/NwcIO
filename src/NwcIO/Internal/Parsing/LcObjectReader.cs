@@ -30,11 +30,17 @@ internal sealed class LcObjectReader
     // Replaces _objects when the caller names classes whose bodies can be read again.
     private readonly CompactObjects? _compact;
 
-    /// <param name="rereadableClasses">Classes whose bodies hold no pointers or that no slot can reference. Their objects then keep only a
-    /// position, and a back-reference reads the body again; equal bodies of the other classes are kept once. Null keeps every body.</param>
-    public LcObjectReader(byte[] data, string segment, int position = 0, int firstId = 100, int[]? rereadableClasses = null)
+    // While a finished body is read again: the id its next new object took the first time. 0 otherwise.
+    private int _againNext;
+
+    /// <param name="rereadableClasses">Classes whose objects keep only a position, so a back-reference reads the body again; equal bodies of
+    /// the other classes are kept once. Null keeps every body.</param>
+    /// <param name="keepReferenced">Keeps the body that the first back-reference reads, so any number of them costs one more read, and
+    /// keeps the bodies of the other classes without comparing them.</param>
+    public LcObjectReader(byte[] data, string segment, int position = 0, int firstId = 100, int[]? rereadableClasses = null,
+        bool keepReferenced = false)
     {
-        _compact = rereadableClasses is null ? null : new CompactObjects(data, rereadableClasses);
+        _compact = rereadableClasses is null ? null : new CompactObjects(data, rereadableClasses, keepReferenced);
         _data = data;
         _segment = segment;
         _firstId = firstId;
@@ -46,7 +52,7 @@ internal sealed class LcObjectReader
     public ReadOnlySpan<byte> Remaining => _data.AsSpan(Position);
 
     /// <summary>The id the next new object takes; inside a body, the body's own id is <c>Next - 1</c> until it reads a pointer.</summary>
-    public int Next => _firstId + ObjectCount;
+    public int Next => _againNext != 0 ? _againNext : _firstId + ObjectCount;
 
     private int ObjectCount => _compact?.Count ?? _objects.Count;
 
@@ -321,17 +327,33 @@ internal sealed class LcObjectReader
     }
 
     // One int per object: 0 while its body is unfinished, the position of a body to read again, or ~index of a kept body.
-    private sealed class CompactObjects(byte[] data, int[] rereadableClasses)
+    private sealed class CompactObjects(byte[] data, int[] rereadableClasses, bool keepReferenced)
     {
         private ObjectTable<int> _slots;
         private readonly List<(int ClassId, object Body)> _kept = [];
         private readonly Dictionary<(int, object), int> _keptIndex = [];
 
+        // Entries of _kept whose objects were removed.
+        private readonly Stack<int> _free = [];
+
         public int Count => _slots.Count;
 
         public void Add() => _slots.Add(0);
 
-        public void RemoveFrom(int index) => _slots.RemoveFrom(index);
+        public void RemoveFrom(int index)
+        {
+            // Without sharing, every kept body belongs to one object.
+            for (int i = index; keepReferenced && i < _slots.Count; i++)
+            {
+                if (_slots[i] < 0)
+                {
+                    _kept[~_slots[i]] = default;
+                    _free.Push(~_slots[i]);
+                }
+            }
+
+            _slots.RemoveFrom(index);
+        }
 
         public void Finish<T>(int index, int classId, in T body, int position)
         {
@@ -343,11 +365,49 @@ internal sealed class LcObjectReader
 
             // Only retained bodies need an object. Replayable value types stay unboxed.
             object stored = body!;
+            if (keepReferenced)
+            {
+                Keep(index, classId, stored);
+                return;
+            }
+
             if (!_keptIndex.TryGetValue((classId, stored), out int kept))
             {
                 kept = _kept.Count;
                 _kept.Add((classId, stored));
                 _keptIndex.Add((classId, stored), kept);
+            }
+
+            _slots[index] = ~kept;
+        }
+
+        public void Referenced<T>(int index, int classId, in T body)
+        {
+            if (keepReferenced)
+            {
+                Keep(index, classId, body!);
+            }
+        }
+
+        // Only an object that was referenced has a body to replace.
+        public void Replace(int index, object body)
+        {
+            if (_slots[index] < 0)
+            {
+                _kept[~_slots[index]] = (_kept[~_slots[index]].ClassId, body);
+            }
+        }
+
+        private void Keep(int index, int classId, object body)
+        {
+            if (_free.TryPop(out int kept))
+            {
+                _kept[kept] = (classId, body);
+            }
+            else
+            {
+                kept = _kept.Count;
+                _kept.Add((classId, body));
             }
 
             _slots[index] = ~kept;
@@ -427,10 +487,8 @@ internal sealed class LcObjectReader
                 return true;
             }
 
-            int resume = Position;
-            Position = reference.Position;
-            body = readBody(reference.ClassId);
-            Position = resume;
+            body = ReadAgain(id, reference.Position, readBody);
+            _compact!.Referenced(id - _firstId, reference.ClassId, body);
             return true;
         }
 
@@ -443,6 +501,14 @@ internal sealed class LcObjectReader
         if (!allowedClasses.Contains(newClass))
         {
             throw Fail($"class {newClass}, which this slot does not allow");
+        }
+
+        if (_againNext != 0)
+        {
+            // The first read numbered, added and checked this object.
+            _againNext++;
+            body = readBody(newClass);
+            return true;
         }
 
         if (_depth == MaxNestingDepth)
@@ -465,6 +531,22 @@ internal sealed class LcObjectReader
         Finish(index, newClass, body, bodyPosition);
         return true;
     }
+
+    /// <summary>Reads the finished body at <paramref name="position"/> of the object <paramref name="id"/> again; objects in it keep their ids.</summary>
+    public T ReadAgain<T>(int id, int position, Func<int, T> readBody)
+    {
+        var resume = (Position, _againNext);
+        (Position, _againNext) = (position, id + 1);
+        T body = readBody(BinaryPrimitives.ReadInt32LittleEndian(_data.AsSpan(position - sizeof(int))));
+        (Position, _againNext) = resume;
+        return body;
+    }
+
+    /// <summary>The kept body of a finished object, null when it was never referenced.</summary>
+    public object? FindKept(int id) => Find(id - _firstId).Body;
+
+    /// <summary>Exchanges the body that <see cref="FindKept"/> gives, when there is one.</summary>
+    public void ReplaceKept(int id, object body) => _compact!.Replace(id - _firstId, body);
 
     /// <summary>Zero bytes up to the stream's alignment, then the end of the data.</summary>
     public void ReadEnd(int alignment = 8)

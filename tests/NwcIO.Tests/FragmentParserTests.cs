@@ -163,6 +163,85 @@ public class FragmentParserTests
         reader.ReadEnd();
     }
 
+    // Class 86 holds a new class-52 object, so the second read must accept ids that were already taken. Later references must not
+    // read the body again: a stream can hold very many of them.
+    [Fact]
+    public void ObjectReader_ReadsAReferencedBodyOnceMoreWithTheSameIds()
+    {
+        var w = new LcGraphWriter();
+        int tab = w.New(86);
+        int name = w.New(52);
+        w.Str("N").Ref(name);
+        int last = w.New(52);
+        w.Str("L").Ref(tab).Ref(tab).Ref(name).New(52);
+        w.Str("After");
+        var reader = new LcObjectReader(w.ToArray(), "Test", rereadableClasses: [52, 86], keepReferenced: true);
+        string expected = $"{tab}({name}N,{name}N)";
+        int tabReads = 0, tabPosition = 0;
+
+        Assert.Equal(expected, Read(0));
+        Assert.Equal($"{last}L", Read(0));
+        object again = Read(0);
+        Assert.Equal(expected, again);
+        Assert.Same(again, Read(0));
+        Assert.Equal(2, tabReads);
+        Assert.Equal($"{name}N", Read(0));
+        Assert.Equal($"{last + 1}After", Read(0));
+        int position = reader.Position, next = reader.Next;
+        Assert.Equal(expected, reader.ReadAgain(tab, tabPosition, Read));
+        Assert.Equal((position, next), (reader.Position, reader.Next));
+
+        object Read(int classId)
+        {
+            int id = reader.Next - 1;
+            if (classId == 86)
+            {
+                tabReads++;
+                tabPosition = reader.Position;
+            }
+
+            return classId switch
+            {
+                0 => reader.ReadPointer([52, 86], Read)!,
+                52 => $"{id}{reader.ReadString()}",
+                _ => $"{id}({reader.ReadPointer([52], Read)},{reader.ReadPointer([52], Read)})",
+            };
+        }
+    }
+
+    // The partition lights are read by trial, so an abandoned attempt must not leave its bodies behind.
+    [Fact]
+    public void ObjectReader_RestoreReleasesTheBodiesReadSinceTheCheckpoint()
+    {
+        var w = new LcGraphWriter();
+        int name = w.New(14);
+        w.Int(5);
+        int body = w.New(55);
+        w.Int(6).Ref(name).Ref(body);
+        var reader = new LcObjectReader(w.ToArray(), "Test", rereadableClasses: [14], keepReferenced: true);
+        Assert.Equal("5", Next(reader));
+        var start = reader.Save();
+        var abandoned = Enumerable.Range(0, 100).Select(_ => Attempt()).ToList();
+        GC.Collect();
+        Assert.DoesNotContain(abandoned, b => b.IsAlive);
+
+        // The name was first referenced by an abandoned attempt and is older than the checkpoint, so it stays.
+        object kept = Next(reader)!;
+        Assert.Equal("6", kept);
+        Assert.Equal("5", Next(reader));
+        Assert.Same(kept, Next(reader));
+        reader.ReadEnd();
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        WeakReference Attempt()
+        {
+            var read = new WeakReference(Next(reader));
+            Assert.Equal("5", Next(reader));
+            reader.Restore(start);
+            return read;
+        }
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

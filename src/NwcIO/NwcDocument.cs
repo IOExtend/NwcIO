@@ -55,7 +55,7 @@ public sealed partial class NwcDocument
     /// <summary>Metres in one <see cref="LengthUnit"/> (0.3048 for feet); null when the unit is unknown.</summary>
     public double? MetresPerUnit => LengthUnit.GetMetresPerUnit();
 
-    /// <summary>Flat records parsed from the scene-tree/property streams.</summary>
+    /// <summary>Flat records scanned from the scene-tree/property streams, separate from the DbCache hierarchy's node properties.</summary>
     public IReadOnlyList<NwcPropertyRecord> PropertyRecords { get; }
 
     /// <summary>GUIDs from the GUID table streams, in file order; for model files read through their DbCache directory, the <c>LcOpGuidStore</c> table.</summary>
@@ -193,7 +193,7 @@ public sealed partial class NwcDocument
         ArgumentNullException.ThrowIfNull(stream);
         options ??= NwcReaderOptions.Default;
         cancellationToken.ThrowIfCancellationRequested();
-        options.ValidatePlacementCallbacks();
+        options.ValidateCallbacks();
 
         bool keepStreamCatalog = options.KeepStreamCatalog;
         var verdict = new StrongBox<bool>();
@@ -312,7 +312,7 @@ public sealed partial class NwcDocument
         var diagnostics = new List<NwcDiagnostic>();
         var records = new List<NwcPropertyRecord>();
         cancellationToken.ThrowIfCancellationRequested();
-        if (options.ReadPropertyRecords)
+        if (options.ReadPropertyRecords && (segments is null || options.ReadFlatPropertyRecords))
         {
             foreach (var s in container.Streams.Where(s => s.Kind == NwcStreamKind.SceneTree))
             {
@@ -377,6 +377,11 @@ public sealed partial class NwcDocument
             {
                 guids.AddRange(graph.Guids);
             }
+
+            if (graph.VisibilityError is { } visibilityError)
+            {
+                diagnostics.Add(new NwcDiagnostic(NwcDiagnosticSeverity.Warning, "document-visibility-unreadable", visibilityError));
+            }
         }
         else
         {
@@ -431,7 +436,7 @@ public sealed partial class NwcDocument
         {
             try
             {
-                var visibility = ModelGraphReader.FindNamedStream(container, dbCache, "LcOpShadOverridesElement");
+                var visibility = segments.DocumentVisibility();
                 if (visibility is not null)
                 {
                     NativeViewReview.ApplyDocumentVisibility(await visibility.GetDataAsync().ConfigureAwait(false), rootNode);
@@ -725,7 +730,7 @@ public sealed partial class NwcDocument
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(stream);
         options ??= NwcReaderOptions.Default;
-        options.ValidatePlacementCallbacks();
+        options.ValidateCallbacks();
 
         bool keepStreamCatalog = options.KeepStreamCatalog;
         var verdict = new StrongBox<bool>();

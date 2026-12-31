@@ -9,6 +9,7 @@ namespace NwcIO.Internal.Parsing;
 /// <summary>
 /// The model segments a DbCache directory locates (docs/format-notes.md §2.7); an absent segment is null or empty. PartitionProps
 /// locates and checks the <c>LcOaPartitionProps</c> segment only when called, and returns null when the directory names none.
+/// DocumentVisibility locates the document's <c>LcOpShadOverridesElement</c> the same way.
 /// FormatVersion is the version a section header declares (docs/format-notes.md §1.1), or null.
 /// </summary>
 internal sealed record ModelSegments(
@@ -20,13 +21,15 @@ internal sealed record ModelSegments(
     LcRawStream? GuidStore,
     LcRawStream? SharedNodes,
     Func<ValueTask<IReadOnlyList<byte[]>?>> PartitionProps,
+    Func<LcRawStream?> DocumentVisibility,
     int? FormatVersion = null);
 
 /// <summary>
 /// The strictly read model: the tree root (null without a scene tree), one mesh and transform per fragment, the GUID table (empty when
 /// not read), and the materials of the meshes in order of first use (empty without meshes, the tree or <c>ReadMaterials</c>).
 /// PointCloudReferences counts the fragments left out because their geometry record has class 181; the Id of each other mesh and
-/// transform is still its fragment's index in the file.
+/// transform is still its fragment's index in the file. VisibilityError says why the occurrence visitor got no document visibility
+/// overrides; with a tree the caller applies them.
 /// </summary>
 internal sealed record ModelGraph(
     NwcNode? Root,
@@ -34,7 +37,8 @@ internal sealed record ModelGraph(
     IReadOnlyList<NwcTransform> Transforms,
     IReadOnlyList<Guid> Guids,
     IReadOnlyList<NwcMaterial> Materials,
-    int PointCloudReferences = 0);
+    int PointCloudReferences = 0,
+    string? VisibilityError = null);
 
 /// <summary>
 /// Reads a Navisworks model file through its DbCache directory (docs/format-notes.md §2.7): the hierarchy, geometry and fragments
@@ -125,6 +129,7 @@ internal static class ModelGraphReader
 
         return new ModelSegments(directory, hierarchyStream, fragmentsStream, chunks, toc, guidStoreStream,
             sharedNodesStream, () => PartitionRootStreams(streams, props),
+            () => FindNamedStream(container, directory, "LcOpShadOverridesElement"),
             container.Sections.Select(s => s.InternalVersion).FirstOrDefault(v => v is not null));
     }
 
@@ -182,7 +187,7 @@ internal static class ModelGraphReader
         }
     }
 
-    /// <summary>Check the hierarchy before geometry. When streaming, defer tree expansion until after the placements.</summary>
+    /// <summary>Check the hierarchy before geometry. When streaming placements or nodes, defer tree expansion until after the placements.</summary>
     /// <exception cref="InvalidDataException">A segment breaks its grammar or a fragment breaks a link rule.</exception>
     public static async ValueTask<ModelGraph> ReadAsync(ModelSegments segments, NwcReaderOptions options, string rootName,
         NwcXRefTable? xRefs, NwcLengthUnit unit, CancellationToken cancellationToken)
@@ -200,8 +205,13 @@ internal static class ModelGraphReader
         var emit = canStream ? options.OnMeshPlacement : null;
         var borrow = canStream ? options.OnBorrowedMeshPlacement : null;
         bool streaming = emit is not null || borrow is not null;
+        var visit = options.BuildSceneTree && segments.Hierarchy is not null ? options.OnNodeOccurrence : null;
+        bool cannotStoreMeshes = visit is not null && options.ReadMeshes && !streaming;
+
+        bool deferTree = streaming || visit is not null;
         IReadOnlyList<NwcNode>? preorder = null;
-        if (options.BuildSceneTree && !streaming)
+        string? visibilityError = null;
+        if (options.BuildSceneTree && !deferTree)
         {
             preorder = segments.Hierarchy is null
                 ? [new NwcNode { Id = 0, Name = rootName, Class = "Model", Tag = 0 }]
@@ -217,17 +227,53 @@ internal static class ModelGraphReader
             await ReadPlacements().ConfigureAwait(false);
         }
 
-        if (streaming)
+        if (deferTree)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            preorder = await ReadTree().ConfigureAwait(false);
+            preorder = visit is null ? await ReadTree().ConfigureAwait(false) : await VisitTree().ConfigureAwait(false);
         }
 
-        return new ModelGraph(preorder?[0], meshes, transforms, guids, materials, pointCloudReferences);
+        return new ModelGraph(preorder?[0], meshes, transforms, guids, materials, pointCloudReferences, visibilityError);
 
         ValueTask<IReadOnlyList<NwcNode>> ReadTree() => ReadHierarchy(segments.Hierarchy!, segments.PartitionProps,
             (data, props) => HierarchyParser.Read(data, rootName, options.ReadPropertyRecords, guids, props,
                 options.MaxExpandedPropertyReferences, sharedNodes));
+
+        // The visitor builds no tree to apply the document's visibility overrides to afterwards, so it delivers them.
+        async ValueTask<IReadOnlyList<NwcNode>?> VisitTree()
+        {
+            byte[]? visibility = null;
+            try
+            {
+                var stream = segments.DocumentVisibility();
+                visibility = stream is null ? null : await stream.GetDataAsync().ConfigureAwait(false);
+            }
+            catch (InvalidDataException ex)
+            {
+                visibilityError = ex.Message;
+            }
+
+            return await ReadHierarchy<IReadOnlyList<NwcNode>?>(segments.Hierarchy!, segments.PartitionProps,
+                (data, props) =>
+                {
+                    HierarchyParser.Visit(data, rootName, options.ReadPropertyRecords, guids, props,
+                        options.MaxExpandedPropertyReferences, sharedNodes, visit!, cancellationToken, Visibility);
+                    return null;
+                }).ConfigureAwait(false);
+
+            IReadOnlyDictionary<int, bool>? Visibility(long nodeCount)
+            {
+                try
+                {
+                    return visibility is null ? null : NativeViewReview.ReadDocumentVisibility(visibility, nodeCount);
+                }
+                catch (InvalidDataException ex)
+                {
+                    visibilityError = ex.Message;
+                    return null;
+                }
+            }
+        }
 
         // A separate frame, so data that was inflated only for this call (KeepStreamCatalog = false) is released before the geometry is read.
         async ValueTask<bool> CheckFragments() => FragmentParser.Check(await segments.Fragments!.GetDataAsync().ConfigureAwait(false),
@@ -236,7 +282,7 @@ internal static class ModelGraphReader
         // Keep the decoded records and fragments in a separate frame, released before the full tree is built.
         async ValueTask ReadPlacements()
         {
-            var leafMaterials = !streaming ? null : await ReadHierarchy(segments.Hierarchy!, segments.PartitionProps,
+            var leafMaterials = !deferTree ? null : await ReadHierarchy(segments.Hierarchy!, segments.PartitionProps,
                 (data, props) => HierarchyParser.ReadLeafMaterials(data, guids.Length, props,
                     options.MaxExpandedPropertyReferences, sharedNodes, cancellationToken)).ConfigureAwait(false);
             if (segments.Toc is null)
@@ -247,10 +293,16 @@ internal static class ModelGraphReader
             // Streaming keeps no fragment table: this pass checks the stream before the vertices are decoded, and the link checks and the
             // delivery each read it again. With a hierarchy the layout cannot be compact.
             bool legacyTrailers = streaming && await CheckFragments().ConfigureAwait(false);
-            using var scratch = streaming && options.PlacementScratchDirectory is { } directory
-                ? new GeometryScratch(GeometryScratch.CreateFile(directory), options.PlacementCacheBytes, options.RetainPlacementNormals,
-                    segments.FormatVersion)
-                : null;
+            if (streaming && options.PlacementScratchDirectory is null && options.PlacementScratch is { } callerScratch)
+            {
+                ValidateCallerScratch(callerScratch);
+            }
+
+            var storage = !streaming ? null
+                : options.PlacementScratchDirectory is { } directory ? GeometryScratch.CreateFile(directory) : options.PlacementScratch;
+            using var scratch = storage is null ? null
+                : new GeometryScratch(storage, options.PlacementCacheBytes, options.RetainPlacementNormals, segments.FormatVersion,
+                    leaveOpen: storage == options.PlacementScratch);
             // Some geometry-only caches have a packed TOC, four-byte-aligned records and literal triangle indices.
             var (records, compact) = await GeometrySegmentReader.ReadAsync(segments.GeometryChunks, segments.Toc, cancellationToken,
                 allowCompact: segments.Hierarchy is null && segments.Fragments is not null, segments.FormatVersion,
@@ -279,6 +331,10 @@ internal static class ModelGraphReader
                     pointCloudReferences++;
                     continue;
                 }
+
+                // Only a validated fragment that produces a mesh requires the tree the visitor leaves unbuilt.
+                if (cannotStoreMeshes)
+                    throw new ArgumentException("OnNodeOccurrence builds no tree for stored meshes to refer to: set a mesh placement callback or ReadMeshes = false.");
 
                 var record = scratch is null ? records[fragment.Record - 1] : scratch.Read(fragment.Record - 1);
 
@@ -352,6 +408,16 @@ internal static class ModelGraphReader
                     }
                 }
             }
+        }
+    }
+
+    // The reader writes the caller's stream from its start, so a populated one would lose its data: it must be empty.
+    private static void ValidateCallerScratch(Stream scratch)
+    {
+        if (!scratch.CanRead || !scratch.CanWrite || !scratch.CanSeek || scratch.Length != 0)
+        {
+            throw new ArgumentException("NwcReaderOptions.PlacementScratch must be an empty, readable, writable and seekable stream.",
+                nameof(scratch));
         }
     }
 

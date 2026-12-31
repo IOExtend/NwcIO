@@ -9,8 +9,15 @@ public sealed class NwcReaderOptions
 
     public static NwcReaderOptions Default { get; } = new();
 
-    /// <summary>Parse the scene-tree/property streams (default: true).</summary>
+    /// <summary>Read properties into node property tabs and scan flat records (default: true). See also <see cref="ReadFlatPropertyRecords"/>.</summary>
     public bool ReadPropertyRecords { get; set; } = true;
+
+    /// <summary>
+    /// Scan flat <see cref="NwcDocument.PropertyRecords"/> on DbCache reads (default: true). Set to false to skip the scan
+    /// without affecting node properties or hyperlinks, including those delivered by <see cref="OnNodeOccurrence"/>.
+    /// On files read without a DbCache directory, <see cref="ReadPropertyRecords"/> still controls the scan used to build the tree.
+    /// </summary>
+    public bool ReadFlatPropertyRecords { get; set; } = true;
 
     /// <summary>
     /// Parse GUID tables into <see cref="NwcDocument.Guids"/> (default: true); on files read without a DbCache directory the scene
@@ -56,6 +63,24 @@ public sealed class NwcReaderOptions
     public Model.NwcMeshPlacementHandler? OnBorrowedMeshPlacement { get; set; }
 
     /// <summary>
+    /// Receive each node of the expanded scene tree synchronously in preorder, the synthetic root (ID 0) first, instead of building
+    /// <see cref="NwcDocument.RootNode"/>, which is then null. IDs equal <see cref="Model.NwcNode.Id"/> of an ordinary read and the
+    /// leaf IDs of the placement callbacks, which run first. Applies to DbCache models with a hierarchy when
+    /// <see cref="BuildSceneTree"/> is enabled. Otherwise the reader keeps its ordinary behaviour without calling this.
+    /// </summary>
+    /// <remarks>
+    /// If the model would retain any meshes, set a placement callback too or turn <see cref="ReadMeshes"/> off; opening throws
+    /// <see cref="ArgumentException"/> otherwise. The reader validates the hierarchy and checks the expansion limits before the
+    /// first call. Stored nodes, shared tabs and properties of repeated subtrees stay in memory until the last call.
+    /// Set <see cref="ReadFlatPropertyRecords"/> to false to skip the separate flat scan into <see cref="NwcDocument.PropertyRecords"/>.
+    /// <see cref="Model.NwcNode.IsLinkRoot"/> is not available, because a later occurrence can set it on an earlier one.
+    /// Open one document at a time and do not pass this handler to assembly loaders: IDs are local to each document.
+    /// Treat the borrowed data as read-only and copy what you need to keep. Callback exceptions abort the open; discard partial
+    /// results if opening fails or is cancelled.
+    /// </remarks>
+    public Model.NwcNodeOccurrenceHandler? OnNodeOccurrence { get; set; }
+
+    /// <summary>
     /// Called with the source path recorded in the file header before any geometry is decoded; returning false stops
     /// the open with <see cref="Internal.NwcSourceRejectedException"/>. Used by the NWF loader to check a cache found by name.
     /// </summary>
@@ -68,11 +93,16 @@ public sealed class NwcReaderOptions
         return copy;
     }
 
-    internal void ValidatePlacementCallbacks()
+    internal void ValidateCallbacks()
     {
         if (OnMeshPlacement is not null && OnBorrowedMeshPlacement is not null)
         {
             throw new ArgumentException("Only one mesh placement callback can be set.");
+        }
+
+        if (PlacementScratchDirectory is not null && PlacementScratch is not null)
+        {
+            throw new ArgumentException("Only one of PlacementScratchDirectory and PlacementScratch can be set.");
         }
     }
 
@@ -109,7 +139,17 @@ public sealed class NwcReaderOptions
     }
 
     /// <summary>
-    /// Approximate budget for decoded records kept for reuse with <see cref="PlacementScratchDirectory"/> (default: 64 MiB).
+    /// An empty, readable, writable and seekable stream that takes the place of the file in <see cref="PlacementScratchDirectory"/>,
+    /// for hosts without a file system (default: null). The caller owns it: the reader neither clears nor disposes it.
+    /// </summary>
+    /// <remarks>
+    /// From the first placement on the reader only reads the stream and sets its position before each read, so a handler may append
+    /// its own data at the end.
+    /// </remarks>
+    public Stream? PlacementScratch { get; set; }
+
+    /// <summary>
+    /// Approximate budget for decoded records kept for reuse with a placement scratch (default: 64 MiB).
     /// The most recent record is kept even when it is larger, so zero keeps one record.
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException">The assigned value is negative.</exception>

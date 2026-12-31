@@ -14,6 +14,7 @@ The supported surface is the `NwcIO` and `NwcIO.Model.*` namespaces listed here 
 | `NwcProgress` | Progress payload for the cancellation-aware reader overloads and the `.nwc` and JSON export overloads (`export-nwc`, `export-json`): a phase name, completed units, and total units (0 when unknown). |
 | `NwcDocumentBuilder` | Fluent builder API for creating Navisworks documents and geometry programmatically from code. |
 | `NwcWriter` | Direct `#LcUStream-V1.1` binary container serializer and continuous zlib chunk writer. Throws `ArgumentException` before writing for input it cannot store faithfully: an unrecognised header, scaled transforms, line or point meshes, triangle indices outside the vertex buffer, out-of-range vertex counts or coordinates, records or nodes without a name/class, and viewpoint names the reader would rename. Mesh ids, names and triangle indices are stored; normals and materials are not. `Materials`, `XRefs`, `DbCache`, `AppearanceProfiler`, `ClashTests` and `GridSystem` are not written; the output is read back by NwcIO but has not been verified in Autodesk Navisworks. `WriteNative` writes an interoperable cache with independently owned triangles, line segments or unindexed point sets. Line and point meshes may include one colour per vertex. A mesh must use a single topology. |
+| `NwcNodeOccurrence` | Read-only view of one scene-tree node passed to `NwcReaderOptions.OnNodeOccurrence`; see [Streaming the scene tree](#streaming-the-scene-tree). |
 | `NwcReaderOptions` | Per-open options: which streams to read (property records, GUIDs, transforms, meshes, viewpoints, selection sets, TimeLiner), whether to read materials (`ReadMaterials`: decoded from the file on the strict path, named in property records elsewhere, with a neutral inferred colour unless a `revit_Color` record gives one), whether to build the scene tree (`BuildSceneTree`), catalog retention, and `Strict` (throw `InvalidDataException` when an error-level diagnostic is recorded). |
 | `NwcAssembly` | Federated multi-model assembly: `Create`, `LoadFromDirectory` (several patterns, recursion), `OpenManifest` (`.nwf.xml`), `OpenNwf` (with `UnresolvedXRefs`/`SkippedXRefs` reporting, and `CacheExplainedXRefs` for the skipped references whose cache warning says why; a link to a native file (extensions `.rvt`, `.rfa`, `.rte`, `.dwg`, `.dxf`, `.dwf`, `.dwfx`, `.dgn`, `.prp`, `.prw`, `.ifc`, `.skp`, `.3ds`, `.prj`, `.fbx`, `.rvm`, `.stp`, `.step`, `.igs`, `.iges`, `.ipt`, `.iam`, `.ipj`, `.jt`, `.sat`, `.sab`, `.prt`, `.asm`, `.sldprt`, `.sldasm`, `.catpart`, `.catproduct`, `.cgr`, `.model`, `.session`, `.exp`, `.3dm`, `.stl`, `.wrl`, `.wrz`, `.x_t`, `.x_b`, `.xpr`, `.xas`, `.neu`, `.g`, `.dri`, `.man`, `.zfc`, `.zfs`, `.vue`, `.obj`) is read through the Navisworks cache with the same name and the `.nwc` extension, in the native file's folder when that file exists, unless the cache records another source), `OpenNwl`/`OpenNwlAsync` (`.nwl` lists: one model per line, relative to the list or absolute, `%NAME%` variables expanded only to look an entry up, so reports name it as written, the same cache lookup; `.nwf` and `.nwl` lines are skipped), combined meshes/materials/bounds, per-assembly exports and clash runs. |
 | `NwcDiagnostic` / `NwcDiagnosticSeverity` | Reader warning for skipped or substituted data (`Severity`, stable `Code`, `Message`, optional `StreamIndex` and `ByteOffset`), listed in `NwcDocument.Diagnostics` and `NwcAssembly.Diagnostics`. Codes: `meshes-skipped` (geometry records dropped because their vertex count is out of range or they are truncated or malformed; not raised on the strict DbCache path), `property-scan-failed` (the first malformed string met by the lenient property scan, with its stream index and byte offset; not raised on the strict DbCache path), `pointcloud-reference-skipped` (fragments left out of the meshes and transforms because their geometry record has class 181, reported as a point-cloud voxel reference; the record is not read and the message gives how many fragments; raised on the strict DbCache path only), `timeliner-unreadable` (an error: XML parsing failed for an unverified TimeLiner candidate stream, so no schedule was read from it; a split geometry chunk can be taken for such a stream), `selection-sets-unreadable` (an error: a selection-set stream holds folders nested deeper than 256 levels, so none of its sets were read; a warning for a stream that the catalog puts inside a geometry record), `ContainerTrailingGap` (bytes after the last container stream, including a truncated zlib stream), `NwfUnresolvedXref`, `NwfSkippedXref` and `NwfCacheOlderThanSource` (a native file's `.nwc` cache was read although the native file is newer; Navisworks would convert it again), `NwfCacheSourceMismatch` (a cache with the link's name records a source file with another name and was skipped; checked from the header, before its geometry is read), `NwfCacheMissing` (a native file has no `.nwc` cache beside it, so the link was skipped; the message gives the cache path), `NwfCacheUnreadable` (a file with the link's name could not be read as a cache, for example an empty or cut-off `.nwc` or a locked one, and was passed over; the message gives its path and the reason) (from `NwcAssembly.OpenNwf` and `OpenNwl`). They are included in JSON export (`diagnostics`) and printed by `nwcio --report`. |
@@ -182,6 +183,63 @@ an `IOException`, and a directory without write access an `UnauthorizedAccessExc
 The file is created before the geometry is read, so such an error can come before an error in the geometry.
 A later read failure is thrown as an `IOException` between callbacks.
 The file is accessed synchronously, also by `OpenAsync`. The directory is ignored when the handler is not called.
+
+A host without a file system, such as a browser, sets `PlacementScratch` to an empty, readable, writable and seekable stream
+instead of the directory. The caller owns the stream, so the reader neither clears nor disposes it. From the first placement on,
+the reader only reads it and sets its position before each read, so a handler may append its own data at the end.
+
+### Streaming the scene tree
+
+Set `NwcReaderOptions.OnNodeOccurrence` to receive the nodes and their properties without keeping an `NwcNode` and
+its property lists for every occurrence:
+
+```csharp
+var names = new Dictionary<int, string>();
+var marks = new Dictionary<int, string?>();
+var doc = NwcDocument.Open("model.nwd", new NwcReaderOptions
+{
+    KeepStreamCatalog = false,
+    ReadFlatPropertyRecords = false,
+    OnMeshPlacement = (leafId, mesh, unit) => { /* store the geometry by leafId */ },
+    OnNodeOccurrence = node =>
+    {
+        names[node.Id] = node.Name;
+        foreach (var tab in node.PropertyTabs)
+        foreach (var property in tab.Properties)
+            if (property.InternalName == "mark") marks[node.Id] = property.Value;
+    },
+});
+```
+
+`Open` and `OpenAsync` call the handler synchronously on DbCache models with a hierarchy when `BuildSceneTree` is
+enabled, after all placement callbacks. `doc.RootNode` is then null. On other files the handler is not called
+and `RootNode` is built as usual, so check it after opening.
+
+The handler receives every node an ordinary read creates, in preorder, starting with the synthetic root (`Id` 0, no
+`ParentId`). `Id` equals `NwcNode.Id` and the leaf ID of the placement callbacks; a repeated subtree is delivered
+again with new ids. `ParentId` and `ElementId` refer to this node or an earlier one. `ReadPropertyRecords = false`
+leaves `PropertyTabs` and `Hyperlinks` empty. `IsLinkRoot` is not available, because a later linked placement can set
+it on a node that was already delivered; `IsLinkPlacement` is.
+
+Stored meshes refer to tree nodes. If the model would retain any meshes, set `OnMeshPlacement` or
+`OnBorrowedMeshPlacement` too, or `ReadMeshes = false`; otherwise opening throws an `ArgumentException`.
+Operations that need the tree, including the scene-tree JSON,
+saving and the `NwcIO.Scene` conversion, require an ordinary open.
+
+The reader validates the hierarchy and the expansion limits before the first call, and the fragment links too when
+`ReadMeshes` or `ReadTransforms` is enabled. This check does not keep the properties: they are read again just before
+the call that delivers them. The inflated hierarchy and property streams and the stored nodes stay in memory until the
+last call, and so do shared tabs and the properties of repeated subtrees, each of which is delivered as one instance.
+Other callback properties can be collected after the callback returns if you don't keep them.
+
+By default the reader also scans the property streams separately and retains the flat results in `doc.PropertyRecords`.
+Set `ReadFlatPropertyRecords = false` to skip that scan and leave `doc.PropertyRecords` empty on DbCache reads while
+still receiving `PropertyTabs` and `Hyperlinks` in the callback. This option does not affect non-DbCache reads, which
+use the flat records to build their tree. `ReadPropertyRecords = false` turns off both kinds of property output.
+
+Treat the data as read-only and copy what you need to keep. Cancellation is checked before each node. A callback
+exception aborts the open and propagates to the caller. Discard partial results if opening fails or is cancelled.
+Open each model separately, as for placements: ids are local to one document and the handler does not identify the file.
 
 ## Coordination & Clash Detection (`NwcIO.Model.Clash`)
 
