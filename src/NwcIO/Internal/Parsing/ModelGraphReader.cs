@@ -293,6 +293,11 @@ internal static class ModelGraphReader
             // Streaming keeps no fragment table: this pass checks the stream before the vertices are decoded, and the link checks and the
             // delivery each read it again. With a hierarchy the layout cannot be compact.
             bool legacyTrailers = streaming && await CheckFragments().ConfigureAwait(false);
+            if (streaming && options.PlacementScratchDirectory is null && options.PlacementScratch is { } callerScratch)
+            {
+                ValidateCallerScratch(callerScratch);
+            }
+
             var storage = !streaming ? null
                 : options.PlacementScratchDirectory is { } directory ? GeometryScratch.CreateFile(directory) : options.PlacementScratch;
             using var scratch = storage is null ? null
@@ -403,6 +408,16 @@ internal static class ModelGraphReader
                     }
                 }
             }
+        }
+    }
+
+    // The reader writes the caller's stream from its start, so a populated one would lose its data: it must be empty.
+    private static void ValidateCallerScratch(Stream scratch)
+    {
+        if (!scratch.CanRead || !scratch.CanWrite || !scratch.CanSeek || scratch.Length != 0)
+        {
+            throw new ArgumentException("NwcReaderOptions.PlacementScratch must be an empty, readable, writable and seekable stream.",
+                nameof(scratch));
         }
     }
 

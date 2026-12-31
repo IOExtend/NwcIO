@@ -1811,6 +1811,17 @@ public sealed class NwcSceneReaderTests
     }
 
     [Fact]
+    public void Open_RefusesAPopulatedPlacementScratchAndLeavesItUntouched()
+    {
+        byte[] marker = [.. Enumerable.Range(0, 1000).Select(i => (byte)(i * 7 + 1))];
+        using var scratch = new MemoryStream(marker);
+        var options = new NwcReaderOptions { PlacementScratch = scratch, OnMeshPlacement = (_, _, _) => { } };
+
+        Assert.Throws<ArgumentException>("scratch", () => NwcDocument.Open(new MemoryStream(RevitSample.Build()), options));
+        Assert.Equal(marker, scratch.ToArray());
+    }
+
+    [Fact]
     public void ReadLarge_RefusesAFileWhoseInflatedStreamsExceedTheConfiguredCap()
     {
         var options = new NwcSceneOptions { ModelKey = "k", LengthUnit = NwcLengthUnit.Feet, MaxTotalDecompressedBytes = 1 };
