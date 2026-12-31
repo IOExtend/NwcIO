@@ -1,4 +1,5 @@
 using System.Reflection;
+using NwcIO.Internal;
 using NwcIO.Internal.Parsing;
 using NwcIO.Model;
 using Xunit;
@@ -1541,6 +1542,96 @@ public class HierarchyParserTests
         AssertKeepsNoDecodedTab(stored);
     }
 
+    [Fact]
+    public void Visit_SharedTabWithoutProperties_IsDecodedOnceAndKeptAsItsIdentities()
+    {
+        // One leaf holds a tab with an IFC GlobalId and a 1,000,000-character note and refers to it 31 more times; a second
+        // leaf refers to it once. Every decoding of the tab allocates the 2,000,000 bytes of the note.
+        var guids = new[] { Guid.NewGuid(), Guid.NewGuid() };
+        int tab = 0;
+        var w = Begin();
+        Group(w, 2);
+        ElementLeaf(w, 1, 32, l =>
+        {
+            tab = l.Next;
+            TabWithNotes(l, IfcOf(0), new string('n', 1_000_000));
+            for (int i = 1; i < 32; i++)
+            {
+                l.Ref(tab);
+            }
+        });
+        ElementLeaf(w, 2, 1, l => l.Ref(tab));
+        byte[] data = End(w);
+
+        var ifc = new List<string?>();
+        var stored = new List<HierarchyParser.Node>();
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        HierarchyParser.Visit(data, "Model", includeProperties: false, guids, () => null, int.MaxValue, null,
+            occurrence =>
+            {
+                ifc.Add(occurrence.IfcGlobalId);
+                stored.Add(occurrence.Stored);
+            }, default);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal([null, null, IfcOf(0), IfcOf(0)], ifc);
+        Assert.InRange(allocated, 0, 3 << 20);
+        AssertKeepsNoDecodedTab(stored);
+        var last = stored[^1].StoredTabs![0];
+        Assert.Equal(IfcOf(0), Assert.Single(last.Owner.ReadIdentityTab(last)!.Properties).Value);
+    }
+
+    // Leaves share tabs in different slot orders: the first IFC parameter wins, and source ids that differ give none.
+    [Fact]
+    public void Visit_SharedIdentityTabsWithoutProperties_GiveTheIdentitiesOfAnOrdinaryRead()
+    {
+        const string parameter = "LcRevitData_Element", parameterKey = "lcldrevit_parameter_-1019000";
+        const string source = "lcatfconsumer_Element_tab", sourceKey = "lcatfconsumer_parameter_GlobalId";
+        var guids = Enumerable.Range(0, 5).Select(_ => Guid.NewGuid()).ToArray();
+        int plain = 0, first = 0, second = 0, sourceFirst = 0;
+        var w = Begin();
+        Group(w, 5);
+        ElementLeaf(w, 1, 4, l =>
+        {
+            plain = OneRecordTab(l, "LcOther", "lcOther", IfcOf(9));
+            first = OneRecordTab(l, parameter, parameterKey, IfcOf(1));
+            second = OneRecordTab(l, parameter, parameterKey, IfcOf(2));
+            sourceFirst = OneRecordTab(l, source, sourceKey, IfcOf(3));
+        });
+        ElementLeaf(w, 2, 4, l => l.Ref(second).Ref(first).Ref(sourceFirst).Ref(sourceFirst));
+        ElementLeaf(w, 3, 2, l =>
+        {
+            OneRecordTab(l, parameter, parameterKey, "not an IFC GlobalId");
+            l.Ref(first);
+        });
+        ElementLeaf(w, 4, 3, l =>
+        {
+            l.Ref(sourceFirst).Ref(plain);
+            OneRecordTab(l, source, sourceKey, IfcOf(4));
+        });
+        ElementLeaf(w, 5, 2, l => l.Ref(plain).Ref(second));
+        byte[] data = End(w);
+
+        var expected = new (string?, string?)[]
+        {
+            (IfcOf(1), IfcOf(3)), (IfcOf(2), IfcOf(3)), (IfcGuid.ToIfcGuid(guids[2]), null), (IfcGuid.ToIfcGuid(guids[3]), null),
+            (IfcOf(2), null),
+        };
+        var visited = new List<(string?, string?)>();
+        HierarchyParser.Visit(data, "Model", includeProperties: false, guids, () => null, int.MaxValue, null,
+            occurrence =>
+            {
+                if (occurrence.IsElement)
+                {
+                    visited.Add((occurrence.IfcGlobalId, occurrence.SourceIfcGlobalId));
+                }
+            }, default);
+
+        Assert.Equal(expected, visited);
+        Assert.Equal(expected, HierarchyParser.Read(data, "Model", guids: guids).Where(n => n.IsElement)
+            .Select(n => (n.IfcGlobalId, n.SourceIfcGlobalId)));
+    }
+
     private static string IfcOf(int index) => $"1aBcDeFgHiJkLmNoPqRs{index:00}";
 
     // With properties off, neither a node nor the object table of its reader may hold a decoded tab after the visit.
@@ -1577,6 +1668,17 @@ public class HierarchyParserTests
         w.Int(4).Str(ifc);
         Username(w, "N", "lcNotes");
         w.Int(4).Str(notes);
+    }
+
+    private static int OneRecordTab(LcGraphWriter w, string tab, string key, string value)
+    {
+        int id = w.New(86);
+        w.Str("T");
+        Username(w, "T", tab);
+        w.Int(0).Int(1);
+        Username(w, "P", key);
+        w.Int(4).Str(value);
+        return id;
     }
 
     [Fact]

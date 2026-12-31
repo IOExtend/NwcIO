@@ -439,7 +439,7 @@ internal static class HierarchyParser
         {
             foreach (var record in tab.Properties)
             {
-                if (record.TabInternalName == "LcRevitData_Element" && record.InternalName == "lcldrevit_parameter_-1019000" && record.ValueType == 4)
+                if (IsIfcParameter(record))
                 {
                     return IsIfcGlobalId(record.Value) ? record.Value : null;
                 }
@@ -449,6 +449,9 @@ internal static class HierarchyParser
         return null;
     }
 
+    private static bool IsIfcParameter(NwcPropertyRecord record) =>
+        record.TabInternalName == "LcRevitData_Element" && record.InternalName == "lcldrevit_parameter_-1019000" && record.ValueType == 4;
+
     private static bool IsIfcGlobalId(string? text) =>
         text is { Length: 22 } && text[0] is >= '0' and <= '3' && text.All(c => c is (>= '0' and <= '9') or (>= 'A' and <= 'Z') or (>= 'a' and <= 'z') or '_' or '$');
 
@@ -457,16 +460,14 @@ internal static class HierarchyParser
         string? id = null;
         foreach (var tab in tabs)
         {
-            // Type and property-set tabs also use the GlobalId key for their own IFC objects.
-            if (tab.InternalName != "lcatfconsumer_Element_tab")
+            if (!IsSourceIfcTab(tab))
             {
                 continue;
             }
 
             foreach (var record in tab.Properties)
             {
-                if (record.InternalName is not ("lcatfconsumer_parameter_GlobalId" or "lcatfconsumer_parameter_IfcGUID") ||
-                    record.ValueType is not (4 or 9) || !IsIfcGlobalId(record.Value))
+                if (!IsSourceIfcRecord(record))
                 {
                     continue;
                 }
@@ -481,6 +482,22 @@ internal static class HierarchyParser
         }
 
         return id;
+    }
+
+    // Type and property-set tabs also use the GlobalId key for their own IFC objects.
+    private static bool IsSourceIfcTab(NwcPropertyTab tab) => tab.InternalName == "lcatfconsumer_Element_tab";
+
+    private static bool IsSourceIfcRecord(NwcPropertyRecord record) =>
+        record.InternalName is "lcatfconsumer_parameter_GlobalId" or "lcatfconsumer_parameter_IfcGUID" &&
+        record.ValueType is 4 or 9 && IsIfcGlobalId(record.Value);
+
+    // The records of a tab that IfcParameter and FindSourceIfcGlobalId use, in order; null without any. Both give the same
+    // answer for these parts in slot order as for the whole tabs.
+    private static NwcPropertyTab? IdentityPart(NwcPropertyTab tab)
+    {
+        bool source = IsSourceIfcTab(tab);
+        NwcPropertyRecord[] records = [.. tab.Properties.Where(r => IsIfcParameter(r) || (source && IsSourceIfcRecord(r)))];
+        return records.Length == 0 ? null : new NwcPropertyTab { Name = tab.Name, InternalName = tab.InternalName, Properties = records };
     }
 
     internal static string FormatUnixSeconds(long unixSeconds)
@@ -585,7 +602,7 @@ internal static class HierarchyParser
             cancellationToken.ThrowIfCancellationRequested();
             var (node, parentId, elementId) = item;
             // With properties, the occurrence gets the tabs, and a repeated node keeps them. Without properties the tabs only serve
-            // the IFC identities: they are read here for this occurrence and dropped, so nothing retains their values.
+            // the IFC identities: each is decoded, reduced to the records they use and dropped.
             var tabs = includeProperties ? node.Tabs ?? (node.StoredTabs is { } stored ? ReadTabs(node, stored) : null) : null;
             List<NwcPropertyTab>? identityTabs = null;
             string? sourceIfcGlobalId = null;
@@ -651,16 +668,19 @@ internal static class HierarchyParser
             return tabs;
         }
 
-        // Without properties, the tabs are read for the identities of one occurrence and are not kept, even on a repeated node.
+        // Without properties, the identity parts of the tabs in slot order; no decoded tab is kept, even on a repeated node.
         static List<NwcPropertyTab> ReadIdentityTabs(StoredTab[] stored)
         {
-            var tabs = new List<NwcPropertyTab>(stored.Length);
+            var parts = new List<NwcPropertyTab>();
             foreach (var tab in stored)
             {
-                tabs.Add(tab.Owner.ReadTabOnce(tab));
+                if (tab.Owner.ReadIdentityTab(tab) is { } part)
+                {
+                    parts.Add(part);
+                }
             }
 
-            return tabs;
+            return parts;
         }
     }
 
@@ -722,6 +742,9 @@ internal static class HierarchyParser
 
     // A tab that was only checked, and its record count.
     private sealed record CheckedTab(StoredTab Tab, int Records);
+
+    // The IdentityPart of a shared tab, kept in place of its CheckedTab so that the tab is decoded once.
+    private sealed record IdentityTab(NwcPropertyTab? Part);
 
     internal sealed class Parser
     {
@@ -800,24 +823,19 @@ internal static class HierarchyParser
             return read;
         }
 
-        /// <summary>The properties of a <see cref="StoredTab"/> for one use only: the result is not kept, so a repeated tab is read again.</summary>
-        public NwcPropertyTab ReadTabOnce(StoredTab tab)
+        /// <summary>The records of a <see cref="StoredTab"/> that the IFC identities use, null without any. The decoded tab is not
+        /// kept; a shared one keeps only this answer for its other slots.</summary>
+        public NwcPropertyTab? ReadIdentityTab(StoredTab tab)
         {
-            if (_reader.FindKept(tab.Id) is NwcPropertyTab shared)
+            if (_reader.FindKept(tab.Id) is IdentityTab known)
             {
-                return shared;
+                return known.Part;
             }
 
-            bool materialize = _materializeProperties;
             _materializeProperties = true;
-            try
-            {
-                return (NwcPropertyTab)_reader.ReadAgain(tab.Id, tab.Position, _readBody);
-            }
-            finally
-            {
-                _materializeProperties = materialize;
-            }
+            var part = IdentityPart((NwcPropertyTab)_reader.ReadAgain(tab.Id, tab.Position, _readBody));
+            _reader.ReplaceKept(tab.Id, new IdentityTab(part));
+            return part;
         }
 
         // In a tab body, before its first pointer.
