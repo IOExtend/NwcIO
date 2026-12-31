@@ -100,7 +100,7 @@ public static partial class NwcSceneReader
         private readonly List<(string Name, List<string> Ids)> _layers = [];
         private readonly Dictionary<int, (string Name, string? IfcGuid)> _elements = [];   // for their later placements
         private readonly HashSet<string> _levelElementIds = new(StringComparer.Ordinal);
-        private readonly Dictionary<string, double> _levelElevations = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, double> _levelElevations = new(StringComparer.Ordinal);   // in the unit of the file
         private readonly Dictionary<NwcPropertyTab, int?> _tabSets = new(ReferenceEqualityComparer.Instance);
         private SceneDocument _batch = new();
         private PlacementWriter? _placements;
@@ -154,10 +154,7 @@ public static partial class NwcSceneReader
             foreach (var tab in node.PropertyTabs)
             {
                 AddLevelElementIds(tab, _levelElementIds);
-                if (_metresPerUnit is double metres)
-                {
-                    AddLevelElevation(tab, metres, _levelElevations);
-                }
+                AddLevelElevation(tab, 1.0, _levelElevations);   // Finish converts them: without a placement the unit is not known here
             }
 
             int layer = parent.Layer;
@@ -258,6 +255,7 @@ public static partial class NwcSceneReader
             _scene.Models.Add(Model(document, 1, options.ModelKey!, null, document.LengthUnit));
             _placements?.ReportText();
             bool revit = document.IsRevitSource;
+            double? metresPerUnit = document.LengthUnit.GetMetresPerUnit();
             var levels = new int?[_layers.Count];
             for (int i = 0; revit && i < levels.Length; i++)
             {
@@ -269,7 +267,8 @@ public static partial class NwcSceneReader
                         Id = _scene.Levels.Count + 1,
                         ModelId = 1,
                         Name = _layers[i].Name,
-                        Elevation = _levelElevations.TryGetValue(id, out double elevation) ? elevation : null,
+                        Elevation = metresPerUnit is double metresInUnit && _levelElevations.TryGetValue(id, out double elevation)
+                            && double.IsFinite(elevation * metresInUnit) ? elevation * metresInUnit : null,
                     });
                 }
             }
@@ -283,7 +282,7 @@ public static partial class NwcSceneReader
                 }
             }
 
-            double? scale = document.LengthUnit.GetMetresPerUnit();
+            double? scale = metresPerUnit;
             if (scale is null)
             {
                 _diagnostics.Add(new SceneDiagnostic(SceneSeverity.Warning, "unit-unknown", options.PreserveGeometry
@@ -327,7 +326,7 @@ public static partial class NwcSceneReader
                 GeometryCount = _scene.Geometries.Count,
                 InstanceCount = _scene.Instances.Count,
                 LengthUnit = document.LengthUnit,
-                MetresPerUnit = document.LengthUnit.GetMetresPerUnit(),
+                MetresPerUnit = metresPerUnit,
             };
         }
 

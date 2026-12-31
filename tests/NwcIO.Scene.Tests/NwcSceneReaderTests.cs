@@ -1772,6 +1772,30 @@ public sealed class NwcSceneReaderTests
             .SelectMany(s => s.Properties.Select(p => $"{s.Name}/{p.Name}/{p.Value.Text}"));
     }
 
+    [Theory]   // no fragment places anything, so no placement tells the unit
+    [InlineData(null, 3.048)]
+    [InlineData(NwcLengthUnit.Feet, 3.048)]
+    [InlineData(NwcLengthUnit.Meters, 10.0)]
+    [InlineData(NwcLengthUnit.Unknown, null)]
+    public void ReadLarge_GivesTheLevelElevationWithoutAnyGeometry(NwcLengthUnit? unit, double? metres)
+    {
+        var level = new Tab(null, "Level", "LcRevitData_Parameter",
+            new Prop("Category Id", "LcRevitPropertyElementCategoryId", 2, -2000240), new Prop("Id", "LcRevitPropertyElementId", 2, 311),
+            new Prop("Elevation", "lcldrevit_parameter_-1007102", 6, 10.0));
+        var (hierarchy, props) = SyntheticTree.Write(1,
+            new TreeNode("Level 1", "LcRevitLayer", Slots: [new PId(311)], Children: [new("Level 1", "LcRevitInstance", Slots: [new HTab(level)])]));
+        byte[] file = SyntheticNwcFile.Build(hierarchy, null, [], [],
+            extraStreams: [("LcOpDBCache", SyntheticNwcFile.PartitionHeader("a.rvt", 1, "LcNwcLoaderPlugin:lcldrevit"))], partitionProps: props);
+        var options = new NwcSceneOptions { ModelKey = "k", LengthUnit = unit };
+
+        var expected = Scene(file, options).Document;
+        var actual = Valid(NwcSceneReader.ReadLarge(new MemoryStream(file), options, new MemoryStream(), _ => { })).Document;
+
+        Assert.Equal(metres is null, Assert.Single(actual.Levels).Elevation is null);
+        Assert.Equal(metres ?? 0, actual.Levels[0].Elevation ?? 0, precision: 6);
+        Assert.Equal(Assert.Single(expected.Levels).Elevation, actual.Levels[0].Elevation);
+    }
+
     [Fact]
     public void ReadLarge_GivesALaterPlacementOfAnElementItsCategoryAndIfcGuid()
     {
