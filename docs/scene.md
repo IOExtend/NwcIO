@@ -43,9 +43,21 @@ NwcSceneResult result = NwcSceneReader.ReadLarge(file, new NwcSceneOptions { Mod
 
 The vertices, indices and normals stay in `scratch` and are read when the scene's lists are used, so keep the stream open for
 as long as the scene. The property sets arrive while the tree is read, in documents of up to 4,096 elements.
-The scene has only the elements with geometry. They keep the ids and identity of an ordinary read, but have no parents, no
-property sets and no grids, and a file with linked placements gives one model, where linked elements get the level of the layer above the link and have no `SourceId` at a later placement. The total size limit of decompressed streams does not
-apply. A file without a DbCache tree gives the scene of an ordinary read, which is also passed to the callback.
+The scene has only the elements with geometry and the elements that own them. They keep the ids and identity of an ordinary
+read, but have no property sets (those go to the callback) and no grids. A placed element's `ParentId` is its owner, the other
+elements have no parent, and `ElementCount` and `ElementsWithGeometry` count an owner and its parts as one element. A file with
+linked placements gives one model, where linked elements get the level of the layer above the link and have no `SourceId` at a
+later placement. A file without a DbCache tree gives the scene of an ordinary read, which is also passed to the callback.
+
+`NwcSceneOptions.MaxTotalDecompressedBytes` caps the decompressed size of all streams of the file together, 2 GiB by default.
+A file with more data fails with `InvalidDataException`; raise the cap to read it (one stream stays limited to 512 MiB):
+
+```csharp
+var options = new NwcSceneOptions { ModelKey = "Site.nwd", MaxTotalDecompressedBytes = 8L << 30 };
+```
+
+The geometry of the scene goes to `scratch`, but the property data of the partitions stays decompressed in memory until the
+tree is read, so a higher cap also lets the read take more memory.
 
 ## What the scene holds
 
