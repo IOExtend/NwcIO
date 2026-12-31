@@ -1691,10 +1691,12 @@ public sealed class NwcSceneReaderTests
     {
         byte[] file = RevitSample.Build(loader);
         var options = new NwcSceneOptions { ModelKey = "Tower.nwc", LengthUnit = NwcLengthUnit.Feet };
-        var expected = Scene(file, options).Document;
+        var ordinary = Scene(file, options);
+        var expected = ordinary.Document;
         var batches = new List<SceneDocument>();
         using var scratch = new MemoryStream();
-        var actual = Valid(NwcSceneReader.ReadLarge(new MemoryStream(file), options, scratch, batches.Add)).Document;
+        var result = Valid(NwcSceneReader.ReadLarge(new MemoryStream(file), options, scratch, batches.Add));
+        var actual = result.Document;
 
         Assert.True(scratch.CanRead);
         var placed = expected.Instances.Select(i => i.ElementId).ToHashSet();
@@ -1702,6 +1704,11 @@ public sealed class NwcSceneReaderTests
         Assert.True(placed.IsSubsetOf(kept));
         var ownerIds = actual.Elements.Where(e => placed.Contains(e.Id)).Select(e => e.ParentId).ToList();
         Assert.All(actual.Elements.Where(e => !placed.Contains(e.Id)), owner => Assert.Contains(ownerIds, p => p == owner.Id));
+        // The solid, the panel and the door's second node keep their element as the parent; the groups above the others are left out.
+        Assert.Equal(
+            expected.Elements.Where(e => kept.Contains(e.Id)).Select(e => (e.Id, e.ParentId is long p && kept.Contains(p) ? p : (long?)null)),
+            actual.Elements.OrderBy(e => e.Id).Select(e => (e.Id, e.ParentId)));
+        Assert.Equal(3, actual.Elements.Count(e => e.ParentId is not null));
         Assert.Equal(
             expected.Elements.Where(e => kept.Contains(e.Id)).Select(e => (e.Id, e.Kind, e.Name, e.SourceId, e.IfcGuid, e.Category, e.TypeName, e.LevelId)),
             actual.Elements.Select(e => (e.Id, e.Kind, e.Name, e.SourceId, e.IfcGuid, e.Category, e.TypeName, e.LevelId)));
@@ -1746,9 +1753,11 @@ public sealed class NwcSceneReaderTests
                 ("LcOpDBCache", SyntheticNwcFile.PartitionHeader("a.rvt", 1, "LcNwcLoaderPlugin:lcldrevit"))], partitionProps: props);
         var options = new NwcSceneOptions { ModelKey = "k", LengthUnit = NwcLengthUnit.Feet };
 
-        var expected = Scene(file, options).Document;
+        var ordinary = Scene(file, options);
+        var expected = ordinary.Document;
         var batches = new List<SceneDocument>();
-        var actual = Valid(NwcSceneReader.ReadLarge(new MemoryStream(file), options, new MemoryStream(), batches.Add)).Document;
+        var result = Valid(NwcSceneReader.ReadLarge(new MemoryStream(file), options, new MemoryStream(), batches.Add));
+        var actual = result.Document;
 
         var expectedWall = expected.Elements.Single(e => e.Name == "Wall");
         var expectedSolid = expected.Elements.Single(e => e.Name == "Solid");
@@ -1766,10 +1775,53 @@ public sealed class NwcSceneReaderTests
 
         var batch = Assert.Single(batches, b => b.Elements.Any(e => e.Id == wall.Id));
         Assert.Equal(OwnerValues(expected, expectedWall), OwnerValues(batch, batch.Elements.Single(e => e.Id == wall.Id)));
+    }
 
-        static IEnumerable<string> OwnerValues(SceneDocument scene, SceneElement element) => element.PropertySetIds
-            .Select(id => scene.PropertySets.Single(s => s.Id == id))
-            .SelectMany(s => s.Properties.Select(p => $"{s.Name}/{p.Name}/{p.Value.Text}"));
+    private static IEnumerable<string> OwnerValues(SceneDocument scene, SceneElement element) => element.PropertySetIds
+        .Select(id => scene.PropertySets.Single(s => s.Id == id))
+        .SelectMany(s => s.Properties.Select(p => $"{s.Name}/{p.Name}/{p.Value.Text}"));
+
+    [Theory]   // the node with geometry comes after its owner's subtree, or lies inside a later placement
+    [InlineData("second node", 5, 2)]
+    [InlineData("child of the second node", 6, 2)]
+    [InlineData("child of a later placement", 5, 4)]
+    public void ReadLarge_KeepsTheRowOfAnOwnerThatHasNoGeometry(string shape, int partId, int ownerId)
+    {
+        var comment = new Tab("Comment", "Comment", "LcRevitData_Element", new Prop("Notes", "Notes", 4, "owner note"));
+        var wall = new TreeNode("Wall", "LcRevitInstance", X: 1, Slots: [new HTab(comment), new PId(1001)]);
+        var other = new TreeNode("Other", "LcRevitCollection", Children: [new("Nested", "LcRevitCollection", Children: [])]);
+        var solid = new TreeNode("Solid", "LcRevitSolid");
+        TreeNode[] top = shape switch
+        {
+            "second node" => [new("Host", "LcRevitLayer", Children: [wall, other, new("Part", "LcRevitInstance", X: 1)])],
+            "child of the second node" => [new("Host", "LcRevitLayer", Children: [wall, other, new("Part", "LcRevitInstance", X: 1, Children: [solid])])],
+            _ => [new("Host", "LcRevitLayer", Children: [wall]),
+                new("Link", "LcRevitLayer", Children: [new("Placed wall", "LcRevitInstance", X: 1, Slots: [new HTab(comment)], Children: [solid])])],
+        };
+        var (hierarchy, props) = SyntheticTree.Write(1, top);
+        var fragments = SyntheticFragments.Build(new Frag(partId, new(0, 0, 0), 1, 2, 4, Rec: 1));
+        byte[] file = SyntheticNwcFile.Build(hierarchy, fragments, [FormatVectors.R1], [120],
+            extraStreams: [("LcOpGuidStore", SyntheticNwcFile.GuidStore(RevitSample.G1)),
+                ("LcOpDBCache", SyntheticNwcFile.PartitionHeader("a.rvt", 1, "LcNwcLoaderPlugin:lcldrevit"))], partitionProps: props);
+        var options = new NwcSceneOptions { ModelKey = "k", LengthUnit = NwcLengthUnit.Feet };
+
+        var expected = Scene(file, options).Document;
+        var batches = new List<SceneDocument>();
+        var result = Valid(NwcSceneReader.ReadLarge(new MemoryStream(file), options, new MemoryStream(), batches.Add));
+        var actual = result.Document;
+
+        Assert.Equal([ownerId, partId], actual.Elements.Select(e => (int)e.Id));
+        var expectedOwner = expected.Elements.Single(e => e.Id == ownerId);
+        var owner = actual.Elements[0];
+        Assert.Equal((expectedOwner.Name, expectedOwner.Kind, expectedOwner.IfcGuid, expectedOwner.Category),
+            (owner.Name, owner.Kind, owner.IfcGuid, owner.Category));
+        // A later placement has no SourceId here: the one model already holds it on the first.
+        Assert.Equal(ownerId == 2 ? expectedOwner.SourceId : null, owner.SourceId);
+        Assert.Equal(owner.Id, actual.Elements[1].ParentId);
+        Assert.Null(owner.ParentId);
+        var batch = Assert.Single(batches);
+        Assert.NotEmpty(OwnerValues(expected, expectedOwner));
+        Assert.Equal(OwnerValues(expected, expectedOwner), OwnerValues(batch, batch.Elements.Single(e => e.Id == ownerId)));
     }
 
     [Theory]   // no fragment places anything, so no placement tells the unit
