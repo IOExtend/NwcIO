@@ -18,7 +18,8 @@ public static partial class NwcSceneReader
     /// <remarks>
     /// The scene differs from the one of <see cref="Read(NwcDocument, NwcSceneOptions)"/>. It has only the elements with geometry and
     /// the elements that own them, with the same ids and without property sets (those go to <paramref name="onProperties"/>). A
-    /// placed element's <see cref="SceneElement.ParentId"/> is its owner; the other elements have no parent. There are no grids, and
+    /// placed element's <see cref="SceneElement.ParentId"/> is its owner; the other elements have no parent, and the counts of the
+    /// result take an owner and its parts as one element. There are no grids, and
     /// one model also for a file with linked placements, whose elements get the level of the layer above the link and no source ID at a later placement. The result has no viewpoint reviews and no initially hidden elements.
     /// The lists of its geometries read from <paramref name="scratch"/>, so keep that stream open while the scene is used and
     /// do not use the scene from several threads. The diagnostics include those of the file reader.
@@ -310,12 +311,14 @@ public static partial class NwcSceneReader
             }
 
             _diagnostics.InsertRange(0, FileDiagnostics(document));
+            // An owner and its parts are one element, as in ConvertInto. Every element of this scene has geometry.
+            int elements = _scene.Elements.Count(e => e.ParentId is null && e.Kind == SceneNodeKind.Element);
             return new NwcSceneResult
             {
                 Document = _scene,
                 Diagnostics = _diagnostics,
-                ElementCount = _scene.Elements.Count,
-                ElementsWithGeometry = _scene.Elements.Count,
+                ElementCount = elements,
+                ElementsWithGeometry = elements,
                 GeometryCount = _scene.Geometries.Count,
                 InstanceCount = _scene.Instances.Count,
                 LengthUnit = document.LengthUnit,

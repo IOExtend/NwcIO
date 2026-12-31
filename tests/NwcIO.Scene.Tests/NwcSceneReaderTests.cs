@@ -1699,6 +1699,7 @@ public sealed class NwcSceneReaderTests
         var actual = result.Document;
 
         Assert.True(scratch.CanRead);
+        Assert.Equal((ordinary.ElementCount, ordinary.ElementsWithGeometry), (result.ElementCount, result.ElementsWithGeometry));
         var placed = expected.Instances.Select(i => i.ElementId).ToHashSet();
         var kept = actual.Elements.Select(e => e.Id).ToHashSet();
         Assert.True(placed.IsSubsetOf(kept));
@@ -1759,6 +1760,8 @@ public sealed class NwcSceneReaderTests
         var result = Valid(NwcSceneReader.ReadLarge(new MemoryStream(file), options, new MemoryStream(), batches.Add));
         var actual = result.Document;
 
+        Assert.Equal((1, 1), (ordinary.ElementCount, ordinary.ElementsWithGeometry));
+        Assert.Equal((1, 1), (result.ElementCount, result.ElementsWithGeometry));
         var expectedWall = expected.Elements.Single(e => e.Name == "Wall");
         var expectedSolid = expected.Elements.Single(e => e.Name == "Solid");
         Assert.Equal(expectedWall.Id, expectedSolid.ParentId);
@@ -1822,6 +1825,7 @@ public sealed class NwcSceneReaderTests
         var batch = Assert.Single(batches);
         Assert.NotEmpty(OwnerValues(expected, expectedOwner));
         Assert.Equal(OwnerValues(expected, expectedOwner), OwnerValues(batch, batch.Elements.Single(e => e.Id == ownerId)));
+        Assert.Equal((1, 1), (result.ElementCount, result.ElementsWithGeometry));
     }
 
     [Theory]   // no fragment places anything, so no placement tells the unit
