@@ -584,7 +584,22 @@ internal static class HierarchyParser
         {
             cancellationToken.ThrowIfCancellationRequested();
             var (node, parentId, elementId) = item;
-            var tabs = node.Tabs ?? (node.StoredTabs is { } stored ? ReadTabs(node, stored) : null);
+            // With properties, the occurrence gets the tabs, and a repeated node keeps them. Without properties the tabs only serve
+            // the IFC identities: they are read here for this occurrence and dropped, so nothing retains their values.
+            var tabs = includeProperties ? node.Tabs ?? (node.StoredTabs is { } stored ? ReadTabs(node, stored) : null) : null;
+            List<NwcPropertyTab>? identityTabs = null;
+            string? sourceIfcGlobalId = null;
+            if (!includeProperties && (node.Tabs is not null || node.StoredTabs is not null))
+            {
+                bool needsIfc = node.X != 0 && !firstByX.ContainsKey(node.X);
+                if (needsIfc || !node.SourceIfcGlobalIdKnown)
+                {
+                    identityTabs = node.Tabs ?? ReadIdentityTabs(node.StoredTabs!);
+                }
+
+                sourceIfcGlobalId = node.SourceIfcGlobalIdOf(identityTabs);
+            }
+
             bool isLinkPlacement = false;
             Guid? elementGuid = null;
             string? ifcGlobalId = null;
@@ -603,14 +618,15 @@ internal static class HierarchyParser
                 {
                     elementId = id;
                     elementGuid = guids[node.X - 1];
-                    ifcGlobalId = (tabs is null ? null : IfcParameter(tabs)) ?? IfcGuid.ToIfcGuid(elementGuid.Value);
+                    var readable = includeProperties ? tabs : identityTabs;
+                    ifcGlobalId = (readable is null ? null : IfcParameter(readable)) ?? IfcGuid.ToIfcGuid(elementGuid.Value);
                     firstByX.Add(node.X, (id, parentId));
                 }
             }
 
             bool isHidden = visibility is not null && visibility.TryGetValue(id, out bool shown) ? shown : node.IsHidden;
             handler(new NwcNodeOccurrence(id, parentId < 0 ? null : parentId, elementId < 0 ? null : elementId, node, tabs, includeProperties,
-                isHidden, isLinkPlacement, elementGuid, ifcGlobalId));
+                isHidden, isLinkPlacement, elementGuid, ifcGlobalId, sourceIfcGlobalId));
             for (int i = node.Children.Length - 1; i >= 0; i--)
             {
                 node.Children[i].IsRepeated |= node.IsRepeated;
@@ -630,6 +646,18 @@ internal static class HierarchyParser
             if (node.IsRepeated)
             {
                 node.Tabs = tabs;
+            }
+
+            return tabs;
+        }
+
+        // Without properties, the tabs are read for the identities of one occurrence and are not kept, even on a repeated node.
+        static List<NwcPropertyTab> ReadIdentityTabs(StoredTab[] stored)
+        {
+            var tabs = new List<NwcPropertyTab>(stored.Length);
+            foreach (var tab in stored)
+            {
+                tabs.Add(tab.Owner.ReadTabOnce(tab));
             }
 
             return tabs;
@@ -668,9 +696,10 @@ internal static class HierarchyParser
         private string? _sourceIfcGlobalId;
 
         // The tabs of a stored node are the same for every occurrence, so the source id is found once, a null result included.
-        public string? SourceIfcGlobalIdOf(List<NwcPropertyTab> tabs)
+        // Null tabs give no answer and leave the cache unset.
+        public string? SourceIfcGlobalIdOf(List<NwcPropertyTab>? tabs)
         {
-            if (!_sourceIfcGlobalIdKnown)
+            if (!_sourceIfcGlobalIdKnown && tabs is not null)
             {
                 _sourceIfcGlobalId = FindSourceIfcGlobalId(tabs);
                 _sourceIfcGlobalIdKnown = true;
@@ -678,6 +707,8 @@ internal static class HierarchyParser
 
             return _sourceIfcGlobalId;
         }
+
+        public bool SourceIfcGlobalIdKnown => _sourceIfcGlobalIdKnown;
     }
 
     // A class-52 object: display name and internal name.
@@ -767,6 +798,26 @@ internal static class HierarchyParser
             var read = (NwcPropertyTab)_reader.ReadAgain(tab.Id, tab.Position, _readBody);
             _reader.ReplaceKept(tab.Id, read);
             return read;
+        }
+
+        /// <summary>The properties of a <see cref="StoredTab"/> for one use only: the result is not kept, so a repeated tab is read again.</summary>
+        public NwcPropertyTab ReadTabOnce(StoredTab tab)
+        {
+            if (_reader.FindKept(tab.Id) is NwcPropertyTab shared)
+            {
+                return shared;
+            }
+
+            bool materialize = _materializeProperties;
+            _materializeProperties = true;
+            try
+            {
+                return (NwcPropertyTab)_reader.ReadAgain(tab.Id, tab.Position, _readBody);
+            }
+            finally
+            {
+                _materializeProperties = materialize;
+            }
         }
 
         // In a tab body, before its first pointer.

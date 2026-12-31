@@ -1505,6 +1505,65 @@ public class HierarchyParserTests
     }
 
     [Fact]
+    public void Visit_RepeatedSubtreeWithoutProperties_ReadsIdentitiesAndKeepsNoTabs()
+    {
+        // G holds 16 leaves, each with an IFC GlobalId and a 1,000,000-character note; the root places G twice.
+        // Without properties the callbacks get no tabs, the identities are still extracted, and the notes are not retained:
+        // a forced collection inside each callback must not grow with the notes read so far.
+        const int leaves = 16;
+        const int noteLength = 1_000_000;
+        var guids = Enumerable.Range(0, leaves).Select(_ => Guid.NewGuid()).ToArray();
+        string notes = new('n', noteLength);
+        var w = Begin();
+        Group(w, 2);
+        int shared = w.Next;
+        Group(w, leaves);
+        for (int i = 0; i < leaves; i++)
+        {
+            LeafWithNotes(w, i + 1, IfcOf(i), notes);
+        }
+
+        w.Ref(shared);
+        byte[] data = End(w);
+
+        var occurrences = new List<(bool IsElement, string? Ifc, int Tabs)>();
+        var heap = new List<long>();
+        HierarchyParser.Visit(data, "Model", includeProperties: false, guids, () => null, int.MaxValue, null,
+            occurrence =>
+            {
+                occurrences.Add((occurrence.IsElement, occurrence.IfcGlobalId, occurrence.PropertyTabs.Count));
+                heap.Add(GC.GetTotalMemory(forceFullCollection: true));
+            }, default);
+
+        // root, the top group, G and the back-referenced G, then each leaf twice
+        Assert.Equal(4 + 2 * leaves, occurrences.Count);
+        Assert.All(occurrences, o => Assert.Equal(0, o.Tabs));
+        Assert.Equal(Enumerable.Range(0, leaves).Select(IfcOf), occurrences.Where(o => o.IsElement).Select(o => o.Ifc));
+        Assert.All(occurrences.Where(o => !o.IsElement), o => Assert.Null(o.Ifc));
+        long growth = heap.Max() - heap[0];
+        Assert.True(growth < 8L * 1024 * 1024, $"the notes were retained: heap grew by {growth} bytes across the callbacks");
+    }
+
+    private static string IfcOf(int index) => $"1aBcDeFgHiJkLmNoPqRs{index:00}";
+
+    // A leaf whose class-86 tab holds the element's IFC GlobalId and a long note.
+    private static void LeafWithNotes(LcGraphWriter w, int x, string ifc, string notes)
+    {
+        w.New(22);
+        w.Str("L");
+        Username(w, "L", "LcTestLeaf");
+        w.Int(0).Int(x).Int(1);
+        w.New(86);
+        w.Str("T");
+        Username(w, "T", "LcRevitData_Element");
+        w.Int(0).Int(2);
+        Username(w, "P", "lcldrevit_parameter_-1019000");
+        w.Int(4).Str(ifc);
+        Username(w, "N", "lcNotes");
+        w.Int(4).Str(notes);
+    }
+
+    [Fact]
     public void Read_EmptyTabReferencesCountTowardPropertyCap()
     {
         // G0 is a leaf whose 129 slots point to one empty tab; G1..G20 double it: 129 * 2^20 tab references, each copied into PropertyTabs

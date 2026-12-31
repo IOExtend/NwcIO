@@ -14,11 +14,14 @@ public readonly ref struct NwcNodeOccurrence
     private static readonly IReadOnlyList<NwcHyperlink> NoHyperlinks = [];
     private readonly List<NwcPropertyTab>? _tabs;
     private readonly bool _includeProperties;
+    private readonly string? _sourceIfcGlobalId;
 
     internal NwcNodeOccurrence(int id, int? parentId, int? elementId, HierarchyParser.Node stored,
-        List<NwcPropertyTab>? tabs, bool includeProperties, bool isHidden, bool isLinkPlacement, Guid? elementGuid, string? ifcGlobalId)
+        List<NwcPropertyTab>? tabs, bool includeProperties, bool isHidden, bool isLinkPlacement, Guid? elementGuid, string? ifcGlobalId,
+        string? sourceIfcGlobalId)
     {
         Id = id;
+        _sourceIfcGlobalId = sourceIfcGlobalId;
         ParentId = parentId;
         ElementId = elementId;
         Stored = stored;
@@ -66,7 +69,7 @@ public readonly ref struct NwcNodeOccurrence
     public string? IfcGlobalId { get; }
 
     /// <inheritdoc cref="NwcNode.SourceIfcGlobalId"/>
-    public string? SourceIfcGlobalId => _tabs is null ? null : Stored.SourceIfcGlobalIdOf(_tabs);
+    public string? SourceIfcGlobalId => _includeProperties ? (_tabs is null ? null : Stored.SourceIfcGlobalIdOf(_tabs)) : _sourceIfcGlobalId;
 
     /// <inheritdoc cref="NwcNode.Transform"/>
     public NwcTransform? Transform => Stored.Transform;
