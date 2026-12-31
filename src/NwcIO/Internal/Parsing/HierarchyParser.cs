@@ -669,19 +669,8 @@ internal static class HierarchyParser
         }
 
         // Without properties, the identity parts of the tabs in slot order; no decoded tab is kept, even on a repeated node.
-        static List<NwcPropertyTab> ReadIdentityTabs(StoredTab[] stored)
-        {
-            var parts = new List<NwcPropertyTab>();
-            foreach (var tab in stored)
-            {
-                if (tab.Owner.ReadIdentityTab(tab) is { } part)
-                {
-                    parts.Add(part);
-                }
-            }
-
-            return parts;
-        }
+        static List<NwcPropertyTab> ReadIdentityTabs(StoredTab[] stored) =>
+            [.. stored.Select(tab => tab.Owner.ReadIdentityTab(tab)).OfType<NwcPropertyTab>()];
     }
 
     // A stored node object; a back-referenced one is shared, so it can expand to several NwcNodes. Tabs holds one reference per
