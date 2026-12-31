@@ -1698,8 +1698,12 @@ public sealed class NwcSceneReaderTests
 
         Assert.True(scratch.CanRead);
         var placed = expected.Instances.Select(i => i.ElementId).ToHashSet();
+        var kept = actual.Elements.Select(e => e.Id).ToHashSet();
+        Assert.True(placed.IsSubsetOf(kept));
+        var ownerIds = actual.Elements.Where(e => placed.Contains(e.Id)).Select(e => e.ParentId).ToList();
+        Assert.All(actual.Elements.Where(e => !placed.Contains(e.Id)), owner => Assert.Contains(ownerIds, p => p == owner.Id));
         Assert.Equal(
-            expected.Elements.Where(e => placed.Contains(e.Id)).Select(e => (e.Id, e.Kind, e.Name, e.SourceId, e.IfcGuid, e.Category, e.TypeName, e.LevelId)),
+            expected.Elements.Where(e => kept.Contains(e.Id)).Select(e => (e.Id, e.Kind, e.Name, e.SourceId, e.IfcGuid, e.Category, e.TypeName, e.LevelId)),
             actual.Elements.Select(e => (e.Id, e.Kind, e.Name, e.SourceId, e.IfcGuid, e.Category, e.TypeName, e.LevelId)));
         Assert.Equal(expected.Levels.Select(l => (l.Id, l.Name, l.Elevation)), actual.Levels.Select(l => (l.Id, l.Name, l.Elevation)));
         Assert.Equal(expected.Models.Select(m => (m.Key, m.Application, m.CreatedAt, m.SourceLengthUnit)), actual.Models.Select(m => (m.Key, m.Application, m.CreatedAt, m.SourceLengthUnit)));
@@ -1722,9 +1726,50 @@ public sealed class NwcSceneReaderTests
         static IEnumerable<string> Properties(SceneDocument scene, SceneElement element) => element.PropertySetIds
             .Select(id => scene.PropertySets.Single(s => s.Id == id))
             .SelectMany(s => s.Properties.Select(p => $"{element.Id}/{s.Name}/{s.Key}/{p.Name}/{p.Key}/{p.Value.Text}"));
-        Assert.Equal(expected.Elements.Where(e => placed.Contains(e.Id)).SelectMany(e => Properties(expected, e)),
+        Assert.Equal(expected.Elements.Where(e => kept.Contains(e.Id)).SelectMany(e => Properties(expected, e)),
             batches.SelectMany(b => b.Elements.SelectMany(e => Properties(b, e))));
         Assert.NotEmpty(batches);
+    }
+
+    [Fact]
+    public void ReadLarge_KeepsTheRowOfACompositeOwnerWhosePropertiesAreOnlyOnTheOwner()
+    {
+        // The wall holds the comment and the element ID; its geometry is on a child solid with no properties of its own.
+        var comment = new Tab("Comment", "Comment", "LcRevitData_Element", new Prop("Notes", "Notes", 4, "composite note"));
+        var (hierarchy, props) = SyntheticTree.Write(1,
+            new TreeNode("Host", "LcRevitLayer", Children: [
+                new TreeNode("Wall", "LcRevitInstance", X: 1, Slots: [new HTab(comment), new PId(1001)], Children: [new TreeNode("Solid", "LcRevitInstance")]),
+            ]));
+        var fragments = SyntheticFragments.Build(new Frag(3, new(0, 0, 0), 1, 2, 4, Rec: 1));
+        byte[] file = SyntheticNwcFile.Build(hierarchy, fragments, [FormatVectors.R1], [120],
+            extraStreams: [("LcOpGuidStore", SyntheticNwcFile.GuidStore(RevitSample.G1)),
+                ("LcOpDBCache", SyntheticNwcFile.PartitionHeader("a.rvt", 1, "LcNwcLoaderPlugin:lcldrevit"))], partitionProps: props);
+        var options = new NwcSceneOptions { ModelKey = "k", LengthUnit = NwcLengthUnit.Feet };
+
+        var expected = Scene(file, options).Document;
+        var batches = new List<SceneDocument>();
+        var actual = Valid(NwcSceneReader.ReadLarge(new MemoryStream(file), options, new MemoryStream(), batches.Add)).Document;
+
+        var expectedWall = expected.Elements.Single(e => e.Name == "Wall");
+        var expectedSolid = expected.Elements.Single(e => e.Name == "Solid");
+        Assert.Equal(expectedWall.Id, expectedSolid.ParentId);
+        Assert.NotEmpty(OwnerValues(expected, expectedWall));
+
+        var wall = actual.Elements.Single(e => e.Id == expectedWall.Id);
+        Assert.Equal((expectedWall.Kind, expectedWall.SourceId, expectedWall.IfcGuid, expectedWall.Category),
+            (wall.Kind, wall.SourceId, wall.IfcGuid, wall.Category));
+        Assert.NotNull(wall.SourceId);
+
+        var solid = actual.Elements.Single(e => e.Id == expectedSolid.Id);
+        Assert.Equal(wall.Id, solid.ParentId);
+        Assert.Equal(expectedSolid.IfcGuid, solid.IfcGuid);
+
+        var batch = Assert.Single(batches, b => b.Elements.Any(e => e.Id == wall.Id));
+        Assert.Equal(OwnerValues(expected, expectedWall), OwnerValues(batch, batch.Elements.Single(e => e.Id == wall.Id)));
+
+        static IEnumerable<string> OwnerValues(SceneDocument scene, SceneElement element) => element.PropertySetIds
+            .Select(id => scene.PropertySets.Single(s => s.Id == id))
+            .SelectMany(s => s.Properties.Select(p => $"{s.Name}/{p.Name}/{p.Value.Text}"));
     }
 
     [Fact]

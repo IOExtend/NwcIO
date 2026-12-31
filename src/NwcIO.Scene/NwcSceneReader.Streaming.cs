@@ -16,8 +16,10 @@ public static partial class NwcSceneReader
     /// property sets go to <paramref name="onProperties"/> while the tree is read.
     /// </summary>
     /// <remarks>
-    /// The scene differs from the one of <see cref="Read(NwcDocument, NwcSceneOptions)"/>. It has only the elements with geometry,
-    /// with the same ids but without parents and property sets, no grids, and one model also for a file with linked placements, whose elements get the level of the layer above the link and no source ID at a later placement. The result has no viewpoint reviews and no initially hidden elements.
+    /// The scene differs from the one of <see cref="Read(NwcDocument, NwcSceneOptions)"/>. It has only the elements with geometry and
+    /// the elements that own them, with the same ids and without property sets (those go to <paramref name="onProperties"/>). A
+    /// placed element's <see cref="SceneElement.ParentId"/> is its owner; the other elements have no parent. There are no grids, and
+    /// one model also for a file with linked placements, whose elements get the level of the layer above the link and no source ID at a later placement. The result has no viewpoint reviews and no initially hidden elements.
     /// The lists of its geometries read from <paramref name="scratch"/>, so keep that stream open while the scene is used and
     /// do not use the scene from several threads. The diagnostics include those of the file reader.
     /// A file without a DbCache tree is not read in parts: it gives the scene of an ordinary read, which also goes to <paramref name="onProperties"/>.
@@ -69,7 +71,25 @@ public static partial class NwcSceneReader
     private sealed class LargeModelReader(NwcSceneOptions options, Stream scratch, Action<SceneDocument> onProperties)
     {
         // What the nodes below need of a node on the current path. Layer is the index of its depth-1 node in _layers, or -1.
-        private readonly record struct Step(int Id, int? ElementId, int ElementDepth, string AtDepth2, string AtDepth4, int Layer);
+        // Owner is the element's own row data when the node is an element, so a placed node below it can write that row.
+        private readonly record struct Step(int Id, int? ElementId, int ElementDepth, string AtDepth2, string AtDepth4, int Layer,
+            PendingOwner? Owner);
+
+        // An element's row, written only when a placed node below it refers to it. Its property tabs stay referenced
+        // only while the element is on the path.
+        private sealed class PendingOwner(int id, string name, string? sourceId, string? ifcGuid, string category, string typeName,
+            int? levelId, IReadOnlyList<NwcPropertyTab> tabs)
+        {
+            public int Id { get; } = id;
+            public string Name { get; } = name;
+            public string? SourceId { get; } = sourceId;
+            public string? IfcGuid { get; } = ifcGuid;
+            public string Category { get; } = category;
+            public string TypeName { get; } = typeName;
+            public int? LevelId { get; } = levelId;
+            public IReadOnlyList<NwcPropertyTab> Tabs { get; } = tabs;
+            public bool Emitted { get; set; }
+        }
 
         private readonly SceneDocument _scene = new() { Title = options.ModelKey! };
         private readonly List<SceneDiagnostic> _diagnostics = [];
@@ -128,7 +148,7 @@ public static partial class NwcSceneReader
             }
 
             int depth = _path.Count;
-            var parent = depth > 0 ? _path[^1] : new Step(-1, null, 0, "", "", -1);
+            var parent = depth > 0 ? _path[^1] : new Step(-1, null, 0, "", "", -1, null);
             foreach (var tab in node.PropertyTabs)
             {
                 AddLevelElementIds(tab, _levelElementIds);
@@ -147,10 +167,18 @@ public static partial class NwcSceneReader
             }
 
             // The same positions as in ConvertInto.
-            var step = new Step(node.Id, node.ElementId,
-                node.ElementId is null || node.IsElement || node.ElementId != parent.ElementId ? depth : parent.ElementDepth,
-                depth == 2 ? node.Name : parent.AtDepth2, depth == 4 ? node.Name : parent.AtDepth4, layer);
-            _path.Add(step);
+            int elementDepth = node.ElementId is null || node.IsElement || node.ElementId != parent.ElementId ? depth : parent.ElementDepth;
+            string atDepth2 = depth == 2 ? node.Name : parent.AtDepth2;
+            string atDepth4 = depth == 4 ? node.Name : parent.AtDepth4;
+
+            // An element's row is written only if a placed node below it needs it as the owner: its category and type are
+            // the ones of an element at this depth, as in ConvertInto.
+            var self = node.IsElement
+                ? new PendingOwner(node.Id, node.Name, node.ElementGuid?.ToString("D"), node.IfcGlobalId,
+                    elementDepth == 2 ? node.Name : elementDepth > 2 ? atDepth2 : "", elementDepth == 5 ? atDepth4 : "",
+                    layer >= 0 ? layer : null, [.. node.PropertyTabs])
+                : null;
+            _path.Add(new Step(node.Id, node.ElementId, elementDepth, atDepth2, atDepth4, layer, self));
             if (node.IsElement)
             {
                 _elements.Add(node.Id, (node.Name, node.IfcGlobalId));
@@ -164,16 +192,31 @@ public static partial class NwcSceneReader
             bool element = node.ElementId is not null || node.Tag != 53;   // a node with geometry has no children
             bool identified = node.IsElement || node.IsLinkPlacement;
             var identity = node.ElementId is int owner ? _elements[owner] : (node.Name, null);
+
+            // The owner is an element on the path above, so its row (with its properties) comes first, as in ConvertInto.
+            long? parentId = null;
+            if (node.ElementId is int ownerId && ownerId != node.Id && FindOwner(ownerId) is { } ownerRow)
+            {
+                EmitOwner(ownerRow);
+                parentId = ownerRow.Id;
+            }
+
+            if (self is not null)
+            {
+                self.Emitted = true;
+            }
+
             _scene.Elements.Add(new SceneElement
             {
                 Id = node.Id,
                 ModelId = 1,
+                ParentId = parentId,
                 Kind = element ? SceneNodeKind.Element : SceneNodeKind.Group,
                 Name = node.Name,
                 SourceId = identified ? node.ElementGuid?.ToString("D") : null,   // one model cannot hold it twice
                 IfcGuid = identified ? identity.IfcGuid : null,
-                Category = !element ? "" : step.ElementDepth == 2 ? identity.Name : step.ElementDepth > 2 ? step.AtDepth2 : "",
-                TypeName = element && step.ElementDepth == 5 ? step.AtDepth4 : "",
+                Category = !element ? "" : elementDepth == 2 ? identity.Name : elementDepth > 2 ? atDepth2 : "",
+                TypeName = element && elementDepth == 5 ? atDepth4 : "",
                 LevelId = layer >= 0 ? layer : null,
             });
             _batch.Elements.Add(new SceneElement
@@ -301,6 +344,51 @@ public static partial class NwcSceneReader
                 onProperties(_batch);
                 _batch = new SceneDocument();
                 _tabSets.Clear();
+            }
+        }
+
+        private PendingOwner? FindOwner(int id)
+        {
+            for (int i = _path.Count - 1; i >= 0; i--)
+            {
+                if (_path[i].Id == id)
+                {
+                    return _path[i].Owner;
+                }
+            }
+
+            return null;
+        }
+
+        private void EmitOwner(PendingOwner owner)
+        {
+            if (owner.Emitted)
+            {
+                return;
+            }
+
+            owner.Emitted = true;
+            _scene.Elements.Add(new SceneElement
+            {
+                Id = owner.Id,
+                ModelId = 1,
+                Kind = SceneNodeKind.Element,
+                Name = owner.Name,
+                SourceId = owner.SourceId,
+                IfcGuid = owner.IfcGuid,
+                Category = owner.Category,
+                TypeName = owner.TypeName,
+                LevelId = owner.LevelId,
+            });
+            _batch.Elements.Add(new SceneElement
+            {
+                Id = owner.Id,
+                Name = owner.Name,
+                PropertySetIds = PropertySetIds(owner.Tabs, _batch, _tabSets, _unit, ref _valuesSkipped),
+            });
+            if (_batch.Elements.Count == PropertyBatch)
+            {
+                DeliverProperties();
             }
         }
 
